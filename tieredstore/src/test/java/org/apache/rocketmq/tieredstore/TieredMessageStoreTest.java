@@ -332,6 +332,62 @@ public class TieredMessageStoreTest {
     }
 
     @Test
+    public void testQueryMessageClampsEndTimeToRequestedBound() {
+        QueryMessageResult tieredResult = new QueryMessageResult();
+        tieredResult.addMessage(new SelectMappedBufferResult(0, null, 0, null));
+        when(fetcher.queryMessageAsync(anyString(), anyString(), anyInt(), anyLong(), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(tieredResult));
+
+        when(defaultStore.queryMessage(anyString(), anyString(), anyInt(), anyLong(), anyLong()))
+            .thenAnswer(invocation -> {
+                QueryMessageResult result = new QueryMessageResult();
+                result.addMessage(new SelectMappedBufferResult(0, null, 0, null));
+                return result;
+            });
+        when(defaultStore.queryMessage(anyString(), anyString(), anyInt(), anyLong(), anyLong(), anyString(), anyString()))
+            .thenAnswer(invocation -> {
+                QueryMessageResult result = new QueryMessageResult();
+                result.addMessage(new SelectMappedBufferResult(0, null, 0, null));
+                return result;
+            });
+        when(defaultStore.getEarliestMessageTime()).thenReturn(100L);
+
+        org.apache.rocketmq.tieredstore.MessageStoreConfig storeConfig = currentStore.getStoreConfig();
+        org.apache.rocketmq.tieredstore.MessageStoreConfig.TieredStorageLevel previousLevel = storeConfig.getTieredStorageLevel();
+        try {
+            storeConfig.setTieredStorageLevel(
+                org.apache.rocketmq.tieredstore.MessageStoreConfig.TieredStorageLevel.NOT_IN_DISK);
+
+            Assert.assertEquals(1, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 50L).getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher).queryMessageAsync(mq.getTopic(), "key", 32, 0L, 50L);
+            org.mockito.Mockito.verify(defaultStore, org.mockito.Mockito.never())
+                .queryMessage(anyString(), anyString(), anyInt(), anyLong(), anyLong());
+
+            Assert.assertEquals(1, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 50L, "K", "").getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher, org.mockito.Mockito.times(2)).queryMessageAsync(mq.getTopic(), "key", 32, 0L, 50L);
+            org.mockito.Mockito.verify(defaultStore, org.mockito.Mockito.never())
+                .queryMessage(anyString(), anyString(), anyInt(), anyLong(), anyLong(), anyString(), anyString());
+
+            Assert.assertEquals(2, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 200L).getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher).queryMessageAsync(mq.getTopic(), "key", 31, 0L, 100L);
+            org.mockito.Mockito.verify(defaultStore).queryMessage(mq.getTopic(), "key", 32, 0L, 200L);
+
+            Assert.assertEquals(2, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 200L, "K", "last").getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher, org.mockito.Mockito.times(2)).queryMessageAsync(mq.getTopic(), "key", 31, 0L, 100L);
+            org.mockito.Mockito.verify(defaultStore).queryMessage(mq.getTopic(), "key", 32, 0L, 200L, "K", "last");
+
+            storeConfig.setTieredStorageLevel(
+                org.apache.rocketmq.tieredstore.MessageStoreConfig.TieredStorageLevel.FORCE);
+            Assert.assertEquals(1, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 200L, "K", "last").getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher).queryMessageAsync(mq.getTopic(), "key", 32, 0L, 200L);
+            org.mockito.Mockito.verify(defaultStore, org.mockito.Mockito.times(1))
+                .queryMessage(mq.getTopic(), "key", 32, 0L, 200L, "K", "last");
+        } finally {
+            storeConfig.setTieredStorageLevel(previousLevel);
+        }
+    }
+
+    @Test
     public void testCleanUnusedTopics() {
         Set<String> topicSet = new HashSet<>();
         currentStore.cleanUnusedTopic(topicSet);
