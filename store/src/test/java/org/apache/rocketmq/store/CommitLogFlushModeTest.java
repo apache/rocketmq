@@ -37,7 +37,6 @@ import org.junit.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -46,6 +45,7 @@ public class CommitLogFlushModeTest {
     private final MappedFileQueue queue = mock(MappedFileQueue.class);
     private final AtomicLong flushedOffset = new AtomicLong();
     private final AtomicLong appendedOffset = new AtomicLong(128);
+    private CommitLog commitLog;
     private FlushManager manager;
     private MessageExt message;
 
@@ -59,7 +59,7 @@ public class CommitLogFlushModeTest {
         when(store.getBrokerConfig()).thenReturn(new BrokerConfig());
         when(store.getStoreCheckpoint()).thenReturn(mock(StoreCheckpoint.class));
         when(store.getPerfCounter()).thenReturn(mock(PerfCounter.Ticks.class));
-        CommitLog commitLog = new CommitLog(store);
+        commitLog = new CommitLog(store);
         FieldUtils.writeDeclaredField(commitLog, "mappedFileQueue", queue, true);
         when(queue.getFlushedWhere()).thenAnswer(invocation -> flushedOffset.get());
         when(queue.flush(anyInt())).thenAnswer(invocation -> {
@@ -74,7 +74,7 @@ public class CommitLogFlushModeTest {
 
     @After
     public void tearDown() {
-        manager.shutdown();
+        commitLog.shutdown();
     }
 
     @Test
@@ -87,7 +87,7 @@ public class CommitLogFlushModeTest {
             flushedOffset.set(appendedOffset.get());
             return true;
         }).when(queue).flush(anyInt());
-        manager.start();
+        commitLog.start();
         config.setFlushDiskType(FlushDiskType.SYNC_FLUSH);
         try {
             CompletableFuture<PutMessageStatus> result = manager.handleDiskFlush(appendResult(), message);
@@ -107,7 +107,7 @@ public class CommitLogFlushModeTest {
 
     @Test
     public void testRepeatedModeChanges() throws Exception {
-        manager.start();
+        commitLog.start();
         for (int i = 0; i < 10; i++) {
             config.setFlushDiskType(FlushDiskType.ASYNC_FLUSH);
             appendedOffset.addAndGet(128);
@@ -122,7 +122,7 @@ public class CommitLogFlushModeTest {
 
     @Test
     public void testBlockingFlushAfterModeChange() throws Exception {
-        manager.start();
+        commitLog.start();
         config.setFlushDiskType(FlushDiskType.SYNC_FLUSH);
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
@@ -143,7 +143,7 @@ public class CommitLogFlushModeTest {
             flushed.countDown();
             return true;
         }).when(queue).flush(anyInt());
-        manager.start();
+        commitLog.start();
         manager.wakeUpFlush();
         assertThat(flushed.await(100, TimeUnit.MILLISECONDS)).isFalse();
     }
@@ -156,19 +156,32 @@ public class CommitLogFlushModeTest {
             flushed.countDown();
             return true;
         }).when(queue).flush(anyInt());
-        manager.start();
+        commitLog.start();
         manager.wakeUpFlush();
         assertThat(flushed.await(3, TimeUnit.SECONDS)).isTrue();
     }
 
     @Test
     public void testUnflushedRequestDoesNotReportSuccess() throws Exception {
-        doReturn(true).when(queue).flush(anyInt());
-        manager.start();
+        config.setSyncFlushTimeout(100);
+        CountDownLatch enteredFlush = new CountDownLatch(1);
+        CountDownLatch releaseFlush = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            enteredFlush.countDown();
+            assertThat(releaseFlush.await(10, TimeUnit.SECONDS)).isTrue();
+            return true;
+        }).when(queue).flush(anyInt());
+        commitLog.start();
         config.setFlushDiskType(FlushDiskType.SYNC_FLUSH);
-        assertThat(manager.handleDiskFlush(appendResult(), message).get(5, TimeUnit.SECONDS))
-            .isEqualTo(PutMessageStatus.FLUSH_DISK_TIMEOUT);
-        assertThat(flushedOffset.get()).isZero();
+        try {
+            CompletableFuture<PutMessageStatus> result = manager.handleDiskFlush(appendResult(), message);
+            assertThat(enteredFlush.await(3, TimeUnit.SECONDS)).isTrue();
+            // The watcher must time out the request even while the flush worker is blocked.
+            assertThat(result.get(5, TimeUnit.SECONDS)).isEqualTo(PutMessageStatus.FLUSH_DISK_TIMEOUT);
+            assertThat(flushedOffset.get()).isZero();
+        } finally {
+            releaseFlush.countDown();
+        }
     }
 
     private AppendMessageResult appendResult() {
