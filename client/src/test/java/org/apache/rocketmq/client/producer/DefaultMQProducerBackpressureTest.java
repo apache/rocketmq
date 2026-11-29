@@ -17,6 +17,7 @@
 package org.apache.rocketmq.client.producer;
 
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.lang3.reflect.FieldUtils;
@@ -87,6 +88,47 @@ public class DefaultMQProducerBackpressureTest {
 
         assertAdmissionState(9, 0);
         verify(executor).submit(any(Runnable.class));
+        verify(callback).onException(any(RemotingTooMuchRequestException.class));
+    }
+
+    @Test
+    public void testCountTimeoutDoesNotAcquireSizePermits() throws Exception {
+        for (int i = 0; i < 10; i++) {
+            send(1);
+        }
+        producer.send(new Message("TestTopic", new byte[1]), callback, 50);
+
+        assertAdmissionState(0, BYTE_LIMIT - 10);
+        verify(executor, times(10)).submit(any(Runnable.class));
+        verify(callback).onException(any(RemotingTooMuchRequestException.class));
+    }
+
+    @Test
+    public void testExpiredSendDoesNotAcquirePermits() throws Exception {
+        producer.send(new Message("TestTopic", new byte[1]), callback, 0);
+
+        assertAdmissionState(10, BYTE_LIMIT);
+        verifyNoInteractions(executor);
+        verify(callback).onException(any(RemotingTooMuchRequestException.class));
+    }
+
+    @Test
+    public void testExpiredSizeWaitRestoresCountPermit() throws Exception {
+        Semaphore count = new Semaphore(10) {
+            @Override
+            public boolean tryAcquire(long timeout, TimeUnit unit) throws InterruptedException {
+                boolean acquired = super.tryAcquire(timeout, unit);
+                // Simulate the sender being descheduled after acquiring count capacity.
+                TimeUnit.MILLISECONDS.sleep(100);
+                return acquired;
+            }
+        };
+        FieldUtils.writeDeclaredField(impl, "semaphoreAsyncSendNum", count, true);
+
+        producer.send(new Message("TestTopic", new byte[1]), callback, 50);
+
+        assertAdmissionState(10, BYTE_LIMIT);
+        verifyNoInteractions(executor);
         verify(callback).onException(any(RemotingTooMuchRequestException.class));
     }
 
