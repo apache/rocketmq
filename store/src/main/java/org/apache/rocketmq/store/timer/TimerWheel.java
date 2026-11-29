@@ -175,6 +175,9 @@ public class TimerWheel {
             copyWholeWheel();
             return;
         }
+        // backup() narrows the limit while writing each segment; an interrupted write or
+        // force leaves it narrowed, so restore it before the absolute slot writes below.
+        snapshotBuffer.limit(wheelLength);
         int copied = 0;
         for (int slotIndex = dirtySlots.nextSetBit(0); slotIndex >= 0;
             slotIndex = dirtySlots.nextSetBit(slotIndex + 1)) {
@@ -238,7 +241,7 @@ public class TimerWheel {
                     while (bf.hasRemaining()) {
                         fileChannel.write(bf);
                     }
-                    fileChannel.force(false);
+                    forceSnapshotSegment(fileChannel);
                     bf.limit(wheelLength);
                 }
                 fileChannel.force(true);
@@ -251,6 +254,11 @@ public class TimerWheel {
             MixAll.fsyncDirectory(Paths.get(bakFile.getParent()));
         }
         cleanExpiredSnapshot();
+    }
+
+    /* testable: split out so tests can inject a failed segment force. */
+    void forceSnapshotSegment(FileChannel fileChannel) throws IOException {
+        fileChannel.force(false);
     }
 
     /* The checkpoint must not advance until replacement and directory fsync complete. */
