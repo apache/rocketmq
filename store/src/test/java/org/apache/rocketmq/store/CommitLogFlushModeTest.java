@@ -35,14 +35,25 @@ import org.junit.Before;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.intThat;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class CommitLogFlushModeTest {
     private final MessageStoreConfig config = new MessageStoreConfig();
     private final MappedFileQueue queue = mock(MappedFileQueue.class);
+    private final StoreCheckpoint checkpoint = mock(StoreCheckpoint.class);
+    private final PerfCounter.Ticks perfCounter = mock(PerfCounter.Ticks.class);
     private final AtomicLong flushedOffset = new AtomicLong();
     private final AtomicLong appendedOffset = new AtomicLong(128);
     private CommitLog commitLog;
@@ -57,8 +68,8 @@ public class CommitLogFlushModeTest {
         DefaultMessageStore store = mock(DefaultMessageStore.class);
         when(store.getMessageStoreConfig()).thenReturn(config);
         when(store.getBrokerConfig()).thenReturn(new BrokerConfig());
-        when(store.getStoreCheckpoint()).thenReturn(mock(StoreCheckpoint.class));
-        when(store.getPerfCounter()).thenReturn(mock(PerfCounter.Ticks.class));
+        when(store.getStoreCheckpoint()).thenReturn(checkpoint);
+        when(store.getPerfCounter()).thenReturn(perfCounter);
         commitLog = new CommitLog(store);
         FieldUtils.writeDeclaredField(commitLog, "mappedFileQueue", queue, true);
         when(queue.getFlushedWhere()).thenAnswer(invocation -> flushedOffset.get());
@@ -182,6 +193,81 @@ public class CommitLogFlushModeTest {
         } finally {
             releaseFlush.countDown();
         }
+    }
+
+    @Test
+    public void testAsyncFlushUpdatesCheckpointAndRecordsSlowFlush() throws Exception {
+        config.setFlushIntervalCommitLog(10);
+        when(queue.getStoreTimestamp()).thenReturn(123L);
+        doAnswer(invocation -> {
+            TimeUnit.MILLISECONDS.sleep(550);
+            return true;
+        }).doReturn(true).when(queue).flush(anyInt());
+        commitLog.start();
+
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
+            verify(checkpoint, atLeastOnce()).setPhysicMsgTimestamp(123L);
+            verify(perfCounter).flowOnce(eq("FLUSH_DATA_TIME_MS"), intThat(elapsed -> elapsed > 500));
+            verify(queue, atLeastOnce()).flush(0);
+            verify(queue, atLeastOnce()).flush(config.getFlushCommitLogLeastPages());
+        });
+    }
+
+    @Test
+    public void testAsyncFlushRecoversFromException() throws Exception {
+        config.setFlushIntervalCommitLog(10);
+        CountDownLatch recovered = new CountDownLatch(1);
+        doThrow(new IllegalStateException("flush failed")).doAnswer(invocation -> {
+            recovered.countDown();
+            return true;
+        }).when(queue).flush(anyInt());
+        commitLog.start();
+
+        assertThat(recovered.await(5, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    public void testShutdownBoundsFlushRetries() throws Exception {
+        CommitLog.GroupCommitService service = commitLog.new GroupCommitService();
+        FieldUtils.writeField(service, "stopped", true, true);
+        doReturn(false).when(queue).flush(0);
+
+        service.run();
+
+        // One final group commit, followed by at most ten shutdown flush attempts.
+        verify(queue, times(11)).flush(0);
+    }
+
+    @Test
+    public void testSyncFlushWithoutAcknowledgementReturnsImmediately() {
+        config.setFlushDiskType(FlushDiskType.SYNC_FLUSH);
+        message.setWaitStoreMsgOK(false);
+
+        CompletableFuture<PutMessageStatus> future = manager.handleDiskFlush(appendResult(), message);
+        PutMessageResult result = new PutMessageResult(PutMessageStatus.PUT_OK, appendResult());
+        manager.handleDiskFlush(appendResult(), result, message);
+        manager.wakeUpFlush();
+
+        assertThat(future.isDone()).isTrue();
+        assertThat(future.join()).isEqualTo(PutMessageStatus.PUT_OK);
+        assertThat(result.getPutMessageStatus()).isEqualTo(PutMessageStatus.PUT_OK);
+        verify(queue, never()).flush(anyInt());
+    }
+
+    @Test
+    public void testAsyncSendWakesFlushWorker() {
+        config.setFlushCommitLogTimed(false);
+        config.setWakeFlushWhenPutMessage(true);
+        commitLog.start();
+
+        CompletableFuture<PutMessageStatus> future = manager.handleDiskFlush(appendResult(), message);
+        PutMessageResult result = new PutMessageResult(PutMessageStatus.PUT_OK, appendResult());
+        manager.handleDiskFlush(appendResult(), result, message);
+
+        assertThat(future.isDone()).isTrue();
+        assertThat(result.getPutMessageStatus()).isEqualTo(PutMessageStatus.PUT_OK);
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
+            assertThat(flushedOffset.get()).isEqualTo(appendedOffset.get()));
     }
 
     private AppendMessageResult appendResult() {
