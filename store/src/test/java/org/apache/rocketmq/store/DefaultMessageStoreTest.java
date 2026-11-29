@@ -811,6 +811,110 @@ public class DefaultMessageStoreTest {
     }
 
     @Test
+    public void testAcceleratedRecoveryWithSafeIndexStartingInEarlierFile() throws Exception {
+        assertAcceleratedRecoveryAfterAbnormalRestart(4096, 64, true, true);
+    }
+
+    @Test
+    public void testAcceleratedRecoveryWithSafeIndexStartingInCurrentFile() throws Exception {
+        assertAcceleratedRecoveryAfterAbnormalRestart(16384, 40, false, true);
+    }
+
+    @Test
+    public void testAcceleratedRecoveryWithoutSafeIndex() throws Exception {
+        assertAcceleratedRecoveryAfterAbnormalRestart(4096, 64, true, false);
+    }
+
+    /**
+     * When messageIndexSafe is enabled, an abnormal restart truncates the message index at the index checkpoint,
+     * so the index has to be rebuilt by replaying commit log from the file selected by the index checkpoint.
+     * That file can be older than (or the same as) the file containing the consume queue dispatch offset.
+     * Accelerated recovery must not start at the dispatch offset in that case, otherwise the mapped file is
+     * positioned past its end (load failure) or the index is only partially rebuilt.
+     */
+    private void assertAcceleratedRecoveryAfterAbnormalRestart(int commitLogFileSize, int messageCount,
+        boolean recoverFromEarlierFile, boolean messageIndexSafe) throws Exception {
+        shutdownAndDeleteStore(messageStore);
+        MessageStoreConfig config = new MessageStoreConfig();
+        config.setMappedFileSizeCommitLog(commitLogFileSize);
+        config.setMaxHashSlotNum(100);
+        config.setMaxIndexNum(1000);
+        config.setFlushConsumeQueueThoroughInterval(0);
+        config.setEnableAcceleratedRecovery(true);
+        config.setMessageIndexSafe(messageIndexSafe);
+        messageStore = buildMessageStore(config, null);
+        assertTrue(messageStore.load());
+        messageStore.start();
+
+        String topic = messageIndexSafe ? "recoverSafeIndex" : "recoverAccelerated";
+        for (int i = 0; i < messageCount; i++) {
+            MessageExtBrokerInner msg = buildMessage(storeMessage.getBytes(), topic);
+            msg.setQueueId(0);
+            msg.setKeys("key-" + i);
+            msg.setPropertiesString(MessageDecoder.messageProperties2String(msg.getProperties()));
+            assertEquals(PutMessageStatus.PUT_OK, messageStore.putMessage(msg).getPutMessageStatus());
+        }
+        StoreTestUtil.waitCommitLogReput((DefaultMessageStore) messageStore);
+        long maxPhyOffset = messageStore.getMaxPhyOffset();
+        assertEquals(messageCount, messageStore.getMaxOffsetInQueue(topic, 0));
+        messageStore.shutdown();
+
+        if (messageIndexSafe) {
+            StoreCheckpoint checkpoint = ((DefaultMessageStore) messageStore).getStoreCheckpoint();
+            if (recoverFromEarlierFile) {
+                assertThat(checkpoint.getLogicsPhysicalOffset()).isGreaterThan(commitLogFileSize);
+            } else {
+                assertThat(checkpoint.getLogicsPhysicalOffset()).isLessThanOrEqualTo(commitLogFileSize);
+            }
+            assertThat(checkpoint.getIndexMsgTimestamp()).isZero();
+        }
+
+        File abortFile = new File(StorePathConfigHelper.getAbortFile(config.getStorePathRootDir()));
+        assertTrue(abortFile.createNewFile());
+
+        // Restart as if the previous process had crashed.
+        messageStore = buildMessageStore(config, null);
+        assertTrue(messageStore.load());
+        messageStore.start();
+        assertEquals(maxPhyOffset, messageStore.getMaxPhyOffset());
+        assertEquals(messageCount, messageStore.getMaxOffsetInQueue(topic, 0));
+
+        GetMessageResult getMessageResult = messageStore.getMessage("GROUP_A", topic, 0, 0, 1, null);
+        assertThat(getMessageResult).isNotNull();
+        try {
+            assertEquals(1, getMessageResult.getMessageBufferList().size());
+        } finally {
+            getMessageResult.release();
+        }
+
+        if (messageIndexSafe) {
+            // The index was truncated on the abnormal restart, so it must be rebuilt from commit log.
+            QueryMessageResult firstResult = messageStore.queryMessage(topic, "key-0", 1, 0L, Long.MAX_VALUE);
+            try {
+                assertEquals(1, firstResult.getMessageMapedList().size());
+            } finally {
+                firstResult.release();
+            }
+            QueryMessageResult lastResult = messageStore.queryMessage(topic, "key-" + (messageCount - 1), 1, 0L,
+                Long.MAX_VALUE);
+            try {
+                assertEquals(1, lastResult.getMessageMapedList().size());
+            } finally {
+                lastResult.release();
+            }
+        }
+
+        // The next message keeps the queue offset sequence.
+        MessageExtBrokerInner nextMessage = buildMessage(storeMessage.getBytes(), topic);
+        nextMessage.setQueueId(0);
+        nextMessage.setKeys("key-new");
+        nextMessage.setPropertiesString(MessageDecoder.messageProperties2String(nextMessage.getProperties()));
+        assertEquals(PutMessageStatus.PUT_OK, messageStore.putMessage(nextMessage).getPutMessageStatus());
+        StoreTestUtil.waitCommitLogReput((DefaultMessageStore) messageStore);
+        assertEquals(messageCount + 1, messageStore.getMaxOffsetInQueue(topic, 0));
+    }
+
+    @Test
     public void testStorePathOK() {
         if (messageStore instanceof DefaultMessageStore) {
             assertTrue(fileExists(((DefaultMessageStore) messageStore).getStorePathPhysic()));
