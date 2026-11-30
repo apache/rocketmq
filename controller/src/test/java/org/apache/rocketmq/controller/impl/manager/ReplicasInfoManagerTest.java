@@ -497,6 +497,84 @@ public class ReplicasInfoManagerTest {
     }
 
     @Test
+    public void testCleanWholeBrokerSetShouldNotReuseBrokerIdOrMasterEpoch() {
+        // broker X gets brokerId 1 and becomes master at epoch 1
+        registerNewBroker(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, DEFAULT_IP[0], 1L, null);
+        brokerElectMaster(DEFAULT_CLUSTER_NAME, 1L, DEFAULT_BROKER_NAME, DEFAULT_IP[0], true, true);
+        // X becomes unreachable, the controller-triggered election finds nobody: master = null, epoch = 2
+        apply(this.replicasInfoManager.electMaster(ElectMasterRequestHeader.ofControllerTrigger(DEFAULT_BROKER_NAME),
+            new DefaultElectPolicy((cluster, brokerName, brokerId) -> false, null)).getEvents());
+        assertEquals(2, getMasterEpoch());
+
+        // the operator cleans the whole broker-set
+        ControllerResult<Void> clean = this.replicasInfoManager.cleanBrokerData(
+            new CleanControllerBrokerDataRequestHeader(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, null), (cluster, brokerName, brokerId) -> false);
+        assertEquals(ResponseCode.SUCCESS, clean.getResponseCode());
+        apply(clean.getEvents());
+
+        // X still holds brokerId 1 in its local metadata, so brokerId 1 must not be issued again
+        ControllerResult<ApplyBrokerIdResponseHeader> reuse = this.replicasInfoManager.applyBrokerId(
+            new ApplyBrokerIdRequestHeader(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, 1L, DEFAULT_IP[1] + ";" + System.currentTimeMillis()));
+        assertEquals(ResponseCode.CONTROLLER_BROKER_ID_INVALID, reuse.getResponseCode());
+
+        // a new broker Y joins the broker-set and becomes master with an epoch larger than any epoch issued before
+        registerNewBroker(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, DEFAULT_IP[1], 2L, null);
+        ElectMasterRequestHeader electY = ElectMasterRequestHeader.ofBrokerTrigger(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, 2L);
+        ControllerResult<ElectMasterResponseHeader> elected = this.replicasInfoManager.electMaster(electY,
+            new DefaultElectPolicy((cluster, brokerName, brokerId) -> true, null));
+        assertEquals(ResponseCode.SUCCESS, elected.getResponseCode());
+        apply(elected.getEvents());
+        assertEquals(2L, elected.getResponse().getMasterBrokerId().longValue());
+        assertEquals(3, elected.getResponse().getMasterEpoch().intValue());
+        assertEquals(3, getMasterEpoch());
+
+        // X comes back and can neither take over brokerId 1 nor stay master: epoch 3 fences its epoch 1
+        ControllerResult<RegisterBrokerToControllerResponseHeader> registerX = this.replicasInfoManager.registerBroker(
+            new RegisterBrokerToControllerRequestHeader(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, 1L, DEFAULT_IP[0]), (cluster, brokerName, brokerId) -> true);
+        assertEquals(ResponseCode.CONTROLLER_BROKER_NEED_TO_BE_REGISTERED, registerX.getResponseCode());
+        assertEquals(DEFAULT_IP[1], this.replicasInfoManager.getReplicaInfo(new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME)).getResponse().getMasterAddress());
+    }
+
+    @Test
+    public void testCleanedBrokerSetCountersSurviveSnapshot() throws Throwable {
+        registerNewBroker(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, DEFAULT_IP[0], 1L, null);
+        brokerElectMaster(DEFAULT_CLUSTER_NAME, 1L, DEFAULT_BROKER_NAME, DEFAULT_IP[0], true, true);
+        ControllerResult<Void> clean = this.replicasInfoManager.cleanBrokerData(
+            new CleanControllerBrokerDataRequestHeader(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, null, true), (cluster, brokerName, brokerId) -> false);
+        apply(clean.getEvents());
+
+        final ReplicasInfoManager restored = new ReplicasInfoManager(config);
+        restored.deserializeFrom(this.replicasInfoManager.serialize());
+        this.replicasInfoManager = restored;
+
+        registerNewBroker(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, DEFAULT_IP[1], 2L, null);
+        ControllerResult<ElectMasterResponseHeader> elected = this.replicasInfoManager.electMaster(
+            ElectMasterRequestHeader.ofBrokerTrigger(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, 2L),
+            new DefaultElectPolicy((cluster, brokerName, brokerId) -> true, null));
+        assertEquals(ResponseCode.SUCCESS, elected.getResponseCode());
+        assertEquals(2, elected.getResponse().getMasterEpoch().intValue());
+    }
+
+    @Test
+    public void testDeserializeSnapshotWithoutCleanedBrokerSets() throws Throwable {
+        mockMetaData();
+        final byte[] data = this.replicasInfoManager.serialize();
+        // a snapshot written before cleaned broker-sets were persisted ends right after syncStateSetInfoTable,
+        // which is the current format minus the trailing (empty) cleaned broker-set table
+        final byte[] legacy = Arrays.copyOf(data, data.length - 4);
+        final ReplicasInfoManager restored = new ReplicasInfoManager(config);
+        restored.deserializeFrom(legacy);
+
+        final GetReplicaInfoResponseHeader replicaInfo = restored.getReplicaInfo(new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME)).getResponse();
+        assertEquals(1L, replicaInfo.getMasterBrokerId().longValue());
+        assertEquals(1, replicaInfo.getMasterEpoch().intValue());
+    }
+
+    private int getMasterEpoch() {
+        return this.replicasInfoManager.getReplicaInfo(new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME)).getResponse().getMasterEpoch();
+    }
+
+    @Test
     public void testSerialize() {
         mockMetaData();
         byte[] data;
