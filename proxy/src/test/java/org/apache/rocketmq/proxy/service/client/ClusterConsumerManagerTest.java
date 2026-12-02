@@ -151,15 +151,22 @@ public class ClusterConsumerManagerTest extends InitConfigTest {
     @Test
     public void testExpiryScanRacingUnregisterBroadcastsOnce() throws Exception {
         ClientChannelInfo info = spy(createLocalClientChannelInfo());
-        register(GROUP, info);
-        AtomicBoolean raced = new AtomicBoolean();
+        AtomicBoolean scanning = new AtomicBoolean(false);
+        AtomicBoolean raced = new AtomicBoolean(false);
+        // Stub before register(): register starts the async REGISTER broadcast, which reads this spy.
         doAnswer(invocation -> {
+            if (!scanning.get()) {
+                return invocation.callRealMethod();
+            }
             if (raced.compareAndSet(false, true)) {
                 consumerManager.unregisterConsumer(GROUP, info, false);
             }
             return 0L;
         }).when(info).getLastUpdateTimestamp();
+        register(GROUP, info);
+        scanning.set(true);
         consumerManager.scanNotActiveChannel();
+        assertTrue(raced.get());
         assertEquals(Collections.singletonList(GROUP), drainUnregisterBroadcastGroups());
     }
 
