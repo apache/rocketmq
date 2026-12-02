@@ -211,6 +211,12 @@ public class BrokerConfig extends BrokerIdentity {
     /**
      * How long the broker will be considered as inactive by nameserver since last heartbeat. Effective only if
      * enableSlaveActingMaster is true
+     *
+     * <p> send to registry while registering:
+     *  - if enableSlaveActingMaster, send it
+     *    else send null
+     *  - registry server has default value if null
+     *    RouteInfoManager.DEFAULT_BROKER_CHANNEL_EXPIRED_TIME
      */
     private long brokerNotActiveTimeoutMillis = 10 * 1000;
 
@@ -494,7 +500,7 @@ public class BrokerConfig extends BrokerIdentity {
     private boolean usePIDColdCtrStrategy = true;
     private long cgColdReadThreshold = 3 * 1024 * 1024;
     private long globalColdReadThreshold = 100 * 1024 * 1024;
-    
+
     /**
      * The interval to fetch namesrv addr, default value is 10 second
      */
@@ -2180,11 +2186,11 @@ public class BrokerConfig extends BrokerIdentity {
     public void setUseStaticSubscription(boolean useStaticSubscription) {
         this.useStaticSubscription = useStaticSubscription;
     }
-    
+
     public long getFetchNamesrvAddrInterval() {
         return fetchNamesrvAddrInterval;
     }
-    
+
     public void setFetchNamesrvAddrInterval(final long fetchNamesrvAddrInterval) {
         this.fetchNamesrvAddrInterval = fetchNamesrvAddrInterval;
     }
