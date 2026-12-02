@@ -49,6 +49,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -76,8 +77,8 @@ public class HeartbeatSyncerExtInfoTest extends InitConfigTest {
 
     @Test
     public void testExtInfoIsAppliedBeforeRegistrationToReusedChannel() throws Exception {
-        syncer.setHeartbeatSyncerDataHandlers(null, (data, channel) -> channel.attr(TENANT).set(
-            data.getExtInfo() == null ? null : data.getExtInfo().get("tenant")));
+        syncer.setHeartbeatSyncerDataHandlers(null, (group, extInfo, channel) -> channel.attr(TENANT).set(
+            extInfo == null ? null : extInfo.get("tenant")));
         AtomicInteger registered = new AtomicInteger();
         doAnswer(invocation -> {
             ClientChannelInfo info = invocation.getArgument(1);
@@ -97,7 +98,7 @@ public class HeartbeatSyncerExtInfoTest extends InitConfigTest {
 
     @Test
     public void testExtInfoIsAppliedBeforeUnregister() throws Exception {
-        syncer.setHeartbeatSyncerDataHandlers(null, (data, channel) -> channel.attr(TENANT).set(data.getExtInfo().get("tenant")));
+        syncer.setHeartbeatSyncerDataHandlers(null, (group, extInfo, channel) -> channel.attr(TENANT).set(extInfo.get("tenant")));
         consume(heartbeat(HeartbeatType.REGISTER, Collections.singletonMap("tenant", "tenant-a")));
         RemoteChannel channel = syncer.remoteChannelMap.values().iterator().next();
         doAnswer(invocation -> {
@@ -112,17 +113,51 @@ public class HeartbeatSyncerExtInfoTest extends InitConfigTest {
 
     @Test
     public void testReceiverFailureDoesNotBlockRegistrationOrUnregister() throws Exception {
-        syncer.setHeartbeatSyncerDataHandlers(null, (data, channel) -> { throw new IllegalStateException("extension unavailable"); });
+        verifyReceiverPreservesConsumerIdentity(true);
+    }
+
+    @Test
+    public void testReceiverExtensionFieldsDoNotChangeConsumerIdentity() throws Exception {
+        verifyReceiverPreservesConsumerIdentity(false);
+    }
+
+    private void verifyReceiverPreservesConsumerIdentity(boolean fail) throws Exception {
+        syncer.threadPoolExecutor.shutdownNow();
+        ConsumerManager manager = new ConsumerManager(mock(ConsumerIdsChangeListener.class), 60000);
+        syncer = new RecordingSyncer(manager);
+        AtomicInteger received = new AtomicInteger();
+        syncer.setHeartbeatSyncerDataHandlers(null, (group, extInfo, channel) -> {
+            assertEquals("group", group);
+            received.incrementAndGet();
+            extInfo.put("group", "other-group");
+            extInfo.put("clientId", "other-client");
+            extInfo.put("heartbeatType", "UNREGISTER");
+            if (fail) {
+                throw new IllegalStateException("extension unavailable");
+            }
+        });
         consume(heartbeat(HeartbeatType.REGISTER, Collections.emptyMap()));
+        ClientChannelInfo registered = manager.findChannel("group", "client");
+        assertNotNull(registered);
+        assertEquals(LanguageCode.JAVA, registered.getLanguage());
+        assertEquals(1, registered.getVersion());
+        assertNull(manager.getConsumerGroupInfo("other-group"));
+        assertNull(manager.findChannel("group", "other-client"));
+        assertSame(registered.getChannel(), syncer.remoteChannelMap.get(
+            "group@" + registered.getChannel().id().asLongText()));
+        consume(heartbeat(HeartbeatType.REGISTER, Collections.emptyMap()));
+        assertSame(registered.getChannel(), manager.findChannel("group", "client").getChannel());
+        assertEquals(1, syncer.remoteChannelMap.size());
         consume(heartbeat(HeartbeatType.UNREGISTER, Collections.emptyMap()));
-        verify(consumerManager).registerConsumer(anyString(), any(), any(), any(), any(), any(), anyBoolean());
-        verify(consumerManager).unregisterConsumer(anyString(), any(), anyBoolean());
+        assertEquals(3, received.get());
+        assertTrue(manager.getConsumerTable().isEmpty());
+        assertTrue(syncer.remoteChannelMap.isEmpty());
     }
 
     @Test
     public void testOwnBroadcastDoesNotInvokeReceiver() throws Exception {
         AtomicInteger received = new AtomicInteger();
-        syncer.setHeartbeatSyncerDataHandlers(null, (data, channel) -> received.incrementAndGet());
+        syncer.setHeartbeatSyncerDataHandlers(null, (group, extInfo, channel) -> received.incrementAndGet());
         HeartbeatSyncerData data = heartbeat(HeartbeatType.REGISTER, Collections.emptyMap());
         data.setLocalProxyId(syncer.localProxyId);
         consume(data);
@@ -132,28 +167,63 @@ public class HeartbeatSyncerExtInfoTest extends InitConfigTest {
 
     @Test
     public void testSenderEnrichesRegisterAndUnregister() throws Exception {
-        syncer.setHeartbeatSyncerDataHandlers(data -> data.setExtInfo(Collections.singletonMap("tenant", "tenant-a")), null);
+        syncer.setHeartbeatSyncerDataHandlers((group, extInfo) -> {
+            assertEquals("group", group);
+            extInfo.put("tenant", "tenant-a");
+            extInfo.put("group", "other-group");
+            extInfo.put("clientId", "other-client");
+            extInfo.put("heartbeatType", "UNREGISTER");
+        }, null);
         ClientChannelInfo info = localClient();
         syncer.onConsumerRegister("group", info, ConsumeType.CONSUME_PASSIVELY, MessageModel.CLUSTERING,
             ConsumeFromWhere.CONSUME_FROM_LAST_OFFSET, Collections.emptySet());
         HeartbeatSyncerData registered = syncer.sent.poll(3, TimeUnit.SECONDS);
         assertNotNull(registered);
         assertEquals("tenant-a", registered.getExtInfo().get("tenant"));
+        assertEquals("group", registered.getGroup());
+        assertEquals("client", registered.getClientId());
         assertEquals(HeartbeatType.REGISTER, registered.getHeartbeatType());
         syncer.onConsumerUnRegister("group", info);
         HeartbeatSyncerData unregistered = syncer.sent.poll(3, TimeUnit.SECONDS);
         assertNotNull(unregistered);
         assertEquals("tenant-a", unregistered.getExtInfo().get("tenant"));
+        assertEquals("group", unregistered.getGroup());
+        assertEquals("client", unregistered.getClientId());
         assertEquals(HeartbeatType.UNREGISTER, unregistered.getHeartbeatType());
     }
 
     @Test
     public void testSenderFailureDoesNotBlockBroadcast() throws Exception {
-        syncer.setHeartbeatSyncerDataHandlers(data -> { throw new IllegalStateException("extension unavailable"); }, null);
+        syncer.setHeartbeatSyncerDataHandlers((group, extInfo) -> {
+            extInfo.put("tenant", "partial-value");
+            throw new IllegalStateException("extension unavailable");
+        }, null);
+        ClientChannelInfo info = localClient();
+        syncer.onConsumerRegister("group", info, ConsumeType.CONSUME_PASSIVELY, MessageModel.CLUSTERING,
+            ConsumeFromWhere.CONSUME_FROM_LAST_OFFSET, Collections.emptySet());
+        HeartbeatSyncerData registered = syncer.sent.poll(3, TimeUnit.SECONDS);
+        assertNotNull(registered);
+        assertEquals("group", registered.getGroup());
+        assertEquals("client", registered.getClientId());
+        assertEquals(HeartbeatType.REGISTER, registered.getHeartbeatType());
+        assertNull(registered.getExtInfo());
+        syncer.onConsumerUnRegister("group", info);
+        HeartbeatSyncerData unregistered = syncer.sent.poll(3, TimeUnit.SECONDS);
+        assertNotNull(unregistered);
+        assertEquals("group", unregistered.getGroup());
+        assertEquals("client", unregistered.getClientId());
+        assertEquals(HeartbeatType.UNREGISTER, unregistered.getHeartbeatType());
+        assertNull(unregistered.getExtInfo());
+    }
+
+    @Test
+    public void testEmptySenderExtensionKeepsLegacyPayload() throws Exception {
+        syncer.setHeartbeatSyncerDataHandlers((group, extInfo) -> { }, null);
         syncer.onConsumerUnRegister("group", localClient());
         HeartbeatSyncerData sent = syncer.sent.poll(3, TimeUnit.SECONDS);
         assertNotNull(sent);
         assertEquals("group", sent.getGroup());
+        assertNull(sent.getExtInfo());
     }
 
     @Test
@@ -164,11 +234,12 @@ public class HeartbeatSyncerExtInfoTest extends InitConfigTest {
         field.setAccessible(true);
         HeartbeatSyncer managerSyncer = (HeartbeatSyncer) field.get(manager);
         try {
-            manager.setHeartbeatSyncerDataHandlers(null, (data, channel) -> channel.attr(TENANT).set("tenant-a"));
+            manager.setHeartbeatSyncerDataHandlers(null, (group, extInfo, channel) ->
+                channel.attr(TENANT).set(group + ":" + extInfo.get("tenant")));
             MessageExt message = new MessageExt();
-            message.setBody(JSON.toJSONBytes(heartbeat(HeartbeatType.REGISTER, Collections.emptyMap())));
+            message.setBody(JSON.toJSONBytes(heartbeat(HeartbeatType.REGISTER, Collections.singletonMap("tenant", "tenant-a"))));
             managerSyncer.consumeMessage(Collections.singletonList(message), null);
-            assertEquals("tenant-a", manager.findChannel("group", "client").getChannel().attr(TENANT).get());
+            assertEquals("group:tenant-a", manager.findChannel("group", "client").getChannel().attr(TENANT).get());
         } finally {
             managerSyncer.threadPoolExecutor.shutdownNow();
         }

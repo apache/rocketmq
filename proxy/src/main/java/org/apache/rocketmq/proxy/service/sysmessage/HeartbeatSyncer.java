@@ -41,6 +41,7 @@ import org.apache.rocketmq.remoting.protocol.heartbeat.MessageModel;
 import org.apache.rocketmq.remoting.protocol.heartbeat.SubscriptionData;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,7 +50,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 
 public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
 
@@ -57,8 +57,8 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
     protected ConsumerManager consumerManager;
     protected final Map<String /* group @ channelId as longText */, RemoteChannel> remoteChannelMap = new ConcurrentHashMap<>();
     protected String localProxyId;
-    private volatile Consumer<HeartbeatSyncerData> beforeSend;
-    private volatile BiConsumer<HeartbeatSyncerData, RemoteChannel> beforeProcess;
+    private volatile BiConsumer<String, Map<String, String>> beforeSend;
+    private volatile HeartbeatReceiveHandler beforeProcess;
 
     public HeartbeatSyncer(TopicRouteService topicRouteService, AdminService adminService,
                            ConsumerManager consumerManager, MQClientAPIFactory mqClientAPIFactory, RPCHook rpcHook) {
@@ -97,17 +97,20 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
         });
     }
 
-    public void setHeartbeatSyncerDataHandlers(Consumer<HeartbeatSyncerData> beforeSend,
-        BiConsumer<HeartbeatSyncerData, RemoteChannel> beforeProcess) {
+    public void setHeartbeatSyncerDataHandlers(BiConsumer<String, Map<String, String>> beforeSend,
+        HeartbeatReceiveHandler beforeProcess) {
         this.beforeSend = beforeSend;
         this.beforeProcess = beforeProcess;
     }
 
     private void prepareHeartbeatData(HeartbeatSyncerData data) {
-        Consumer<HeartbeatSyncerData> handler = this.beforeSend;
+        BiConsumer<String, Map<String, String>> handler = this.beforeSend;
         if (handler != null) {
             try {
-                handler.accept(data);
+                // 使用副本，回调成功后才写回扩展字段。
+                Map<String, String> extInfo = data.getExtInfo() == null ? new HashMap<>() : new HashMap<>(data.getExtInfo());
+                handler.accept(data.getGroup(), extInfo);
+                data.setExtInfo(extInfo.isEmpty() ? null : extInfo);
             } catch (Exception e) {
                 log.warn("Prepare heartbeat extension failed, group:{}", data.getGroup(), e);
             }
@@ -115,10 +118,10 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
     }
 
     private void processHeartbeatData(HeartbeatSyncerData data, RemoteChannel channel) {
-        BiConsumer<HeartbeatSyncerData, RemoteChannel> handler = this.beforeProcess;
+        HeartbeatReceiveHandler handler = this.beforeProcess;
         if (handler != null) {
             try {
-                handler.accept(data, channel);
+                handler.accept(data.getGroup(), data.getExtInfo(), channel);
             } catch (Exception e) {
                 log.warn("Process heartbeat extension failed, group:{}", data.getGroup(), e);
             }
@@ -285,5 +288,11 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
 
     private static String buildKey(String group, Channel channel) {
         return group + "@" + channel.id().asLongText();
+    }
+
+    @FunctionalInterface
+    public interface HeartbeatReceiveHandler {
+        // 仅暴露扩展信息和原始组名，避免回调修改心跳基础字段。
+        void accept(String group, Map<String, String> extInfo, RemoteChannel channel);
     }
 }
