@@ -107,7 +107,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
         BiConsumer<String, Map<String, String>> handler = this.beforeSend;
         if (handler != null) {
             try {
-                // 使用副本，回调成功后才写回扩展字段。
+                // Update extensions from a copy only after the callback succeeds.
                 Map<String, String> extInfo = data.getExtInfo() == null ? new HashMap<>() : new HashMap<>(data.getExtInfo());
                 handler.accept(data.getGroup(), extInfo);
                 data.setExtInfo(extInfo.isEmpty() ? null : extInfo);
@@ -292,7 +292,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
 
     @FunctionalInterface
     public interface HeartbeatReceiveHandler {
-        // 仅暴露扩展信息和原始组名，避免回调修改心跳基础字段。
+        // Keep core heartbeat fields inaccessible while allowing connection metadata to be attached.
         void accept(String group, Map<String, String> extInfo, RemoteChannel channel);
     }
 }
