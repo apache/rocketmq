@@ -37,6 +37,8 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.rocketmq.remoting.protocol.heartbeat.ConsumeType.CONSUME_PASSIVELY;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,6 +47,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -174,6 +177,35 @@ public class ConsumerManagerTest {
     public void scanNotActiveChannelTest() {
         clientChannelInfo.setLastUpdateTimestamp(System.currentTimeMillis() - brokerConfig.getChannelExpiredTimeout() * 2);
         consumerManager.scanNotActiveChannel();
+        assertThat(consumerManager.getConsumerTable().size()).isEqualTo(0);
+    }
+
+    @Test
+    public void scanNotActiveChannelRacingUnregisterTest() {
+        clientChannelInfo = spy(clientChannelInfo);
+        register();
+        AtomicInteger clientUnregisterCount = new AtomicInteger();
+        consumerManager.appendConsumerIdsChangeListener(new ConsumerIdsChangeListener() {
+            @Override
+            public void handle(ConsumerGroupEvent event, String group, Object... args) {
+                if (event == ConsumerGroupEvent.CLIENT_UNREGISTER) {
+                    clientUnregisterCount.incrementAndGet();
+                }
+            }
+
+            @Override
+            public void shutdown() {
+            }
+        });
+        AtomicBoolean raced = new AtomicBoolean();
+        doAnswer(invocation -> {
+            if (raced.compareAndSet(false, true)) {
+                consumerManager.unregisterConsumer(GROUP, clientChannelInfo, false);
+            }
+            return 0L;
+        }).when(clientChannelInfo).getLastUpdateTimestamp();
+        consumerManager.scanNotActiveChannel();
+        assertEquals(1, clientUnregisterCount.get());
         assertThat(consumerManager.getConsumerTable().size()).isEqualTo(0);
     }
 

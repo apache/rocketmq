@@ -106,7 +106,11 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
             }
             if (args[0] instanceof ClientChannelInfo) {
                 ClientChannelInfo clientChannelInfo = (ClientChannelInfo) args[0];
-                remoteChannelMap.remove(buildKey(group, clientChannelInfo.getChannel()));
+                if (ChannelHelper.isRemote(clientChannelInfo.getChannel())) {
+                    remoteChannelMap.remove(buildKey(group, clientChannelInfo.getChannel()));
+                } else {
+                    onConsumerUnRegister(group, clientChannelInfo);
+                }
             }
         }
     }
