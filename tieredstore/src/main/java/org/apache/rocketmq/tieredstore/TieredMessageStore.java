@@ -33,6 +33,7 @@ import java.util.function.Supplier;
 import org.apache.rocketmq.common.BoundaryType;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.Pair;
+import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageQueue;
 import org.apache.rocketmq.common.topic.TopicValidator;
 import org.apache.rocketmq.store.GetMessageResult;
@@ -467,6 +468,12 @@ public class TieredMessageStore extends AbstractPluginMessageStore {
                             .build();
                         TieredStoreMetricsManager.apiLatency.record(stopwatch.elapsed(TimeUnit.MILLISECONDS), latencyAttributes);
                         for (SelectMappedBufferResult msg : tieredStoreResult.getMessageMapedList()) {
+                            long storeTimestamp = msg.getByteBuffer().getLong(
+                                MessageDecoder.MESSAGE_STORE_TIMESTAMP_POSITION);
+                            if (storeTimestamp > queryEnd) {
+                                msg.release();
+                                continue;
+                            }
                             result.addMessage(msg);
                         }
                         return result;
