@@ -25,6 +25,7 @@ import org.apache.rocketmq.client.impl.CommunicationMode;
 import org.apache.rocketmq.client.impl.MQAdminImpl;
 import org.apache.rocketmq.client.impl.factory.MQClientInstance;
 import org.apache.rocketmq.common.ServiceState;
+import org.apache.rocketmq.common.consumer.ConsumeFromWhere;
 import org.apache.rocketmq.common.message.MessageQueue;
 import org.apache.rocketmq.remoting.protocol.heartbeat.SubscriptionData;
 import org.junit.Before;
@@ -82,6 +83,17 @@ public class OrderedConsumerOffsetTest {
         verifyPullOffset(9L);
         verify(admin).maxOffset(queue);
         assertThat(request.isPreviouslyLocked()).isTrue();
+    }
+
+    @Test
+    public void testTimestampOffsetIsRecomputedOnFirstPull() throws Exception {
+        consumer.getDefaultMQPushConsumer().setConsumeFromWhere(ConsumeFromWhere.CONSUME_FROM_TIMESTAMP);
+        when(admin.searchOffset(eq(queue), anyLong())).thenReturn(9L, 10L);
+        request.setNextOffset(consumer.getRebalanceImpl().computePullFromWhereWithException(queue));
+
+        consumer.pullMessage(request);
+
+        verifyPullOffset(10L);
     }
 
     @Test
