@@ -327,7 +327,7 @@ public class PopConsumerServiceTest {
 
         // pop broker
         consumerServiceSpy.popAsync(clientHost, System.currentTimeMillis(),
-            20000, groupId, topicId, -1, 10, false, attemptId, ConsumeInitMode.MIN, null).join();
+            20000, groupId, topicId, -1, 10, false, attemptId, ConsumeInitMode.MIN, null, null).join();
     }
 
     @Test

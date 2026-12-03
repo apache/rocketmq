@@ -37,6 +37,8 @@ public class PopConsumerContext {
 
     private final int initMode;
 
+    private Long initTime;
+
     private final String attemptId;
 
     private final AtomicLong restCount;
@@ -125,6 +127,14 @@ public class PopConsumerContext {
 
     public int getInitMode() {
         return initMode;
+    }
+
+    public Long getInitTime() {
+        return initTime;
+    }
+
+    public void setInitTime(Long initTime) {
+        this.initTime = initTime;
     }
 
     public long getInvisibleTime() {
