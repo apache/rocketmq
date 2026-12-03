@@ -49,7 +49,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BiConsumer;
 
 public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
 
@@ -57,7 +56,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
     protected ConsumerManager consumerManager;
     protected final Map<String /* group @ channelId as longText */, RemoteChannel> remoteChannelMap = new ConcurrentHashMap<>();
     protected String localProxyId;
-    private volatile BiConsumer<String, Map<String, String>> beforeSend;
+    private volatile HeartbeatSendHandler beforeSend;
     private volatile HeartbeatReceiveHandler beforeProcess;
 
     public HeartbeatSyncer(TopicRouteService topicRouteService, AdminService adminService,
@@ -97,19 +96,19 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
         });
     }
 
-    public void setHeartbeatSyncerDataHandlers(BiConsumer<String, Map<String, String>> beforeSend,
+    public void setHeartbeatSyncerDataHandlers(HeartbeatSendHandler beforeSend,
         HeartbeatReceiveHandler beforeProcess) {
         this.beforeSend = beforeSend;
         this.beforeProcess = beforeProcess;
     }
 
-    private void prepareHeartbeatData(HeartbeatSyncerData data) {
-        BiConsumer<String, Map<String, String>> handler = this.beforeSend;
+    private void prepareHeartbeatData(HeartbeatSyncerData data, Channel channel) {
+        HeartbeatSendHandler handler = this.beforeSend;
         if (handler != null) {
             try {
                 // Update extensions from a copy only after the callback succeeds.
                 Map<String, String> extInfo = data.getExtInfo() == null ? new HashMap<>() : new HashMap<>(data.getExtInfo());
-                handler.accept(data.getGroup(), extInfo);
+                handler.accept(data.getGroup(), extInfo, channel);
                 data.setExtInfo(extInfo.isEmpty() ? null : extInfo);
             } catch (Exception e) {
                 log.warn("Prepare heartbeat extension failed, group:{}", data.getGroup(), e);
@@ -172,7 +171,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
                         remoteChannel.encode()
                     );
                     data.setSubscriptionDataSet(subList);
-                    prepareHeartbeatData(data);
+                    prepareHeartbeatData(data, clientChannelInfo.getChannel());
 
                     log.debug("sync register heart beat. topic:{}, data:{}", this.getBroadcastTopicName(), data);
                     this.sendSystemMessage(data);
@@ -211,7 +210,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
                         remoteChannel.encode()
                     );
 
-                    prepareHeartbeatData(data);
+                    prepareHeartbeatData(data, clientChannelInfo.getChannel());
                     log.debug("sync unregister heart beat. topic:{}, data:{}", this.getBroadcastTopicName(), data);
                     this.sendSystemMessage(data);
                 } catch (Throwable t) {
@@ -288,6 +287,11 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
 
     private static String buildKey(String group, Channel channel) {
         return group + "@" + channel.id().asLongText();
+    }
+
+    @FunctionalInterface
+    public interface HeartbeatSendHandler {
+        void accept(String group, Map<String, String> extInfo, Channel channel);
     }
 
     @FunctionalInterface

@@ -17,10 +17,8 @@
 
 package org.apache.rocketmq.proxy.service.client;
 
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.function.BiConsumer;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
 import org.apache.rocketmq.broker.client.ConsumerIdsChangeListener;
 import org.apache.rocketmq.broker.client.ConsumerManager;
@@ -52,7 +50,7 @@ public class ClusterConsumerManager extends ConsumerManager implements StartAndS
         this.heartbeatSyncer = new HeartbeatSyncer(topicRouteService, adminService, this, mqClientAPIFactory, rpcHook, consumeExecutor);
     }
 
-    public void setHeartbeatSyncerDataHandlers(BiConsumer<String, Map<String, String>> beforeSend,
+    public void setHeartbeatSyncerDataHandlers(HeartbeatSyncer.HeartbeatSendHandler beforeSend,
         HeartbeatSyncer.HeartbeatReceiveHandler beforeProcess) {
         this.heartbeatSyncer.setHeartbeatSyncerDataHandlers(beforeSend, beforeProcess);
     }
