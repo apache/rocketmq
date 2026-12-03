@@ -60,13 +60,6 @@ public class ClusterConsumerManager extends ConsumerManager implements StartAndS
     }
 
     @Override
-    public void unregisterConsumer(String group, ClientChannelInfo clientChannelInfo,
-        boolean isNotifyConsumerIdsChangedEnable) {
-        this.heartbeatSyncer.onConsumerUnRegister(group, clientChannelInfo);
-        super.unregisterConsumer(group, clientChannelInfo, isNotifyConsumerIdsChangedEnable);
-    }
-
-    @Override
     public void shutdown() throws Exception {
         this.heartbeatSyncer.shutdown();
     }
