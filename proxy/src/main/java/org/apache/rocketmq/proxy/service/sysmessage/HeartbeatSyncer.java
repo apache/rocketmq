@@ -116,7 +116,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
         }
     }
 
-    private void processHeartbeatData(HeartbeatSyncerData data, RemoteChannel channel) {
+    private void processHeartbeatData(HeartbeatSyncerData data, Channel channel) {
         HeartbeatReceiveHandler handler = this.beforeProcess;
         if (handler != null) {
             try {
@@ -297,6 +297,6 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
     @FunctionalInterface
     public interface HeartbeatReceiveHandler {
         // Keep core heartbeat fields inaccessible while allowing connection metadata to be attached.
-        void accept(String group, Map<String, String> extInfo, RemoteChannel channel);
+        void accept(String group, Map<String, String> extInfo, Channel channel);
     }
 }
