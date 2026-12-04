@@ -77,4 +77,11 @@ public interface MessageStoreFetcher {
      */
     CompletableFuture<QueryMessageResult> queryMessageAsync(
         String topic, String key, int maxCount, long begin, long end);
+
+    /**
+     * Invalidate the read-ahead cache entries of the given topic.
+     *
+     * @param topic Topic whose cached messages should be dropped.
+     */
+    void invalidateTopic(String topic);
 }

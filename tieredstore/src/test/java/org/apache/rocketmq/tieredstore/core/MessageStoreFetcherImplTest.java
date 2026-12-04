@@ -225,6 +225,28 @@ public class MessageStoreFetcherImplTest {
     }
 
     @Test
+    public void invalidateTopicTest() {
+        MessageStoreConfig config = new MessageStoreConfig();
+        TieredMessageStore tieredStore = Mockito.mock(TieredMessageStore.class);
+        FlatFileStore flatFileStore = Mockito.mock(FlatFileStore.class);
+        MessageStoreFetcherImpl cacheFetcher = new MessageStoreFetcherImpl(
+            tieredStore, config, flatFileStore, Mockito.mock(IndexService.class));
+
+        String topic = "topic";
+        String samePrefixTopic = "topic2";
+        String topicKey = String.format(CACHE_KEY_FORMAT, topic, 0, 100L);
+        String samePrefixKey = String.format(CACHE_KEY_FORMAT, samePrefixTopic, 0, 100L);
+        ByteBuffer buffer = ByteBuffer.allocate(16);
+        cacheFetcher.getFetcherCache().put(topicKey, new SelectBufferResult(buffer, 0, 16, 0));
+        cacheFetcher.getFetcherCache().put(samePrefixKey, new SelectBufferResult(buffer, 0, 16, 0));
+
+        cacheFetcher.invalidateTopic(topic);
+
+        Assert.assertNull(cacheFetcher.getFetcherCache().getIfPresent(topicKey));
+        Assert.assertNotNull(cacheFetcher.getFetcherCache().getIfPresent(samePrefixKey));
+    }
+
+    @Test
     public void getMessageFromCacheTagFilterTest() throws Exception {
         dispatcherTest.dispatchFromCommitLogTest();
         mq = dispatcherTest.mq;
