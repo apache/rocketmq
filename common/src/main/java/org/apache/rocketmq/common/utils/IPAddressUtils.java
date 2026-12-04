@@ -18,6 +18,7 @@ package org.apache.rocketmq.common.utils;
 
 import java.math.BigInteger;
 import java.net.InetAddress;
+import java.net.UnknownHostException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.validator.routines.InetAddressValidator;
 
@@ -80,7 +81,7 @@ public class IPAddressUtils {
         try {
             String[] parts = cidr.split(SLASH, -1);
             if (parts.length == 1) {
-                return ip.equals(cidr);
+                return ip.equals(cidr) || isSameIpAddress(ip, cidr);
             }
             if (parts.length != 2) {
                 return false;
@@ -110,5 +111,20 @@ public class IPAddressUtils {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * Compare two IP literals by address rather than by text, so that equivalent IPv6 forms
+     * such as "::1", "0:0:0:0:0:0:0:1" and "[0:0:0:0:0:0:0:1]" are treated as the same address.
+     */
+    private static boolean isSameIpAddress(String ip, String other) throws UnknownHostException {
+        String normalizedIp = ip;
+        if (normalizedIp.startsWith("[") && normalizedIp.endsWith("]")) {
+            normalizedIp = normalizedIp.substring(1, normalizedIp.length() - 1);
+        }
+        if (!isValidIp(normalizedIp) || !isValidIp(other)) {
+            return false;
+        }
+        return InetAddress.getByName(normalizedIp).equals(InetAddress.getByName(other));
     }
 }

@@ -59,6 +59,20 @@ public class IPAddressUtilsTest {
     }
 
     @Test
+    public void isIPInRangeShouldMatchEquivalentIPv6Literals() {
+        // the same IPv6 address can be written in compressed, full or bracketed form
+        Assert.assertTrue(IPAddressUtils.isIPInRange("0:0:0:0:0:0:0:1", "::1"));
+        Assert.assertTrue(IPAddressUtils.isIPInRange("[0:0:0:0:0:0:0:1]", "::1"));
+        Assert.assertTrue(IPAddressUtils.isIPInRange("[2001:db8:0:0:0:0:0:1]", "2001:db8:0:0:0:0:0:1"));
+        Assert.assertTrue(IPAddressUtils.isIPInRange("2001:db8:0:0:0:0:0:1", "2001:DB8::1"));
+
+        Assert.assertFalse(IPAddressUtils.isIPInRange("0:0:0:0:0:0:0:2", "::1"));
+        Assert.assertFalse(IPAddressUtils.isIPInRange("[0:0:0:0:0:0:0:2]", "::1"));
+        Assert.assertFalse(IPAddressUtils.isIPInRange("not-an-ip", "::1"));
+        Assert.assertFalse(IPAddressUtils.isIPInRange("192.168.1.10", "192.168.1.11"));
+    }
+
+    @Test
     public void isValidCidr() {
         String ipv4Cidr = "192.168.1.0/24";
         String ipv6Cidr = "2001:0db8:1234:5678::/64";
