@@ -193,6 +193,12 @@ public class MessageStoreFetcherImpl implements MessageStoreFetcher {
         return fetcherCache;
     }
 
+    @Override
+    public void invalidateTopic(String topic) {
+        String prefix = topic + "@";
+        fetcherCache.asMap().keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
     protected void putMessageToCache(FlatMessageFile flatFile, long offset, SelectBufferResult result) {
         MessageQueue mq = flatFile.getMessageQueue();
         this.fetcherCache.put(String.format(CACHE_KEY_FORMAT, mq.getTopic(), mq.getQueueId(), offset), result);
