@@ -348,13 +348,14 @@ public class ScheduleMessageService extends ConfigManager {
         msgInner.setStoreHost(msgExt.getStoreHost());
         msgInner.setReconsumeTimes(msgExt.getReconsumeTimes());
 
-        msgInner.setWaitStoreMsgOK(false);
         MessageAccessor.clearProperty(msgInner, MessageConst.PROPERTY_DELAY_TIME_LEVEL);
         MessageAccessor.clearProperty(msgInner, MessageConst.PROPERTY_TIMER_DELIVER_MS);
         MessageAccessor.clearProperty(msgInner, MessageConst.PROPERTY_TIMER_DELAY_SEC);
         // Encode after the properties are finalized so that the wire data stays
         // consistent with the property map, aligning with TimerMessageStore#convertMessage.
         msgInner.setPropertiesString(MessageDecoder.messageProperties2String(msgInner.getProperties()));
+        // This flag is for the broker's internal put; keep the original value in the persisted message.
+        msgInner.setWaitStoreMsgOK(false);
 
         msgInner.setTopic(msgInner.getProperty(MessageConst.PROPERTY_REAL_TOPIC));
 
