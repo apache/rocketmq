@@ -32,6 +32,7 @@ import org.apache.rocketmq.store.GetMessageResult;
 import org.apache.rocketmq.store.GetMessageStatus;
 import org.apache.rocketmq.store.MessageFilter;
 import org.apache.rocketmq.store.QueryMessageResult;
+import org.apache.rocketmq.store.SelectMappedBufferResult;
 import org.apache.rocketmq.tieredstore.MessageStoreConfig;
 import org.apache.rocketmq.tieredstore.TieredMessageStore;
 import org.apache.rocketmq.tieredstore.common.GetMessageResultExt;
@@ -244,6 +245,65 @@ public class MessageStoreFetcherImplTest {
 
         Assert.assertNull(cacheFetcher.getFetcherCache().getIfPresent(topicKey));
         Assert.assertNotNull(cacheFetcher.getFetcherCache().getIfPresent(samePrefixKey));
+    }
+
+    private MessageStoreFetcherImpl newReadAheadFetcher(
+        FlatFileStore flatFileStore, CompletableFuture<GetMessageResultExt> pending) {
+        MessageStoreFetcherImpl cacheFetcher = Mockito.spy(new MessageStoreFetcherImpl(
+            Mockito.mock(TieredMessageStore.class), new MessageStoreConfig(), flatFileStore,
+            Mockito.mock(IndexService.class)));
+        Mockito.doReturn(pending).when(cacheFetcher)
+            .getMessageFromTieredStoreAsync(Mockito.any(FlatMessageFile.class), Mockito.eq(100L), Mockito.eq(1));
+        return cacheFetcher;
+    }
+
+    private static GetMessageResultExt fetchedMessage() {
+        GetMessageResultExt result = new GetMessageResultExt();
+        result.setStatus(GetMessageStatus.FOUND);
+        result.addMessageExt(new SelectMappedBufferResult(0L, ByteBuffer.allocate(16), 16, null), 100L, 0);
+        return result;
+    }
+
+    @Test
+    public void inFlightFetchDoesNotRefillCacheAfterTopicDeletedTest() {
+        FlatFileStore flatFileStore = Mockito.mock(FlatFileStore.class);
+        FlatMessageFile flatFile = Mockito.mock(FlatMessageFile.class);
+        MessageQueue queue = new MessageQueue("topic", "broker", 0);
+        Mockito.when(flatFile.getMessageQueue()).thenReturn(queue);
+        Mockito.when(flatFileStore.getFlatFile(queue)).thenReturn(flatFile);
+
+        CompletableFuture<GetMessageResultExt> pending = new CompletableFuture<>();
+        MessageStoreFetcherImpl cacheFetcher = newReadAheadFetcher(flatFileStore, pending);
+        CompletableFuture<Long> fetch = cacheFetcher.fetchMessageThenPutToCache(flatFile, 100L, 1);
+
+        Mockito.when(flatFileStore.getFlatFile(queue)).thenReturn(null);
+        cacheFetcher.invalidateTopic("topic");
+        pending.complete(fetchedMessage());
+        fetch.join();
+
+        Assert.assertNull(cacheFetcher.getFetcherCache().getIfPresent(
+            String.format(CACHE_KEY_FORMAT, "topic", 0, 100L)));
+    }
+
+    @Test
+    public void inFlightFetchDoesNotRefillCacheAfterTopicRecreatedTest() {
+        FlatFileStore flatFileStore = Mockito.mock(FlatFileStore.class);
+        FlatMessageFile flatFile = Mockito.mock(FlatMessageFile.class);
+        MessageQueue queue = new MessageQueue("topic", "broker", 0);
+        Mockito.when(flatFile.getMessageQueue()).thenReturn(queue);
+        Mockito.when(flatFileStore.getFlatFile(queue)).thenReturn(flatFile);
+
+        CompletableFuture<GetMessageResultExt> pending = new CompletableFuture<>();
+        MessageStoreFetcherImpl cacheFetcher = newReadAheadFetcher(flatFileStore, pending);
+        CompletableFuture<Long> fetch = cacheFetcher.fetchMessageThenPutToCache(flatFile, 100L, 1);
+
+        Mockito.when(flatFileStore.getFlatFile(queue)).thenReturn(Mockito.mock(FlatMessageFile.class));
+        cacheFetcher.invalidateTopic("topic");
+        pending.complete(fetchedMessage());
+        fetch.join();
+
+        Assert.assertNull(cacheFetcher.getFetcherCache().getIfPresent(
+            String.format(CACHE_KEY_FORMAT, "topic", 0, 100L)));
     }
 
     @Test

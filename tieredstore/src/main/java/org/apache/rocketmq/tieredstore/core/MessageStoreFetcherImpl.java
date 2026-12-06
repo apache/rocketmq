@@ -274,6 +274,11 @@ public class MessageStoreFetcherImpl implements MessageStoreFetcher {
                         result.getStatus(), mq.getTopic(), mq.getQueueId(), queueOffset, batchSize);
                     return -1L;
                 }
+                if (flatFileStore.getFlatFile(mq) != flatFile) {
+                    log.info("MessageFetcher prefetch result discarded, topic was deleted or recreated, " +
+                            "topic={}, queue={}, queue offset={}", mq.getTopic(), mq.getQueueId(), queueOffset);
+                    return -1L;
+                }
                 List<Long> offsetList = result.getMessageQueueOffset();
                 List<Long> tagCodeList = result.getTagCodeList();
                 List<SelectMappedBufferResult> msgList = result.getMessageMapedList();
