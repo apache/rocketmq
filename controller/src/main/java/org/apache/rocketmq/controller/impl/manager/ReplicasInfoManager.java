@@ -590,6 +590,10 @@ public class ReplicasInfoManager {
             brokerReplicaInfo.removeBrokerId(brokerId);
             syncStateInfo.removeFromSyncState(brokerId);
         }
+        // A removed broker must not stay as master; bump the master epoch so that it is fenced.
+        if (syncStateInfo.isMasterExist() && brokerIdSetToClean.contains(syncStateInfo.getMasterBrokerId())) {
+            syncStateInfo.updateMasterInfo(null);
+        }
         if (brokerReplicaInfo.getBrokerIdTable().isEmpty()) {
             this.replicaInfoTable.remove(brokerName);
         }

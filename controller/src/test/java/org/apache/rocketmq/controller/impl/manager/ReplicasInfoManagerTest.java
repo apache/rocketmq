@@ -61,6 +61,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class ReplicasInfoManagerTest {
@@ -467,6 +468,32 @@ public class ReplicasInfoManagerTest {
         ControllerResult<Void> result7 = this.replicasInfoManager.cleanBrokerData(header7, (cluster, brokerName, brokerId) -> false);
         assertEquals(ResponseCode.SUCCESS, result7.getResponseCode());
 
+    }
+
+    @Test
+    public void testCleanMasterBrokerIdShouldClearMaster() {
+        mockMetaData();
+        final GetReplicaInfoResponseHeader before = this.replicasInfoManager.getReplicaInfo(new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME)).getResponse();
+        assertEquals(1L, before.getMasterBrokerId().longValue());
+
+        // the master (brokerId 1) is not alive any more, the operator removes it from the broker-set
+        CleanControllerBrokerDataRequestHeader header = new CleanControllerBrokerDataRequestHeader(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, "1");
+        ControllerResult<Void> result = this.replicasInfoManager.cleanBrokerData(header, (cluster, brokerName, brokerId) -> false);
+        assertEquals(ResponseCode.SUCCESS, result.getResponseCode());
+        apply(result.getEvents());
+
+        final ControllerResult<GetReplicaInfoResponseHeader> after = this.replicasInfoManager.getReplicaInfo(new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME));
+        final SyncStateSet syncStateSet = RemotingSerializable.decode(after.getBody(), SyncStateSet.class);
+        assertFalse(syncStateSet.getSyncStateSet().contains(1L));
+        // the removed broker must not stay as master, and the master epoch must move forward to fence it
+        assertNull(after.getResponse().getMasterBrokerId());
+        assertNull(after.getResponse().getMasterAddress());
+        assertEquals(before.getMasterEpoch() + 1, after.getResponse().getMasterEpoch().intValue());
+
+        // a remaining in-sync replica can be elected as the new master
+        brokerElectMaster(DEFAULT_CLUSTER_NAME, 2L, DEFAULT_BROKER_NAME, DEFAULT_IP[1], false, true,
+            (cluster, brokerName, brokerId) -> brokerId != 1L);
+        assertEquals(2L, this.replicasInfoManager.getReplicaInfo(new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME)).getResponse().getMasterBrokerId().longValue());
     }
 
     @Test
