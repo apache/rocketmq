@@ -16,23 +16,125 @@
  */
 package org.apache.rocketmq.remoting.netty;
 
+import com.google.common.base.Stopwatch;
+import io.netty.channel.Channel;
+import io.netty.channel.DefaultChannelPromise;
+import io.netty.util.concurrent.ImmediateEventExecutor;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.metrics.LongHistogram;
+import io.opentelemetry.api.metrics.Meter;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.rocketmq.remoting.InvokeCallback;
 import org.apache.rocketmq.remoting.common.SemaphoreReleaseOnlyOnce;
+import org.apache.rocketmq.remoting.metrics.RemotingMetricsManager;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.RequestCode;
+import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import static org.apache.rocketmq.remoting.metrics.RemotingMetricsConstant.HISTOGRAM_RPC_LATENCY;
+import static org.apache.rocketmq.remoting.metrics.RemotingMetricsConstant.LABEL_IS_LONG_POLLING;
+import static org.apache.rocketmq.remoting.metrics.RemotingMetricsConstant.LABEL_PROTOCOL_TYPE;
+import static org.apache.rocketmq.remoting.metrics.RemotingMetricsConstant.LABEL_REQUEST_CODE;
+import static org.apache.rocketmq.remoting.metrics.RemotingMetricsConstant.LABEL_RESPONSE_CODE;
+import static org.apache.rocketmq.remoting.metrics.RemotingMetricsConstant.LABEL_RESULT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertNull;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
 public class NettyRemotingAbstractTest {
     @Spy
     private NettyRemotingAbstract remotingAbstract = new NettyRemotingClient(new NettyClientConfig());
+
+    @Test
+    public void testHistogramEnabledWhileWriteIsPending() {
+        Channel channel = mock(Channel.class);
+        DefaultChannelPromise write = new DefaultChannelPromise(channel, ImmediateEventExecutor.INSTANCE);
+        RemotingMetricsManager manager = new RemotingMetricsManager();
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.SEND_MESSAGE, null);
+        request.setProcessTimer(Stopwatch.createStarted());
+        request.setSuspended(true);
+        RemotingCommand response = RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, null);
+        when(channel.writeAndFlush(response)).thenReturn(write);
+
+        NettyRemotingAbstract.writeResponse(channel, request, response, null, manager);
+        request.setCode(RequestCode.PULL_MESSAGE);
+        request.setSuspended(false);
+        response.setCode(ResponseCode.SYSTEM_ERROR);
+        LongHistogram histogram = mock(LongHistogram.class);
+        manager.initMetrics(meterFor(histogram), () -> Attributes.builder().put("late", true));
+        write.setSuccess();
+
+        verify(histogram).record(anyLong(), eq(Attributes.builder()
+            .put(LABEL_IS_LONG_POLLING, true).put(LABEL_REQUEST_CODE, "send_message")
+            .put(LABEL_RESPONSE_CODE, "success").put(LABEL_RESULT, "success").build()));
+    }
+
+    @Test
+    public void testCustomLabelsAreCapturedBeforeWriteAndUseCurrentRecorder() {
+        Channel channel = mock(Channel.class);
+        DefaultChannelPromise write = new DefaultChannelPromise(channel, ImmediateEventExecutor.INSTANCE);
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.SEND_MESSAGE, null);
+        request.setProcessTimer(Stopwatch.createStarted());
+        RemotingCommand response = RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, null);
+        when(channel.writeAndFlush(response)).thenReturn(write);
+        AtomicInteger context = new AtomicInteger(17);
+        RemotingMetricsManager original = new RemotingMetricsManager();
+        original.setAttributesBuilderSupplier(() -> Attributes.builder().put("context", context.get()));
+        remotingAbstract.setRemotingMetricsManager(original);
+        AtomicInteger callbacks = new AtomicInteger();
+        remotingAbstract.writeResponse(channel, request, response, ignored -> callbacks.incrementAndGet());
+
+        context.set(42);
+        LongHistogram histogram = mock(LongHistogram.class);
+        RemotingMetricsManager replacement = new RemotingMetricsManager();
+        replacement.initMetrics(meterFor(histogram), null);
+        remotingAbstract.setRemotingMetricsManager(replacement);
+        write.cancel(false);
+        verify(histogram).record(anyLong(), eq(Attributes.builder().put("context", 17)
+            .put(LABEL_PROTOCOL_TYPE, "remoting").put(LABEL_IS_LONG_POLLING, false)
+            .put(LABEL_REQUEST_CODE, "send_message").put(LABEL_RESPONSE_CODE, "success")
+            .put(LABEL_RESULT, "cancelled").build()));
+        assertThat(callbacks.get()).isEqualTo(1);
+    }
+
+    @Test
+    public void testOneWayAndFailedWriteRecordTheirResult() {
+        Channel channel = mock(Channel.class);
+        RemotingMetricsManager manager = new RemotingMetricsManager();
+        LongHistogram histogram = mock(LongHistogram.class);
+        manager.initMetrics(meterFor(histogram), null);
+        RemotingCommand response = RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, null);
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.SEND_MESSAGE, null);
+        request.setProcessTimer(Stopwatch.createStarted());
+        when(channel.writeAndFlush(response)).thenThrow(new IllegalStateException("write failed"));
+        NettyRemotingAbstract.writeResponse(channel, request, response, null, manager);
+        request.markOnewayRPC();
+        NettyRemotingAbstract.writeResponse(channel, request, response, null, manager);
+        verify(channel).writeAndFlush(response);
+        for (String result : new String[] {"oneway", "write_channel_failed"}) {
+            verify(histogram).record(anyLong(), eq(Attributes.builder()
+                .put(LABEL_IS_LONG_POLLING, false).put(LABEL_REQUEST_CODE, "send_message")
+                .put(LABEL_RESPONSE_CODE, "success").put(LABEL_RESULT, result).build()));
+        }
+    }
+
+    private Meter meterFor(LongHistogram histogram) {
+        Meter meter = mock(Meter.class, RETURNS_DEEP_STUBS);
+        when(meter.histogramBuilder(HISTOGRAM_RPC_LATENCY).setDescription("Rpc latency")
+            .setUnit("milliseconds").ofLongs().build()).thenReturn(histogram);
+        return meter;
+    }
 
     @Test
     public void testProcessResponseCommand() throws InterruptedException {

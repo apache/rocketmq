@@ -22,7 +22,9 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslHandler;
 import io.netty.util.concurrent.Future;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
+import io.opentelemetry.api.metrics.LongHistogram;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -49,6 +51,7 @@ import org.apache.rocketmq.common.Pair;
 import org.apache.rocketmq.common.ServiceThread;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.constant.LoggerName;
+import org.apache.rocketmq.common.metrics.NopLongHistogram;
 import org.apache.rocketmq.common.utils.ExceptionUtils;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
@@ -230,24 +233,55 @@ public abstract class NettyRemotingAbstract {
         }
     }
 
+    private static final class ResponseMetricLabels {
+        private final AttributesBuilder builder;
+        private final boolean suspended;
+        private final String requestCode;
+        private final String responseCode;
+
+        private ResponseMetricLabels(RemotingMetricsManager manager, RemotingCommand request, RemotingCommand response) {
+            // A custom builder can capture thread-local context and must be obtained on the request thread.
+            boolean useDefaultBuilder = manager.getClass() == RemotingMetricsManager.class
+                && manager.getAttributesBuilderSupplier() == null;
+            builder = useDefaultBuilder ? null : manager.newAttributesBuilder();
+            suspended = request.isSuspended();
+            requestCode = RemotingHelper.getRequestCodeDesc(request.getCode());
+            responseCode = RemotingHelper.getResponseCodeDesc(response.getCode());
+            if (builder != null) {
+                addRequestLabels(builder);
+            }
+        }
+
+        private AttributesBuilder addRequestLabels(AttributesBuilder target) {
+            return target.put(LABEL_IS_LONG_POLLING, suspended)
+                .put(LABEL_REQUEST_CODE, requestCode)
+                .put(LABEL_RESPONSE_CODE, responseCode);
+        }
+
+        private void record(RemotingMetricsManager manager, RemotingCommand request, String result) {
+            if (builder != null) {
+                builder.put(LABEL_RESULT, result);
+                manager.getRpcLatency().record(request.getProcessTimer().elapsed(TimeUnit.MILLISECONDS), builder.build());
+                return;
+            }
+            LongHistogram histogram = manager.getRpcLatency();
+            long elapsed = request.getProcessTimer().elapsed(TimeUnit.MILLISECONDS);
+            if (histogram.getClass() != NopLongHistogram.class) {
+                histogram.record(elapsed, addRequestLabels(Attributes.builder()).put(LABEL_RESULT, result).build());
+            }
+        }
+    }
+
     public static void writeResponse(Channel channel, RemotingCommand request, @Nullable RemotingCommand response,
         Consumer<Future<?>> callback, RemotingMetricsManager remotingMetricsManager) {
         if (response == null) {
             return;
         }
-        final AttributesBuilder attributesBuilder;
-        if (remotingMetricsManager != null) {
-            attributesBuilder = remotingMetricsManager.newAttributesBuilder();
-            attributesBuilder.put(LABEL_IS_LONG_POLLING, request.isSuspended())
-                .put(LABEL_REQUEST_CODE, RemotingHelper.getRequestCodeDesc(request.getCode()))
-                .put(LABEL_RESPONSE_CODE, RemotingHelper.getResponseCodeDesc(response.getCode()));
-        } else {
-            attributesBuilder = null;
-        }
+        final ResponseMetricLabels labels = remotingMetricsManager == null ? null :
+            new ResponseMetricLabels(remotingMetricsManager, request, response);
         if (request.isOnewayRPC()) {
-            if (attributesBuilder != null) {
-                attributesBuilder.put(LABEL_RESULT, RESULT_ONEWAY);
-                remotingMetricsManager.getRpcLatency().record(request.getProcessTimer().elapsed(TimeUnit.MILLISECONDS), attributesBuilder.build());
+            if (labels != null) {
+                labels.record(remotingMetricsManager, request, RESULT_ONEWAY);
             }
             return;
         }
@@ -263,8 +297,7 @@ public abstract class NettyRemotingAbstract {
                         request.getCode(), response.getCode(), response.getOpaque(), channel, future.cause());
                 }
                 if (remotingMetricsManager != null) {
-                    attributesBuilder.put(LABEL_RESULT, remotingMetricsManager.getWriteAndFlushResult(future));
-                    remotingMetricsManager.getRpcLatency().record(request.getProcessTimer().elapsed(TimeUnit.MILLISECONDS), attributesBuilder.build());
+                    labels.record(remotingMetricsManager, request, remotingMetricsManager.getWriteAndFlushResult(future));
                 }
                 if (callback != null) {
                     callback.accept(future);
@@ -275,8 +308,7 @@ public abstract class NettyRemotingAbstract {
             log.error(request.toString());
             log.error(response.toString());
             if (remotingMetricsManager != null) {
-                attributesBuilder.put(LABEL_RESULT, RESULT_WRITE_CHANNEL_FAILED);
-                remotingMetricsManager.getRpcLatency().record(request.getProcessTimer().elapsed(TimeUnit.MILLISECONDS), attributesBuilder.build());
+                labels.record(remotingMetricsManager, request, RESULT_WRITE_CHANNEL_FAILED);
             }
         }
 
@@ -287,19 +319,11 @@ public abstract class NettyRemotingAbstract {
         if (response == null) {
             return;
         }
-        final AttributesBuilder attributesBuilder;
-        if (this.remotingMetricsManager != null) {
-            attributesBuilder = this.remotingMetricsManager.newAttributesBuilder();
-            attributesBuilder.put(LABEL_IS_LONG_POLLING, request.isSuspended())
-                .put(LABEL_REQUEST_CODE, RemotingHelper.getRequestCodeDesc(request.getCode()))
-                .put(LABEL_RESPONSE_CODE, RemotingHelper.getResponseCodeDesc(response.getCode()));
-        } else {
-            attributesBuilder = null;
-        }
+        final ResponseMetricLabels labels = this.remotingMetricsManager == null ? null :
+            new ResponseMetricLabels(this.remotingMetricsManager, request, response);
         if (request.isOnewayRPC()) {
-            if (attributesBuilder != null) {
-                attributesBuilder.put(LABEL_RESULT, RESULT_ONEWAY);
-                this.remotingMetricsManager.getRpcLatency().record(request.getProcessTimer().elapsed(TimeUnit.MILLISECONDS), attributesBuilder.build());
+            if (labels != null) {
+                labels.record(this.remotingMetricsManager, request, RESULT_ONEWAY);
             }
             return;
         }
@@ -314,9 +338,8 @@ public abstract class NettyRemotingAbstract {
                     log.error("Failed to write response[request code: {}, response code: {}, opaque: {}] to channel{}",
                         request.getCode(), response.getCode(), response.getOpaque(), channel, future.cause());
                 }
-                if (this.remotingMetricsManager != null && attributesBuilder != null) {
-                    attributesBuilder.put(LABEL_RESULT, this.remotingMetricsManager.getWriteAndFlushResult(future));
-                    this.remotingMetricsManager.getRpcLatency().record(request.getProcessTimer().elapsed(TimeUnit.MILLISECONDS), attributesBuilder.build());
+                if (this.remotingMetricsManager != null && labels != null) {
+                    labels.record(this.remotingMetricsManager, request, this.remotingMetricsManager.getWriteAndFlushResult(future));
                 }
                 if (callback != null) {
                     callback.accept(future);
@@ -326,9 +349,8 @@ public abstract class NettyRemotingAbstract {
             log.error("process request over, but response failed", e);
             log.error(request.toString());
             log.error(response.toString());
-            if (this.remotingMetricsManager != null && attributesBuilder != null) {
-                attributesBuilder.put(LABEL_RESULT, RESULT_WRITE_CHANNEL_FAILED);
-                this.remotingMetricsManager.getRpcLatency().record(request.getProcessTimer().elapsed(TimeUnit.MILLISECONDS), attributesBuilder.build());
+            if (this.remotingMetricsManager != null && labels != null) {
+                labels.record(this.remotingMetricsManager, request, RESULT_WRITE_CHANNEL_FAILED);
             }
         }
     }
