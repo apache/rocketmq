@@ -23,9 +23,9 @@ import java.util.List;
 
 public class GetMessageResult {
 
-    private final List<SelectMappedBufferResult> messageMapedList;
-    private final List<ByteBuffer> messageBufferList;
-    private final List<Long> messageQueueOffset;
+    private volatile List<SelectMappedBufferResult> messageMapedList;
+    private volatile List<ByteBuffer> messageBufferList;
+    private volatile List<Long> messageQueueOffset;
 
     private GetMessageStatus status;
     private long nextBeginOffset;
@@ -50,9 +50,7 @@ public class GetMessageResult {
             Collections.emptyList(), Collections.emptyList());
 
     public GetMessageResult() {
-        messageMapedList = new ArrayList<>(100);
-        messageBufferList = new ArrayList<>(100);
-        messageQueueOffset = new ArrayList<>(100);
+        // Empty reads can finish without accessing any of the three lists.
     }
 
     public GetMessageResult(int resultSize) {
@@ -105,16 +103,42 @@ public class GetMessageResult {
     }
 
     public List<SelectMappedBufferResult> getMessageMapedList() {
-        return messageMapedList;
+        return mappedList();
+    }
+
+    private List<SelectMappedBufferResult> mappedList() {
+        List<SelectMappedBufferResult> list = messageMapedList;
+        if (list == null) {
+            synchronized (this) {
+                if (messageMapedList == null) {
+                    messageMapedList = new ArrayList<>(100);
+                }
+                list = messageMapedList;
+            }
+        }
+        return list;
     }
 
     public List<ByteBuffer> getMessageBufferList() {
-        return messageBufferList;
+        return bufferList();
+    }
+
+    private List<ByteBuffer> bufferList() {
+        List<ByteBuffer> list = messageBufferList;
+        if (list == null) {
+            synchronized (this) {
+                if (messageBufferList == null) {
+                    messageBufferList = new ArrayList<>(100);
+                }
+                list = messageBufferList;
+            }
+        }
+        return list;
     }
 
     public void addMessage(final SelectMappedBufferResult mapedBuffer) {
-        this.messageMapedList.add(mapedBuffer);
-        this.messageBufferList.add(mapedBuffer.getByteBuffer());
+        mappedList().add(mapedBuffer);
+        bufferList().add(mapedBuffer.getByteBuffer());
         this.bufferTotalSize += mapedBuffer.getSize();
         this.msgCount4Commercial += (int) Math.ceil(
             mapedBuffer.getSize() /  (double)commercialSizePerMsg);
@@ -122,13 +146,13 @@ public class GetMessageResult {
     }
 
     public void addMessage(final SelectMappedBufferResult mapedBuffer, final long queueOffset) {
-        this.messageMapedList.add(mapedBuffer);
-        this.messageBufferList.add(mapedBuffer.getByteBuffer());
+        mappedList().add(mapedBuffer);
+        bufferList().add(mapedBuffer.getByteBuffer());
         this.bufferTotalSize += mapedBuffer.getSize();
         this.msgCount4Commercial += (int) Math.ceil(
             mapedBuffer.getSize() /  (double)commercialSizePerMsg);
         this.messageCount++;
-        this.messageQueueOffset.add(queueOffset);
+        offsetList().add(queueOffset);
     }
 
 
@@ -138,7 +162,11 @@ public class GetMessageResult {
     }
 
     public void release() {
-        for (SelectMappedBufferResult select : this.messageMapedList) {
+        List<SelectMappedBufferResult> mapped = messageMapedList;
+        if (mapped == null) {
+            return;
+        }
+        for (SelectMappedBufferResult select : mapped) {
             select.release();
         }
     }
@@ -168,7 +196,20 @@ public class GetMessageResult {
     }
 
     public List<Long> getMessageQueueOffset() {
-        return messageQueueOffset;
+        return offsetList();
+    }
+
+    private List<Long> offsetList() {
+        List<Long> list = messageQueueOffset;
+        if (list == null) {
+            synchronized (this) {
+                if (messageQueueOffset == null) {
+                    messageQueueOffset = new ArrayList<>(100);
+                }
+                list = messageQueueOffset;
+            }
+        }
+        return list;
     }
 
     public long getColdDataSum() {

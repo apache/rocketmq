@@ -16,10 +16,70 @@
  */
 package org.apache.rocketmq.store;
 
+import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.Assert;
 import org.junit.Test;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+
 public class GetMessageResultTest {
+
+    @Test
+    public void testEmptyReleaseAndMutableViews() {
+        GetMessageResult result = new GetMessageResult();
+        result.release();
+        List<SelectMappedBufferResult> buffers = result.getMessageMapedList();
+        List<ByteBuffer> bytes = result.getMessageBufferList();
+        List<Long> offsets = result.getMessageQueueOffset();
+        SelectMappedBufferResult mapped = mock(SelectMappedBufferResult.class);
+        result.addMessage(mapped, 17);
+        Assert.assertSame(mapped, buffers.get(0));
+        Assert.assertEquals(1, bytes.size());
+        Assert.assertEquals(Long.valueOf(17), offsets.get(0));
+        offsets.clear();
+        Assert.assertTrue(result.getMessageQueueOffset().isEmpty());
+        result.release();
+        verify(mapped).release();
+    }
+
+    @Test
+    public void testConcurrentReadersGetTheSameLists() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            CyclicBarrier start = new CyclicBarrier(2);
+            for (int i = 0; i < 100; i++) {
+                GetMessageResult result = new GetMessageResult();
+                Future<Object[]> other = executor.submit(() -> {
+                    start.await();
+                    return new Object[] {result.getMessageMapedList(), result.getMessageBufferList(), result.getMessageQueueOffset()};
+                });
+                start.await();
+                Object[] local = {result.getMessageMapedList(), result.getMessageBufferList(), result.getMessageQueueOffset()};
+                Object[] remote = other.get();
+                for (int j = 0; j < local.length; j++) {
+                    Assert.assertSame(local[j], remote[j]);
+                }
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test(expected = UnsupportedOperationException.class)
+    public void testNoMatchKeepsItsImmutableLists() {
+        GetMessageResult.NO_MATCH_LOGIC_QUEUE.getMessageQueueOffset().add(1L);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testNegativeExplicitCapacityStillFailsAtConstruction() {
+        new GetMessageResult(-1);
+    }
 
     @Test
     public void testAddMessage() {
