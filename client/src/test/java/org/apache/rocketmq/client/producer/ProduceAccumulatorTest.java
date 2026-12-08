@@ -143,6 +143,86 @@ public class ProduceAccumulatorTest {
     }
 
     @Test
+    public void testSharedGuardStopsOnlyAfterLastProducerShutsDown() throws Exception {
+        DefaultMQProducer first = new DefaultMQProducer("first");
+        AtomicReference<Thread> flushingThread = new AtomicReference<>();
+        FakeProducer remaining = new FakeProducer((msg, mq) -> {
+            flushingThread.set(Thread.currentThread());
+            return FakeProducer.ok();
+        });
+        remaining.setProducerGroup("remaining");
+        String client = "shared-guard-" + System.nanoTime();
+        first.setInstanceName(client);
+        remaining.setInstanceName(client);
+        first.setNamesrvAddr("127.0.0.1:9876");
+        remaining.setNamesrvAddr("127.0.0.1:9876");
+        remaining.setAutoBatch(true);
+        first.start();
+        try {
+            remaining.start();
+            first.shutdown();
+            first.shutdown();
+            RecordingCallback callback = new RecordingCallback();
+            remaining.send(new Message(TOPIC, new byte[] {1}), callback);
+            assertThat(callback.await()).isTrue();
+            assertThat(callback.successes.get()).isEqualTo(1);
+            assertThat(flushingThread.get()).isNotSameAs(Thread.currentThread());
+        } finally {
+            first.shutdown();
+            remaining.shutdown();
+        }
+        assertThat(flushingThread.get().isAlive()).isFalse();
+    }
+
+    @Test
+    public void testGuardCallbackCanReleaseLastOwnerAndRestart() throws Exception {
+        FakeProducer producer = new FakeProducer();
+        RecordingCallback stopFromGuard = new RecordingCallback() {
+            @Override
+            public void onSuccess(SendResult sendResult) {
+                accumulator.shutdown();
+                super.onSuccess(sendResult);
+            }
+        };
+        accumulator.start();
+        accumulator.send(reserved("first"), null, stopFromGuard, producer);
+        assertThat(stopFromGuard.await()).isTrue();
+        assertThat(stopFromGuard.successes.get()).isEqualTo(1);
+
+        RecordingCallback restarted = new RecordingCallback();
+        accumulator.start();
+        accumulator.send(reserved("second"), null, restarted, producer);
+        assertThat(restarted.await()).isTrue();
+        assertThat(restarted.successes.get()).isEqualTo(1);
+    }
+
+    @Test
+    public void testAsyncBatchUsesItsOwnProducerInstance() {
+        assertProducerIsolation(null);
+        assertProducerIsolation(queue(0));
+    }
+
+    private void assertProducerIsolation(MessageQueue queue) {
+        FakeProducer first = new FakeProducer();
+        FakeProducer replacement = new FakeProducer();
+        first.setProducerGroup("same-group");
+        replacement.setProducerGroup("same-group");
+        accumulator.batchMaxDelayMs(30000);
+        accumulator.batchMaxBytes(1);
+        RecordingCallback firstCallback = new RecordingCallback();
+        RecordingCallback replacementCallback = new RecordingCallback();
+        // No guard is running. Only the replacement message is large enough to send its batch immediately.
+        accumulator.send(reserved("a"), queue, firstCallback, first);
+        accumulator.send(reserved("bb"), queue, replacementCallback, replacement);
+        assertThat(replacementCallback.successes.get()).isEqualTo(1);
+        assertThat(replacement.sendTimes.get()).isEqualTo(1);
+        assertThat(firstCallback.successes.get()).isZero();
+        accumulator.send(reserved("c"), queue, new RecordingCallback(), first);
+        assertThat(firstCallback.successes.get()).isEqualTo(1);
+        assertThat(first.sendTimes.get()).isEqualTo(1);
+    }
+
+    @Test
     public void testAsyncSend_batchesMessages() throws Exception {
         FakeProducer producer = new FakeProducer();
         accumulator.start();
