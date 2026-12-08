@@ -133,6 +133,13 @@ public class CleanupPolicyUtilsTest {
         assertThat(result).isFalse();
     }
 
+    @Test(expected = NullPointerException.class)
+    public void testExplicitNullPolicyIsNotTreatedAsMissing() {
+        TopicConfig topic = new TopicConfig("test-topic");
+        topic.getAttributes().put(TopicAttributes.CLEANUP_POLICY_ATTRIBUTE.getName(), null);
+        CleanupPolicyUtils.getDeletePolicy(Optional.of(topic));
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void testGetDeletePolicyShouldThrowWhenAttributeValueInvalid() {
         TopicConfig topicConfig = new TopicConfig("test-topic");

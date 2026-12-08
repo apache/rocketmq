@@ -25,26 +25,29 @@ import java.util.Objects;
 import java.util.Optional;
 
 public class CleanupPolicyUtils {
+    private static final CleanupPolicy DEFAULT_POLICY =
+        CleanupPolicy.valueOf(TopicAttributes.CLEANUP_POLICY_ATTRIBUTE.getDefaultValue());
+
     public static boolean isCompaction(Optional<TopicConfig> topicConfig) {
         return Objects.equals(CleanupPolicy.COMPACTION, getDeletePolicy(topicConfig));
     }
 
     public static CleanupPolicy getDeletePolicy(Optional<TopicConfig> topicConfig) {
         if (!topicConfig.isPresent()) {
-            return CleanupPolicy.valueOf(TopicAttributes.CLEANUP_POLICY_ATTRIBUTE.getDefaultValue());
+            return DEFAULT_POLICY;
         }
 
         String attributeName = TopicAttributes.CLEANUP_POLICY_ATTRIBUTE.getName();
 
         Map<String, String> attributes = topicConfig.get().getAttributes();
         if (attributes == null || attributes.size() == 0) {
-            return CleanupPolicy.valueOf(TopicAttributes.CLEANUP_POLICY_ATTRIBUTE.getDefaultValue());
+            return DEFAULT_POLICY;
         }
 
         if (attributes.containsKey(attributeName)) {
             return CleanupPolicy.valueOf(attributes.get(attributeName));
         } else {
-            return CleanupPolicy.valueOf(TopicAttributes.CLEANUP_POLICY_ATTRIBUTE.getDefaultValue());
+            return DEFAULT_POLICY;
         }
     }
 }
