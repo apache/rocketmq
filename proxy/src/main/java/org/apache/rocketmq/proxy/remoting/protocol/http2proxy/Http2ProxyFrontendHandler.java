@@ -23,6 +23,7 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.ssl.SslHandler;
+import io.netty.util.ReferenceCountUtil;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
@@ -57,6 +58,9 @@ public class Http2ProxyFrontendHandler extends ChannelInboundHandlerAdapter {
                     future.channel().close();
                 }
             });
+        } else {
+            ReferenceCountUtil.release(msg);
+            ctx.close();
         }
     }
 
