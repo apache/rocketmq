@@ -31,15 +31,18 @@ import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
+import org.apache.rocketmq.remoting.netty.NettyServerConfig;
 
 public class Configuration {
     private final static Logger log = LoggerFactory.getLogger(LoggerName.PROXY_LOGGER_NAME);
     private final AtomicReference<ProxyConfig> proxyConfigReference = new AtomicReference<>();
     private final AtomicReference<AuthConfig> authConfigReference = new AtomicReference<>();
+    private volatile NettyServerConfig nettyServerConfig = new NettyServerConfig();
     public static final String CONFIG_PATH_PROPERTY = "com.rocketmq.proxy.configPath";
 
     public void init() throws Exception {
         String proxyConfigData = loadJsonConfig();
+        loadNettyServerConfig(proxyConfigData);
 
         ProxyConfig proxyConfig = JSON.parseObject(proxyConfigData, ProxyConfig.class);
         proxyConfig.initData();
@@ -49,6 +52,16 @@ public class Configuration {
         setAuthConfig(authConfig);
         authConfig.setConfigName(proxyConfig.getProxyName());
         authConfig.setClusterName(proxyConfig.getRocketMQClusterName());
+    }
+
+    protected void loadNettyServerConfig(String configData) {
+        nettyServerConfig = JSON.parseObject(configData, NettyServerConfig.class);
+    }
+
+    public NettyServerConfig createNettyServerConfig(int listenPort) throws CloneNotSupportedException {
+        NettyServerConfig config = (NettyServerConfig) nettyServerConfig.clone();
+        config.setListenPort(listenPort);
+        return config;
     }
 
     private String loadJsonConfig() throws Exception {
