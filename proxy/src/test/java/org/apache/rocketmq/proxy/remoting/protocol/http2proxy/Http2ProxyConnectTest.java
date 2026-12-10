@@ -62,11 +62,15 @@ public class Http2ProxyConnectTest {
     }
 
     private Socket connectThroughProxy(int port) throws Exception {
+        return connectThroughProxy(port, TlsMode.DISABLED);
+    }
+
+    private Socket connectThroughProxy(int port, TlsMode backendTlsMode) throws Exception {
         ConfigurationManager.getProxyConfig().setGrpcServerPort(port);
         TlsMode mode = TlsSystemConfig.tlsMode;
         Http2ProtocolProxyHandler handler;
         try {
-            TlsSystemConfig.tlsMode = TlsMode.DISABLED;
+            TlsSystemConfig.tlsMode = backendTlsMode;
             handler = new Http2ProtocolProxyHandler();
         } finally {
             TlsSystemConfig.tlsMode = mode;
@@ -94,12 +98,7 @@ public class Http2ProxyConnectTest {
             try (Socket backend = listener.accept()) {
                 backend.setSoTimeout(5000);
                 DataInputStream input = new DataInputStream(backend.getInputStream());
-                byte[] signature = new byte[12];
-                input.readFully(signature);
-                assertArrayEquals(new byte[] {13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10}, signature);
-                assertEquals(0x21, input.readUnsignedByte());
-                assertEquals(0x11, input.readUnsignedByte());
-                input.readFully(new byte[input.readUnsignedShort()]);
+                readProxyHeader(input);
                 byte[] received = new byte[PREFACE.length];
                 input.readFully(received);
                 assertArrayEquals(PREFACE, received);
@@ -108,6 +107,33 @@ public class Http2ProxyConnectTest {
                 assertEquals(42, client.getInputStream().read());
             }
         }
+    }
+
+    @Test
+    public void sendsCleartextProxyHeaderBeforeBackendTlsHandshake() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+             Socket client = connectThroughProxy(listener.getLocalPort(), TlsMode.PERMISSIVE)) {
+            listener.setSoTimeout(5000);
+            client.getOutputStream().write(PREFACE);
+            try (Socket backend = listener.accept()) {
+                backend.setSoTimeout(5000);
+                DataInputStream input = new DataInputStream(backend.getInputStream());
+                readProxyHeader(input);
+                assertEquals(22, input.readUnsignedByte()); // TLS handshake record
+                input.readUnsignedShort(); // legacy record version
+                input.readUnsignedShort(); // record length
+                assertEquals(1, input.readUnsignedByte()); // ClientHello
+            }
+        }
+    }
+
+    private void readProxyHeader(DataInputStream input) throws Exception {
+        byte[] signature = new byte[12];
+        input.readFully(signature);
+        assertArrayEquals(new byte[] {13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10}, signature);
+        assertEquals(0x21, input.readUnsignedByte());
+        assertEquals(0x11, input.readUnsignedByte());
+        input.readFully(new byte[input.readUnsignedShort()]);
     }
 
     @Test

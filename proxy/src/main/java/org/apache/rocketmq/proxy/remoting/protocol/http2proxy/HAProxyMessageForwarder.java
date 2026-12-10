@@ -86,8 +86,9 @@ public class HAProxyMessageForwarder extends ChannelInboundHandlerAdapter {
             return;
         }
 
-        // The frontend writes the payload to the same channel after this header.
-        outboundChannel.writeAndFlush(message).addListener(ChannelFutureListener.CLOSE_ON_FAILURE);
+        // Queue the cleartext header first. The frontend flushes after connect, with the
+        // first payload or TLS handshake. Flushing an unconnected channel fails the write.
+        outboundChannel.write(message).addListener(ChannelFutureListener.CLOSE_ON_FAILURE);
     }
 
     protected HAProxyMessage buildHAProxyMessage(Channel inboundChannel) throws IllegalAccessException, DecoderException {

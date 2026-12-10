@@ -21,9 +21,7 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
-import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.handler.codec.haproxy.HAProxyMessageEncoder;
@@ -31,12 +29,8 @@ import io.netty.handler.ssl.ApplicationProtocolConfig;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
-import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.SslProvider;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
-import io.netty.util.ReferenceCountUtil;
-import java.util.ArrayDeque;
-import java.util.Queue;
 import javax.net.ssl.SSLException;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
@@ -115,85 +109,16 @@ public class Http2ProtocolProxyHandler implements ProtocolHandler {
             .option(ChannelOption.AUTO_READ, false)
             .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, config.getLocalProxyConnectTimeoutMs());
         int port = config.getGrpcServerPort();
-        ctx.pipeline().addLast(new PendingConnectHandler(b, port));
-    }
-
-    // Runs on the shared channel event loop, including when negotiation was offloaded.
-    private class PendingConnectHandler extends ChannelInboundHandlerAdapter {
-        private final Bootstrap bootstrap;
-        private final int port;
-        private final Queue<Object> pendingReads = new ArrayDeque<>();
-        private ChannelFuture connect;
-
-        PendingConnectHandler(Bootstrap bootstrap, int port) {
-            this.bootstrap = bootstrap;
-            this.port = port;
-        }
-
-        @Override
-        public void handlerAdded(ChannelHandlerContext ctx) {
-            Channel inbound = ctx.channel();
-            boolean autoRead = inbound.config().isAutoRead();
-            inbound.config().setAutoRead(false);
-            connect = bootstrap.connect(LOCAL_HOST, port);
-            connect.addListener((ChannelFutureListener) future -> {
-                Channel outbound = future.channel();
-                if (!future.isSuccess() || !inbound.isActive()) {
-                    if (!future.isSuccess() && inbound.isActive()) {
-                        log.warn("Failed to connect to HTTP/2 backend on port {}", port, future.cause());
-                    }
-                    outbound.close();
-                    inbound.close();
-                    return;
-                }
-                try {
-                    configPipeline(inbound, outbound);
-                    SslHandler ssl = sslContext == null ? null : sslContext.newHandler(outbound.alloc(), LOCAL_HOST, port);
-                    ctx.pipeline().addLast(new Http2ProxyFrontendHandler(outbound, ssl));
-                    boolean hasReads = !pendingReads.isEmpty();
-                    Object msg;
-                    while ((msg = pendingReads.poll()) != null) {
-                        ctx.fireChannelRead(msg);
-                    }
-                    if (hasReads) {
-                        ctx.fireChannelReadComplete();
-                    }
-                    ctx.pipeline().remove(this);
-                    if (autoRead) {
-                        inbound.config().setAutoRead(true);
-                    }
-                } catch (Exception e) {
-                    log.error("Failed to initialize HTTP/2 forwarding", e);
-                    outbound.close();
-                    inbound.close();
-                }
-            });
-        }
-
-        @Override
-        public void channelRead(ChannelHandlerContext ctx, Object msg) {
-            pendingReads.add(msg);
-        }
-
-        @Override
-        public void channelReadComplete(ChannelHandlerContext ctx) {
-            // Complete the pending batch after its messages have been forwarded.
-        }
-
-        @Override
-        public void channelInactive(ChannelHandlerContext ctx) {
-            if (connect != null) {
-                connect.channel().close();
-            }
-            ctx.fireChannelInactive();
-        }
-
-        @Override
-        public void handlerRemoved(ChannelHandlerContext ctx) {
-            Object msg;
-            while ((msg = pendingReads.poll()) != null) {
-                ReferenceCountUtil.release(msg);
-            }
+        ChannelFuture connect = b.connect(LOCAL_HOST, port);
+        Channel outbound = connect.channel();
+        try {
+            configPipeline(inboundChannel, outbound);
+            ctx.pipeline().addLast(new Http2ProxyFrontendHandler(connect,
+                sslContext == null ? null : () -> sslContext.newHandler(outbound.alloc(), LOCAL_HOST, port)));
+        } catch (RuntimeException e) {
+            outbound.close();
+            inboundChannel.close();
+            throw e;
         }
     }
 
