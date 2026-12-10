@@ -63,25 +63,27 @@ public class Http2ProxyFrontendHandler extends ChannelInboundHandlerAdapter {
         }
         boolean autoRead = ctx.channel().config().isAutoRead();
         ctx.channel().config().setAutoRead(false);
-        connect.addListener((ChannelFutureListener) future -> {
-            connect = null;
-            if (ctx.isRemoved() || !ctx.channel().isActive() || !future.isSuccess()) {
-                if (!future.isSuccess() && ctx.channel().isActive()) {
-                    log.warn("Failed to connect to the HTTP/2 backend", future.cause());
-                }
-                outboundChannel.close();
-                ctx.close();
-                return;
+        connect.addListener((ChannelFutureListener) future -> onBackendConnectComplete(ctx, future, autoRead));
+    }
+
+    private void onBackendConnectComplete(ChannelHandlerContext ctx, ChannelFuture future, boolean autoRead) {
+        connect = null;
+        if (ctx.isRemoved() || !ctx.channel().isActive() || !future.isSuccess()) {
+            if (!future.isSuccess() && ctx.channel().isActive()) {
+                log.warn("Failed to connect to the HTTP/2 backend", future.cause());
             }
-            Object msg;
-            while ((msg = pendingReads.poll()) != null) {
-                writeToBackend(ctx, msg);
-            }
-            pendingReads = null;
-            if (autoRead) {
-                ctx.channel().config().setAutoRead(true);
-            }
-        });
+            outboundChannel.close();
+            ctx.close();
+            return;
+        }
+        Object msg;
+        while ((msg = pendingReads.poll()) != null) {
+            writeToBackend(ctx, msg);
+        }
+        pendingReads = null;
+        if (autoRead) {
+            ctx.channel().config().setAutoRead(true);
+        }
     }
 
     @Override
