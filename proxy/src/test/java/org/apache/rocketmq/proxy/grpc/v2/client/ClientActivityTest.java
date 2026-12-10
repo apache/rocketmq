@@ -127,6 +127,13 @@ public class ClientActivityTest extends BaseActivityTest {
     }
 
     @Test
+    public void testCancelTelemetryBeforeFirstCommand() {
+        ContextStreamObserver<TelemetryCommand> observer = clientActivity.telemetry(mock(StreamObserver.class));
+        observer.onError(Status.CANCELLED.asRuntimeException());
+        verify(grpcClientSettingsManager, times(0)).offlineClientLiteSubscription(any(), any(), any());
+    }
+
+    @Test
     public void testProducerHeartbeat() throws Throwable {
         ProxyContext context = createContext();
 
