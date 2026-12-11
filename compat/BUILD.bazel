@@ -1,0 +1,84 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+load(":shade.bzl", "relocated_jar")
+
+package(default_visibility = ["//visibility:public"])
+
+java_binary(
+    name = "shader",
+    srcs = glob(["tool/**/*.java"]),
+    main_class = "org.apache.rocketmq.build.Shade",
+    deps = ["@shade_inputs//:org_apache_maven_plugins_maven_shade_plugin"],
+)
+
+relocated_jar(
+    name = "slf4j",
+    inputs = ["@shade_inputs//:org_slf4j_slf4j_api"],
+)
+
+relocated_jar(
+    name = "haproxy",
+    inputs = ["@shade_inputs//:io_netty_netty_codec_haproxy"],
+)
+
+relocated_jar(
+    name = "logback",
+    inputs = [
+        "@shade_inputs//:ch_qos_logback_logback_classic",
+        "@shade_inputs//:ch_qos_logback_logback_core",
+        "@shade_inputs//:org_slf4j_slf4j_api",
+    ],
+    srcs = glob(["logback/src/main/java/**/*.java"]),
+)
+
+java_library(
+    name = "bridge",
+    srcs = glob(["bridge/src/main/java/**/*.java"]),
+    resources = glob(["bridge/src/main/resources/META-INF/services/*"]),
+    resource_strip_prefix = "compat/bridge/src/main/resources",
+    deps = [
+        ":slf4j",
+        "@maven//:org_slf4j_slf4j_api",
+    ],
+)
+
+java_test(
+    name = "LoggingIsolationTest",
+    srcs = glob(["logback/src/test/java/**/*.java"]),
+    resources = glob(["logback/src/test/resources/**"]),
+    resource_strip_prefix = "compat/logback/src/test/resources",
+    test_class = "org.apache.rocketmq.logging.LoggingIsolationTest",
+    deps = [
+        ":logback",
+        "@maven//:junit_junit",
+        "@shade_inputs//:ch_qos_logback_logback_classic",
+        "@shade_inputs//:org_slf4j_slf4j_api",
+    ],
+)
+
+java_test(
+    name = "LoggingBridgeTest",
+    srcs = glob(["bridge/src/test/java/**/*.java"]),
+    test_class = "org.apache.rocketmq.logging.LoggingBridgeTest",
+    deps = [
+        ":bridge",
+        ":logback",
+        "@maven//:junit_junit",
+        "@maven//:org_slf4j_slf4j_api",
+    ],
+)

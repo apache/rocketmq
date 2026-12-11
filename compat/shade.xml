@@ -1,0 +1,53 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+  -->
+
+<project name="rocketmq-shade">
+    <!-- Expose the relocated classes before compile/test, including in an unpackaged reactor. -->
+    <macrodef name="shade">
+        <attribute name="library"/>
+        <element name="inputs" implicit="true"/>
+        <sequential>
+            <mkdir dir="${project.build.directory}/shade-tool"/>
+            <javac srcdir="tool" destdir="${project.build.directory}/shade-tool"
+                   source="8" target="8" includeantruntime="false" classpathref="maven.plugin.classpath"/>
+            <java classname="org.apache.rocketmq.build.Shade" failonerror="true">
+                <classpath>
+                    <pathelement location="${project.build.directory}/shade-tool"/>
+                    <path refid="maven.plugin.classpath"/>
+                </classpath>
+                <arg value="@{library}"/>
+                <arg file="${project.build.directory}/relocated.jar"/>
+                <inputs/>
+            </java>
+            <unzip src="${project.build.directory}/relocated.jar" dest="${project.build.outputDirectory}"/>
+        </sequential>
+    </macrodef>
+    <target name="rocketmq-slf4j-api">
+        <shade library="slf4j"><arg file="${org.slf4j:slf4j-api:jar}"/></shade>
+    </target>
+    <target name="rocketmq-logback-classic">
+        <shade library="logback">
+            <arg file="${ch.qos.logback:logback-classic:jar}"/>
+            <arg file="${ch.qos.logback:logback-core:jar}"/>
+            <!-- The standalone Logback jar also exposes the isolated SLF4J facade. -->
+            <arg file="${org.slf4j:slf4j-api:jar}"/>
+        </shade>
+    </target>
+    <target name="rocketmq-grpc-netty-codec-haproxy">
+        <shade library="haproxy"><arg file="${io.netty:netty-codec-haproxy:jar}"/></shade>
+    </target>
+</project>

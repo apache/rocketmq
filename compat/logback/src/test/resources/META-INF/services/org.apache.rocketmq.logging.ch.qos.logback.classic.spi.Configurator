@@ -1,0 +1,1 @@
+org.apache.rocketmq.logging.ch.qos.logback.classic.util.DefaultJoranConfigurator

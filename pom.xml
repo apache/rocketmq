@@ -114,9 +114,7 @@
         <openmessaging.version>0.3.1-alpha</openmessaging.version>
         <snakeyaml.version>2.0</snakeyaml.version>
         <commons-codec.version>1.13</commons-codec.version>
-        <rocketmq-logging.version>1.0.1</rocketmq-logging.version>
         <slf4j-api.version>2.0.3</slf4j-api.version>
-        <rocketmq-shaded-slf4j-api-bridge.version>1.0.0</rocketmq-shaded-slf4j-api-bridge.version>
         <commons-validator.version>1.10.0</commons-validator.version>
         <commons-collections4.version>4.5.0</commons-collections4.version>
         <zstd-jni.version>1.5.2-2</zstd-jni.version>
@@ -182,6 +180,7 @@
     </properties>
 
     <modules>
+        <module>compat</module>
         <module>client</module>
         <module>common</module>
         <module>broker</module>
@@ -760,19 +759,19 @@
                 <version>${rocksdbjni.version}</version>
             </dependency>
             <dependency>
-                <groupId>io.github.aliyunmq</groupId>
+                <groupId>org.apache.rocketmq</groupId>
                 <artifactId>rocketmq-shaded-slf4j-api-bridge</artifactId>
-                <version>${rocketmq-shaded-slf4j-api-bridge.version}</version>
+                <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>io.github.aliyunmq</groupId>
+                <groupId>org.apache.rocketmq</groupId>
                 <artifactId>rocketmq-slf4j-api</artifactId>
-                <version>${rocketmq-logging.version}</version>
+                <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>io.github.aliyunmq</groupId>
+                <groupId>org.apache.rocketmq</groupId>
                 <artifactId>rocketmq-logback-classic</artifactId>
-                <version>${rocketmq-logging.version}</version>
+                <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>commons-validator</groupId>
@@ -953,9 +952,9 @@
                 </exclusions>
             </dependency>
             <dependency>
-                <groupId>io.github.aliyunmq</groupId>
+                <groupId>org.apache.rocketmq</groupId>
                 <artifactId>rocketmq-grpc-netty-codec-haproxy</artifactId>
-                <version>1.0.0</version>
+                <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.conversantmedia</groupId>
