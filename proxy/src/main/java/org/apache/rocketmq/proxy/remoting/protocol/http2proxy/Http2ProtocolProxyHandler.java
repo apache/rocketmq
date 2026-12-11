@@ -29,7 +29,6 @@ import io.netty.handler.ssl.ApplicationProtocolConfig;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
-import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.ssl.SslProvider;
 import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import javax.net.ssl.SSLException;
@@ -109,23 +108,18 @@ public class Http2ProtocolProxyHandler implements ProtocolHandler {
             })
             .option(ChannelOption.AUTO_READ, false)
             .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, config.getLocalProxyConnectTimeoutMs());
-        ChannelFuture f;
+        int port = config.getGrpcServerPort();
+        ChannelFuture connect = b.connect(LOCAL_HOST, port);
+        Channel outbound = connect.channel();
         try {
-            f = b.connect(LOCAL_HOST, config.getGrpcServerPort()).sync();
-        } catch (Exception e) {
-            log.error("connect http2 server failed. port:{}", config.getGrpcServerPort(), e);
+            configPipeline(inboundChannel, outbound);
+            ctx.pipeline().addLast(new Http2ProxyFrontendHandler(connect,
+                sslContext == null ? null : () -> sslContext.newHandler(outbound.alloc(), LOCAL_HOST, port)));
+        } catch (RuntimeException e) {
+            outbound.close();
             inboundChannel.close();
-            return;
+            throw e;
         }
-
-        final Channel outboundChannel = f.channel();
-        configPipeline(inboundChannel, outboundChannel);
-
-        SslHandler sslHandler = null;
-        if (sslContext != null) {
-            sslHandler = sslContext.newHandler(outboundChannel.alloc(), LOCAL_HOST, config.getGrpcServerPort());
-        }
-        ctx.pipeline().addLast(new Http2ProxyFrontendHandler(outboundChannel, sslHandler));
     }
 
     protected void configPipeline(Channel inboundChannel, Channel outboundChannel) {
