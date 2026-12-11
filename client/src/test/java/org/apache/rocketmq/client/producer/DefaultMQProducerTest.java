@@ -843,6 +843,17 @@ public class DefaultMQProducerTest {
     public void assertTotalBatchMaxBytes() throws NoSuchFieldException, IllegalAccessException {
         setProduceAccumulator(true);
         assertEquals(0L, producer.getTotalBatchMaxBytes());
+
+        setProduceAccumulator(false);
+        assertEquals(32 * 1024L * 1024L, producer.getTotalBatchMaxBytes());
+
+        producer.batchMaxBytes(64 * 1024L);
+        assertEquals(64 * 1024L, producer.getBatchMaxBytes());
+        assertEquals(32 * 1024L * 1024L, producer.getTotalBatchMaxBytes());
+
+        producer.totalBatchMaxBytes(6 * 1024L * 1024L);
+        assertEquals(6 * 1024L * 1024L, producer.getTotalBatchMaxBytes());
+        assertEquals(64 * 1024L, producer.getBatchMaxBytes());
     }
 
     @Test
