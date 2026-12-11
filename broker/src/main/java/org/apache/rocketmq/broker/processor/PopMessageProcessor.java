@@ -33,7 +33,7 @@ import org.apache.rocketmq.broker.longpolling.PopLongPollingService;
 import org.apache.rocketmq.broker.longpolling.PopRequest;
 import org.apache.rocketmq.broker.pagecache.ManyMessageTransfer;
 import org.apache.rocketmq.broker.pop.PopConsumerContext;
-import org.apache.rocketmq.broker.pop.PopConsumerService;
+import org.apache.rocketmq.common.BoundaryType;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.MixAll;
@@ -429,7 +429,7 @@ public class PopMessageProcessor implements NettyRequestProcessor {
                 RemotingHelper.parseChannelRemoteAddr(channel), beginTimeMills, requestHeader.getInvisibleTime(),
                 requestHeader.getConsumerGroup(), requestHeader.getTopic(), requestHeader.getQueueId(),
                 requestHeader.getMaxMsgNums(), requestHeader.isOrder(),
-                requestHeader.getAttemptId(), requestHeader.getInitMode(), messageFilter);
+                requestHeader.getAttemptId(), requestHeader.getInitMode(), requestHeader.getInitTime(), messageFilter);
 
             popAsyncFuture.thenApply(result -> {
                 // callback
@@ -536,7 +536,7 @@ public class PopMessageProcessor implements NettyRequestProcessor {
                 return response;
             }).thenAccept(result -> NettyRemotingAbstract.writeResponse(channel, request, result, null, brokerController.getBrokerMetricsManager().getRemotingMetricsManager()));
             return null;
-        } // end of ack by kv service
+        }
 
         // start of ack by file merge service mode
         // init pop parameters
@@ -821,7 +821,7 @@ public class PopMessageProcessor implements NettyRequestProcessor {
         long offset;
         try {
             offset = getPopOffset(topic, requestHeader.getConsumerGroup(), queueId, requestHeader.getInitMode(),
-                false, lockKey, false);
+                requestHeader.getInitTime(), false, lockKey, false);
         } catch (ConsumeQueueException e) {
             CompletableFuture<Long> failure = new CompletableFuture<>();
             failure.completeExceptionally(e);
@@ -859,7 +859,7 @@ public class PopMessageProcessor implements NettyRequestProcessor {
         // check orderly lock and max message number
         try {
             offset = getPopOffset(topic, requestHeader.getConsumerGroup(), queueId, requestHeader.getInitMode(),
-                true, lockKey, true);
+                requestHeader.getInitTime(), true, lockKey, true);
 
             // Current requests would calculate the total number of messages
             // waiting to be filtered for new message arrival notifications in
@@ -1046,13 +1046,12 @@ public class PopMessageProcessor implements NettyRequestProcessor {
      * @param checkResetOffset flag of whether resetPopOffset
      * @return offset
      */
-    private long getPopOffset(String topic, String group, int queueId, int initMode, boolean init, String lockKey,
-        boolean checkResetOffset) throws ConsumeQueueException {
+    private long getPopOffset(String topic, String group, int queueId, int initMode, Long initTime, boolean init,
+        String lockKey, boolean checkResetOffset) throws ConsumeQueueException {
 
         long offset = this.brokerController.getConsumerOffsetManager().queryOffset(group, topic, queueId);
         if (offset < 0) {
-            //the first time consume, init offset by initMode
-            offset = this.getInitOffset(topic, group, queueId, initMode, init);
+            offset = this.getInitOffset(topic, group, queueId, initMode, init, initTime);
         }
 
         // before lock checkResetOffset is false
@@ -1083,9 +1082,22 @@ public class PopMessageProcessor implements NettyRequestProcessor {
      */
     public long getInitOffset(String topic, String group, int queueId, int initMode, boolean init)
         throws ConsumeQueueException {
+        return getInitOffset(topic, group, queueId, initMode, init, null);
+    }
+
+    public long getInitOffset(String topic, String group, int queueId, int initMode, boolean init, Long initTime)
+        throws ConsumeQueueException {
         long offset;
         if (ConsumeInitMode.MIN == initMode || topic.startsWith(MixAll.RETRY_GROUP_TOPIC_PREFIX)) {
             offset = this.brokerController.getMessageStore().getMinOffsetInQueue(topic, queueId);
+        } else if (ConsumeInitMode.TIMESTAMP == initMode && null != initTime) {
+            if (this.brokerController.getBrokerConfig().isInitPopOffsetByCheckMsgInMem()
+                && this.brokerController.getMessageStore().shouldInitConsumeOffsetToZero(topic, queueId)) {
+                offset = 0;
+            } else {
+                offset = this.brokerController.getMessageStore()
+                    .getOffsetInQueueByTime(topic, queueId, initTime, BoundaryType.LOWER);
+            }
         } else {
             if (this.brokerController.getBrokerConfig().isInitPopOffsetByCheckMsgInMem()
                 && this.brokerController.getMessageStore().shouldInitConsumeOffsetToZero(topic, queueId)) {

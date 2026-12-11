@@ -50,6 +50,11 @@ public class ClusterConsumerManager extends ConsumerManager implements StartAndS
         this.heartbeatSyncer = new HeartbeatSyncer(topicRouteService, adminService, this, mqClientAPIFactory, rpcHook, consumeExecutor);
     }
 
+    public void setHeartbeatSyncerDataHandlers(HeartbeatSyncer.HeartbeatSendHandler beforeSend,
+        HeartbeatSyncer.HeartbeatReceiveHandler beforeProcess) {
+        this.heartbeatSyncer.setHeartbeatSyncerDataHandlers(beforeSend, beforeProcess);
+    }
+
     @Override
     public boolean registerConsumer(String group, ClientChannelInfo clientChannelInfo,
         ConsumeType consumeType, MessageModel messageModel, ConsumeFromWhere consumeFromWhere,
@@ -57,13 +62,6 @@ public class ClusterConsumerManager extends ConsumerManager implements StartAndS
         this.heartbeatSyncer.onConsumerRegister(group, clientChannelInfo, consumeType, messageModel, consumeFromWhere, subList);
         return super.registerConsumer(group, clientChannelInfo, consumeType, messageModel, consumeFromWhere, subList,
             isNotifyConsumerIdsChangedEnable, updateSubscription);
-    }
-
-    @Override
-    public void unregisterConsumer(String group, ClientChannelInfo clientChannelInfo,
-        boolean isNotifyConsumerIdsChangedEnable) {
-        this.heartbeatSyncer.onConsumerUnRegister(group, clientChannelInfo);
-        super.unregisterConsumer(group, clientChannelInfo, isNotifyConsumerIdsChangedEnable);
     }
 
     @Override

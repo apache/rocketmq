@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
@@ -418,6 +419,35 @@ public class HeartbeatSyncerTest extends InitConfigTest {
 
         heartbeatSyncer.processConsumerGroupEvent(ConsumerGroupEvent.CLIENT_UNREGISTER, consumerGroup, channelInfoArgumentCaptor.getValue());
         assertTrue(heartbeatSyncer.remoteChannelMap.isEmpty());
+    }
+
+    @Test
+    public void testRemoteClientUnregisterEventNotRebroadcast() throws Exception {
+        String consumerGroup = "consumerGroup";
+        RemotingChannel remotingChannel = new RemotingChannel(mock(RemotingProxyOutClient.class), proxyRelayService,
+            createMockChannel(), clientId, Collections.emptySet());
+        ClientChannelInfo clientChannelInfo = new ClientChannelInfo(remotingChannel, clientId, LanguageCode.JAVA, 4);
+        HeartbeatSyncer heartbeatSyncer = new HeartbeatSyncer(topicRouteService, adminService, consumerManager, mqClientAPIFactory, null);
+        SendResult okSendResult = new SendResult();
+        okSendResult.setSendStatus(SendStatus.SEND_OK);
+        ArgumentCaptor<Message> messageArgumentCaptor = ArgumentCaptor.forClass(Message.class);
+        doReturn(CompletableFuture.completedFuture(okSendResult)).when(this.mqClientAPIExt)
+            .sendMessageAsync(anyString(), anyString(), messageArgumentCaptor.capture(), any(), anyLong());
+
+        heartbeatSyncer.onConsumerRegister(consumerGroup, clientChannelInfo, ConsumeType.CONSUME_PASSIVELY,
+            MessageModel.CLUSTERING, ConsumeFromWhere.CONSUME_FROM_LAST_OFFSET, Collections.emptySet());
+        await().atMost(Duration.ofSeconds(3)).until(() -> messageArgumentCaptor.getAllValues().size() == 1);
+        heartbeatSyncer.localProxyId = RandomStringUtils.randomAlphabetic(10);
+        ArgumentCaptor<ClientChannelInfo> remoteInfoCaptor = ArgumentCaptor.forClass(ClientChannelInfo.class);
+        doReturn(true).when(consumerManager).registerConsumer(anyString(), remoteInfoCaptor.capture(), any(), any(), any(), any(), anyBoolean());
+        heartbeatSyncer.consumeMessage(convertFromMessage(messageArgumentCaptor.getAllValues()), null);
+        assertEquals(1, heartbeatSyncer.remoteChannelMap.size());
+
+        heartbeatSyncer.processConsumerGroupEvent(ConsumerGroupEvent.CLIENT_UNREGISTER, consumerGroup, remoteInfoCaptor.getValue());
+        heartbeatSyncer.threadPoolExecutor.shutdown();
+        assertTrue(heartbeatSyncer.threadPoolExecutor.awaitTermination(3, TimeUnit.SECONDS));
+        assertTrue(heartbeatSyncer.remoteChannelMap.isEmpty());
+        assertEquals(1, messageArgumentCaptor.getAllValues().size());
     }
 
     private MessageExt convertFromMessage(Message message) {
