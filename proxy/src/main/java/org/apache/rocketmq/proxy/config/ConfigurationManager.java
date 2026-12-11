@@ -22,6 +22,7 @@ import com.alibaba.fastjson2.JSONWriter.Feature;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.common.MixAll;
+import org.apache.rocketmq.remoting.netty.NettyServerConfig;
 
 public class ConfigurationManager {
     public static final String RMQ_PROXY_HOME = "RMQ_PROXY_HOME";
@@ -51,6 +52,10 @@ public class ConfigurationManager {
 
     public static ProxyConfig getProxyConfig() {
         return configuration.getProxyConfig();
+    }
+
+    public static NettyServerConfig createNettyServerConfig(int listenPort) throws CloneNotSupportedException {
+        return configuration.createNettyServerConfig(listenPort);
     }
 
     public static AuthConfig getAuthConfig() {
