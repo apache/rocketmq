@@ -21,6 +21,7 @@ import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.sysflag.MessageSysFlag;
 import org.junit.Test;
 
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
@@ -416,6 +417,41 @@ public class MessageDecoderTest {
         msgExt.setStoreHostAddressV6Flag();
         msgExt.setStoreHost(new InetSocketAddress(InetAddress.getByName("::1"), 0));
         verifyMessageId(msgExt);
+    }
+
+    @Test
+    public void testDecodedOffsetIdsUseTheWireAddressFamily() throws Exception {
+        byte[] ipv4 = {(byte) 192, 0, 2, 1};
+        byte[] mapped = new byte[16];
+        mapped[10] = (byte) 0xFF;
+        mapped[11] = (byte) 0xFF;
+        System.arraycopy(ipv4, 0, mapped, 12, ipv4.length);
+
+        String ipv4Id = "C00002010000FFFFFEDCBA9876543210";
+        assertDecodedOffsetId(InetAddress.getByAddress(ipv4), ipv4Id);
+        assertDecodedOffsetId(InetAddress.getByName("2001:db8::1"),
+            "20010DB80000000000000000000000010000FFFFFEDCBA9876543210");
+        // The wire family is IPv6, but the JDK normalizes this address to IPv4 on decode.
+        MessageExt normalized = new MessageExt();
+        normalized.setStoreHost(new InetSocketAddress(InetAddress.getByAddress(mapped), 65535));
+        String mappedId = createMessageId(ByteBuffer.allocate(28), normalized.getStoreHostBytes(), 0xFEDCBA9876543210L);
+        assertDecodedOffsetId(Inet6Address.getByAddress(null, mapped, -1), mappedId);
+    }
+
+    private void assertDecodedOffsetId(InetAddress address, String expected) throws Exception {
+        MessageExt msg = new MessageExt();
+        msg.setTopic("test");
+        msg.setBody(new byte[] {1});
+        msg.setBornHost(new InetSocketAddress("127.0.0.1", 0));
+        msg.setStoreHost(new InetSocketAddress(address, 65535));
+        if (address instanceof Inet6Address) {
+            msg.setStoreHostAddressV6Flag();
+        }
+        msg.setCommitLogOffset(0xFEDCBA9876543210L);
+        byte[] bytes = MessageDecoder.encode(msg, false);
+        assertThat(MessageDecoder.decode(ByteBuffer.wrap(bytes)).getMsgId()).isEqualTo(expected);
+        MessageClientExt client = (MessageClientExt) MessageDecoder.clientDecode(ByteBuffer.wrap(bytes), false);
+        assertThat(client.getOffsetMsgId()).isEqualTo(expected);
     }
 
     private void verifyMessageId(MessageExt msgExt) throws UnknownHostException {

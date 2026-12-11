@@ -552,9 +552,14 @@ public class MessageDecoder {
                 }
             }
 
-            int msgIDLength = storehostIPLength + 4 + 8;
-            ByteBuffer byteBufferMsgId = ByteBuffer.allocate(msgIDLength);
-            String msgId = createMessageId(byteBufferMsgId, msgExt.getStoreHostBytes(), msgExt.getCommitLogOffset());
+            ByteBuffer idBuffer = ByteBuffer.allocate(storehostIPLength + Integer.BYTES + Long.BYTES);
+            String msgId;
+            if (storehostIPLength == 4) {
+                idBuffer.put(storeHost).putInt(port).putLong(physicOffset);
+                msgId = UtilAll.bytes2string(idBuffer.array());
+            } else {
+                msgId = createMessageId(idBuffer, msgExt.getStoreHostBytes(), physicOffset);
+            }
             msgExt.setMsgId(msgId);
 
             if (isClient) {
