@@ -1,0 +1,4 @@
+
+This product bundles the Netty HAProxy codec 4.1.79.Final under the
+Apache License, Version 2.0. Its Java packages have been relocated to
+match the gRPC Netty transport. See https://netty.io/

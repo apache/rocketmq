@@ -37,6 +37,21 @@ rules_jvm_external_setup()
 
 load("@rules_jvm_external//:defs.bzl", "maven_install")
 
+# Build-time inputs for the isolated libraries. In particular, the codec must
+# match the gRPC-shaded ABI independently of the remoting transport's Netty.
+maven_install(
+    name = "shade_inputs",
+    artifacts = [
+        "org.apache.maven.plugins:maven-shade-plugin:3.2.4",
+        "org.slf4j:slf4j-api:2.0.3",
+        "ch.qos.logback:logback-classic:1.3.5",
+        "ch.qos.logback:logback-core:1.3.5",
+        "io.netty:netty-codec-haproxy:4.1.79.Final",
+    ],
+    version_conflict_policy = "pinned",
+    repositories = ["https://repo.maven.apache.org/maven2"],
+)
+
 maven_install(
     artifacts = [
         "junit:junit:4.13.2",
@@ -99,15 +114,11 @@ maven_install(
         "io.opentelemetry:opentelemetry-api:1.47.0",
         "io.opentelemetry:opentelemetry-sdk-metrics:1.47.0",
         "io.opentelemetry:opentelemetry-sdk-common:1.47.0",
-        "io.github.aliyunmq:rocketmq-slf4j-api:1.0.1",
-        "io.github.aliyunmq:rocketmq-logback-classic:1.0.1",
         "org.slf4j:jul-to-slf4j:2.0.6",
     	"org.jetbrains:annotations:23.1.0",
-        "io.github.aliyunmq:rocketmq-shaded-slf4j-api-bridge:1.0.0",
         "software.amazon.awssdk:s3:2.20.29",
         "com.fasterxml.jackson.core:jackson-databind:2.13.4.2",
         "com.adobe.testing:s3mock-junit4:2.11.0",
-        "io.github.aliyunmq:rocketmq-grpc-netty-codec-haproxy:1.0.0",
         "org.rocksdb:rocksdbjni:8.4.4",
         "com.alipay.sofa:jraft-core:1.3.14",
         "com.alipay.sofa:hessian:3.3.6",
