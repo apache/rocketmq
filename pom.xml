@@ -568,14 +568,9 @@
                                 <filter>
                                     <artifact>*:*</artifact>
                                     <excludes>
+                                        <exclude>META-INF/services/ch.qos.logback.classic.spi.Configurator</exclude>
                                         <exclude>module-info.class</exclude>
                                         <exclude>META-INF/versions/*/module-info.class</exclude>
-                                    </excludes>
-                                </filter>
-                                <filter>
-                                    <artifact>ch.qos.logback:logback-classic</artifact>
-                                    <excludes>
-                                        <exclude>META-INF/services/ch.qos.logback.classic.spi.Configurator</exclude>
                                     </excludes>
                                 </filter>
                             </filters>

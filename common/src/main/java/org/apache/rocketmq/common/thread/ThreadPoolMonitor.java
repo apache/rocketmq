@@ -30,13 +30,14 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.rocketmq.common.UtilAll;
+import org.apache.rocketmq.common.logging.LogSink;
 import org.apache.rocketmq.common.utils.ThreadUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class ThreadPoolMonitor {
-    private static Logger jstackLogger = LoggerFactory.getLogger(ThreadPoolMonitor.class);
-    private static Logger waterMarkLogger = LoggerFactory.getLogger(ThreadPoolMonitor.class);
+    private static LogSink jstackLogger = LoggerFactory.getLogger(ThreadPoolMonitor.class)::warn;
+    private static LogSink waterMarkLogger = LoggerFactory.getLogger(ThreadPoolMonitor.class)::info;
 
     private static final List<ThreadPoolWrapper> MONITOR_EXECUTOR = new CopyOnWriteArrayList<>();
     private static final ScheduledExecutorService MONITOR_SCHEDULED = ThreadUtils.newSingleThreadScheduledExecutor(
@@ -49,6 +50,12 @@ public class ThreadPoolMonitor {
     private static volatile long jstackTime = System.currentTimeMillis();
 
     public static void config(Logger jstackLoggerConfig, Logger waterMarkLoggerConfig,
+        boolean enablePrintJstack, long jstackPeriodTimeConfig, long threadPoolStatusPeriodTimeConfig) {
+        configureLogging(jstackLoggerConfig::warn, waterMarkLoggerConfig::info, enablePrintJstack,
+            jstackPeriodTimeConfig, threadPoolStatusPeriodTimeConfig);
+    }
+
+    public static void configureLogging(LogSink jstackLoggerConfig, LogSink waterMarkLoggerConfig,
         boolean enablePrintJstack, long jstackPeriodTimeConfig, long threadPoolStatusPeriodTimeConfig) {
         jstackLogger = jstackLoggerConfig;
         waterMarkLogger = waterMarkLoggerConfig;
@@ -142,7 +149,7 @@ public class ThreadPoolMonitor {
             List<ThreadPoolStatusMonitor> monitors = threadPoolWrapper.getStatusPrinters();
             for (ThreadPoolStatusMonitor monitor : monitors) {
                 double value = monitor.value(threadPoolWrapper.getThreadPoolExecutor());
-                waterMarkLogger.info("\t{}\t{}\t{}", threadPoolWrapper.getName(),
+                waterMarkLogger.log("\t{}\t{}\t{}", threadPoolWrapper.getName(),
                     monitor.describe(),
                     value);
 
@@ -150,7 +157,7 @@ public class ThreadPoolMonitor {
                     if (monitor.needPrintJstack(threadPoolWrapper.getThreadPoolExecutor(), value) &&
                             System.currentTimeMillis() - jstackTime > jstackPeriodTime) {
                         jstackTime = System.currentTimeMillis();
-                        jstackLogger.warn("jstack start\n{}", UtilAll.jstack());
+                        jstackLogger.log("jstack start\n{}", UtilAll.jstack());
                     }
                 }
             }

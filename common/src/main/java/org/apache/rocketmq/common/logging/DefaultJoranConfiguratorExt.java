@@ -30,7 +30,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URL;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 
@@ -51,15 +51,12 @@ public class DefaultJoranConfiguratorExt extends DefaultJoranConfigurator {
     private final List<String> configFiles;
 
     public DefaultJoranConfiguratorExt() {
-        this.configFiles = new ArrayList<>();
-        configFiles.add(TEST_AUTOCONFIG_FILE);
-        configFiles.add(AUTOCONFIG_FILE);
-        configFiles.add(PROXY_AUTOCONFIG_FILE);
-        configFiles.add(BROKER_AUTOCONFIG_FILE);
-        configFiles.add(NAMESRV_AUTOCONFIG_FILE);
-        configFiles.add(CONTROLLER_AUTOCONFIG_FILE);
-        configFiles.add(TOOLS_AUTOCONFIG_FILE);
-        configFiles.add(CLIENT_AUTOCONFIG_FILE);
+        this(TEST_AUTOCONFIG_FILE, AUTOCONFIG_FILE, PROXY_AUTOCONFIG_FILE, BROKER_AUTOCONFIG_FILE,
+            NAMESRV_AUTOCONFIG_FILE, CONTROLLER_AUTOCONFIG_FILE, TOOLS_AUTOCONFIG_FILE, CLIENT_AUTOCONFIG_FILE);
+    }
+
+    DefaultJoranConfiguratorExt(String... configFiles) {
+        this.configFiles = Arrays.asList(configFiles);
     }
 
     @Override

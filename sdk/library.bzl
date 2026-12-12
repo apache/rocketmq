@@ -20,6 +20,7 @@ def sdk_library(name, external_deps, sdk_deps):
     inputs = [":" + name + "_server"]
     if name == "common":
         inputs += [
+            ":sdk_logging_config",
             "@rocketmq_build_tools//:ch_qos_logback_logback_classic",
             "@rocketmq_build_tools//:ch_qos_logback_logback_core",
             "@rocketmq_build_tools//:org_slf4j_slf4j_api",

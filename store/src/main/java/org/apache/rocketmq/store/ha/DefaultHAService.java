@@ -41,7 +41,7 @@ import org.apache.rocketmq.store.config.BrokerRole;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
 
 public class DefaultHAService implements HAService {
-
+    private static final Logger SERVICE_LOG = LoggerFactory.getLogger(LoggerName.COMMON_LOGGER_NAME);
     private static final Logger log = LoggerFactory.getLogger(LoggerName.STORE_LOGGER_NAME);
 
     protected final AtomicInteger connectionCount = new AtomicInteger(0);
@@ -310,7 +310,7 @@ public class DefaultHAService implements HAService {
             this.serverSocketChannel.socket().bind(this.socketAddressListen);
             if (0 == messageStoreConfig.getHaListenPort()) {
                 messageStoreConfig.setHaListenPort(this.serverSocketChannel.socket().getLocalPort());
-                log.info("OS picked up {} to listen for HA", messageStoreConfig.getHaListenPort());
+                SERVICE_LOG.info("OS picked up {} to listen for HA", messageStoreConfig.getHaListenPort());
             }
             this.serverSocketChannel.configureBlocking(false);
             this.serverSocketChannel.register(this.selector, SelectionKey.OP_ACCEPT);
@@ -331,7 +331,7 @@ public class DefaultHAService implements HAService {
                     this.selector.close();
                 }
             } catch (IOException e) {
-                log.error("AcceptSocketService shutdown exception", e);
+                SERVICE_LOG.error("AcceptSocketService shutdown exception", e);
             }
         }
 
@@ -340,7 +340,7 @@ public class DefaultHAService implements HAService {
          */
         @Override
         public void run() {
-            log.info(this.getServiceName() + " service started");
+            SERVICE_LOG.info(this.getServiceName() + " service started");
 
             while (!this.isStopped()) {
                 try {
@@ -360,23 +360,23 @@ public class DefaultHAService implements HAService {
                                         DefaultHAService.this.addConnection(conn);
                                         conn.start();
                                     } catch (Exception e) {
-                                        log.error("new HAConnection exception", e);
+                                        SERVICE_LOG.error("new HAConnection exception", e);
                                         sc.close();
                                     }
                                 }
                             } else {
-                                log.warn("Unexpected ops in select " + k.readyOps());
+                                SERVICE_LOG.warn("Unexpected ops in select " + k.readyOps());
                             }
                         }
 
                         selected.clear();
                     }
                 } catch (Exception e) {
-                    log.error(this.getServiceName() + " service has exception.", e);
+                    SERVICE_LOG.error(this.getServiceName() + " service has exception.", e);
                 }
             }
 
-            log.info(this.getServiceName() + " service end");
+            SERVICE_LOG.info(this.getServiceName() + " service end");
         }
 
         /**

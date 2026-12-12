@@ -18,6 +18,7 @@
 package org.apache.rocketmq.common.stats;
 
 import java.util.concurrent.ScheduledExecutorService;
+import org.apache.rocketmq.common.logging.LogSink;
 import org.slf4j.Logger;
 
 /**
@@ -27,7 +28,11 @@ public class RTStatsItem extends StatsItem {
 
     public RTStatsItem(String statsName, String statsKey, ScheduledExecutorService scheduledExecutorService,
         Logger logger) {
-        super(statsName, statsKey, scheduledExecutorService, logger);
+        this(logger == null ? null : logger::info, statsName, statsKey, scheduledExecutorService);
+    }
+
+    RTStatsItem(LogSink info, String statsName, String statsKey, ScheduledExecutorService scheduledExecutorService) {
+        super(info, statsName, statsKey, scheduledExecutorService);
     }
 
     /**

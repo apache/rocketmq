@@ -27,12 +27,15 @@ import java.util.Properties;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.apache.rocketmq.common.MixAll;
-import org.slf4j.Logger;
+import org.apache.rocketmq.common.logging.LogSink;
 import org.apache.rocketmq.remoting.protocol.DataVersion;
+import org.slf4j.Logger;
 
 public class Configuration {
 
-    private final Logger log;
+    private final LogSink info;
+    private final LogSink warn;
+    private final LogSink error;
 
     private List<Object> configObjectList = new ArrayList<>(4);
     private String storePath;
@@ -47,11 +50,18 @@ public class Configuration {
     private Properties allConfigs = new Properties();
 
     public Configuration(Logger log) {
-        this.log = log;
+        this(log, (Object[]) null);
     }
 
     public Configuration(Logger log, Object... configObjects) {
-        this.log = log;
+        this(log, null, configObjects);
+    }
+
+    public Configuration(LogSink info, LogSink warn, LogSink error, String storePath, Object... configObjects) {
+        this.info = info;
+        this.warn = warn;
+        this.error = error;
+        this.storePath = storePath;
         if (configObjects == null || configObjects.length == 0) {
             return;
         }
@@ -64,8 +74,8 @@ public class Configuration {
     }
 
     public Configuration(Logger log, String storePath, Object... configObjects) {
-        this(log, configObjects);
-        this.storePath = storePath;
+        this((message, args) -> log.info(message, args), (message, args) -> log.warn(message, args),
+            (message, args) -> log.error(message, args), storePath, configObjects);
     }
 
     /**
@@ -88,7 +98,7 @@ public class Configuration {
                 readWriteLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("registerConfig lock error");
+            error.log("registerConfig lock error");
         }
         return this;
     }
@@ -112,7 +122,7 @@ public class Configuration {
                 readWriteLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("register lock error. {}" + extProperties);
+            error.log("register lock error. {}" + extProperties);
         }
 
         return this;
@@ -143,7 +153,7 @@ public class Configuration {
                 readWriteLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("setStorePathFromConfig lock error");
+            error.log("setStorePathFromConfig lock error");
         }
     }
 
@@ -159,14 +169,14 @@ public class Configuration {
                     try {
                         realStorePath = (String) storePathField.get(this.storePathObject);
                     } catch (IllegalAccessException e) {
-                        log.error("getStorePath error, ", e);
+                        error.log("getStorePath error, ", e);
                     }
                 }
             } finally {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("getStorePath lock error");
+            error.log("getStorePath lock error");
         }
 
         return realStorePath;
@@ -195,7 +205,7 @@ public class Configuration {
                 readWriteLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("update lock error, {}", properties);
+            error.log("update lock error, {}", properties);
             return;
         }
 
@@ -211,12 +221,12 @@ public class Configuration {
 
                 MixAll.string2File(allConfigs, getStorePath());
             } catch (IOException e) {
-                log.error("persist string2File error, ", e);
+                error.log("persist string2File error, ", e);
             } finally {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("persist lock error");
+            error.log("persist lock error");
         }
     }
 
@@ -232,7 +242,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("getAllConfigsFormatString lock error");
+            error.log("getAllConfigsFormatString lock error");
         }
 
         return null;
@@ -250,7 +260,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("getAllConfigsFormatString lock error");
+            error.log("getAllConfigsFormatString lock error");
         }
 
         return null;
@@ -272,7 +282,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("getAllConfigs lock error");
+            error.log("getAllConfigs lock error");
         }
 
         return null;
@@ -291,7 +301,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
-            log.error("getAllConfigsSnapshot lock error");
+            error.log("getAllConfigsSnapshot lock error");
         }
 
         return null;
@@ -308,7 +318,7 @@ public class Configuration {
             if (properties != null) {
                 merge(properties, this.allConfigs);
             } else {
-                log.warn("refreshAllConfigs object2Properties is null, {}", configObject.getClass());
+                warn.log("refreshAllConfigs object2Properties is null, {}", configObject.getClass());
             }
         }
     }
@@ -337,7 +347,7 @@ public class Configuration {
         for (Entry<Object, Object> next : from.entrySet()) {
             Object fromObj = next.getValue(), toObj = to.get(next.getKey());
             if (toObj != null && !toObj.equals(fromObj)) {
-                log.info("Replace, key: {}, value: {} -> {}", next.getKey(), toObj, fromObj);
+                info.log("Replace, key: {}, value: {} -> {}", next.getKey(), toObj, fromObj);
             }
             to.put(next.getKey(), fromObj);
         }
@@ -351,7 +361,7 @@ public class Configuration {
 
             Object fromObj = next.getValue(), toObj = to.get(next.getKey());
             if (toObj != null && !toObj.equals(fromObj)) {
-                log.info("Replace, key: {}, value: {} -> {}", next.getKey(), toObj, fromObj);
+                info.log("Replace, key: {}, value: {} -> {}", next.getKey(), toObj, fromObj);
             }
             to.put(next.getKey(), fromObj);
         }

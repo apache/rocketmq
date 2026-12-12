@@ -41,6 +41,7 @@ import org.apache.rocketmq.common.ServiceThread;
 import org.apache.rocketmq.common.ThreadFactoryImpl;
 import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.attribute.CQType;
+import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.topic.TopicValidator;
@@ -53,12 +54,16 @@ import org.apache.rocketmq.store.DispatchRequest;
 import org.apache.rocketmq.store.SelectMappedBufferResult;
 import org.apache.rocketmq.store.exception.StoreException;
 import org.rocksdb.RocksDBException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static java.lang.String.format;
 import static org.apache.rocketmq.store.config.StorePathConfigHelper.getStorePathBatchConsumeQueue;
 import static org.apache.rocketmq.store.config.StorePathConfigHelper.getStorePathConsumeQueue;
 
 public class ConsumeQueueStore extends AbstractConsumeQueueStore {
+    private static final Logger SERVICE_LOG = LoggerFactory.getLogger(LoggerName.COMMON_LOGGER_NAME);
+
     private final FlushConsumeQueueService flushConsumeQueueService;
     private final CorrectLogicOffsetService correctLogicOffsetService;
     private final CleanConsumeQueueService cleanConsumeQueueService;
@@ -714,7 +719,7 @@ public class ConsumeQueueStore extends AbstractConsumeQueueStore {
 
         @Override
         public void run() {
-            log.info(this.getServiceName() + " service started");
+            SERVICE_LOG.info(this.getServiceName() + " service started");
 
             while (!this.isStopped()) {
                 try {
@@ -722,13 +727,13 @@ public class ConsumeQueueStore extends AbstractConsumeQueueStore {
                     this.waitForRunning(interval);
                     this.doFlush(1);
                 } catch (Exception e) {
-                    log.warn(this.getServiceName() + " service has exception. ", e);
+                    SERVICE_LOG.warn(this.getServiceName() + " service has exception. ", e);
                 }
             }
 
             this.doFlush(RETRY_TIMES_OVER);
 
-            log.info(this.getServiceName() + " service end");
+            SERVICE_LOG.info(this.getServiceName() + " service end");
         }
 
         @Override

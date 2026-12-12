@@ -96,7 +96,7 @@ public class NamesrvController {
         this.kvConfigManager = new KVConfigManager(this);
         this.brokerHousekeepingService = new BrokerHousekeepingService(this);
         this.routeInfoManager = new RouteInfoManager(namesrvConfig, this);
-        this.configuration = new Configuration(LOGGER, this.namesrvConfig, this.nettyServerConfig);
+        this.configuration = new Configuration(LOGGER::info, LOGGER::warn, LOGGER::error, null, this.namesrvConfig, this.nettyServerConfig);
         this.configuration.setStorePathFromConfig(this.namesrvConfig, "configStorePath");
     }
 

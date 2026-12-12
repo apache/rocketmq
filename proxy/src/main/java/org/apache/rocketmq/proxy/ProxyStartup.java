@@ -295,9 +295,9 @@ public class ProxyStartup {
 
     public static void initThreadPoolMonitor() {
         ProxyConfig config = ConfigurationManager.getProxyConfig();
-        ThreadPoolMonitor.config(
-            LoggerFactory.getLogger(LoggerName.PROXY_LOGGER_NAME),
-            LoggerFactory.getLogger(LoggerName.PROXY_WATER_MARK_LOGGER_NAME),
+        ThreadPoolMonitor.configureLogging(
+            LoggerFactory.getLogger(LoggerName.PROXY_LOGGER_NAME)::warn,
+            LoggerFactory.getLogger(LoggerName.PROXY_WATER_MARK_LOGGER_NAME)::info,
             config.isEnablePrintJstack(), config.getPrintJstackInMillis(),
             config.getPrintThreadPoolStatusInMillis());
         ThreadPoolMonitor.init();

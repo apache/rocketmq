@@ -25,6 +25,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.constant.LoggerName;
+import org.apache.rocketmq.common.logging.LogSink;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,12 +35,16 @@ public class MomentStatsItemSet {
         new ConcurrentHashMap<>(128);
     private final String statsName;
     private final ScheduledExecutorService scheduledExecutorService;
-    private final Logger log;
+    private final LogSink info;
 
     public MomentStatsItemSet(String statsName, ScheduledExecutorService scheduledExecutorService, Logger log) {
+        this(log == null ? null : log::info, statsName, scheduledExecutorService);
+    }
+
+    public MomentStatsItemSet(LogSink info, String statsName, ScheduledExecutorService scheduledExecutorService) {
         this.statsName = statsName;
         this.scheduledExecutorService = scheduledExecutorService;
-        this.log = log;
+        this.info = info;
         this.init();
     }
 
@@ -108,7 +113,7 @@ public class MomentStatsItemSet {
         MomentStatsItem statsItem = this.statsItemTable.get(statsKey);
         if (null == statsItem) {
             statsItem =
-                new MomentStatsItem(this.statsName, statsKey, this.scheduledExecutorService, this.log);
+                new MomentStatsItem(info, this.statsName, statsKey, this.scheduledExecutorService);
             MomentStatsItem prev = this.statsItemTable.putIfAbsent(statsKey, statsItem);
 
             if (null != prev) {

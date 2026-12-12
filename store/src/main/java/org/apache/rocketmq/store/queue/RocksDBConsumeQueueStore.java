@@ -159,7 +159,7 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
             log.info("RocksDB ConsumeQueueStore start!");
             this.groupCommitService.start();
             this.scheduledExecutorService.scheduleAtFixedRate(() -> {
-                this.rocksDBStorage.statRocksdb(ROCKSDB_LOG);
+                this.rocksDBStorage.logRocksdbStats(ROCKSDB_LOG::info);
             }, 10, this.messageStoreConfig.getStatRocksDBCQIntervalSec(), TimeUnit.SECONDS);
 
             this.scheduledExecutorService.scheduleWithFixedDelay(() -> {

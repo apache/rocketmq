@@ -75,6 +75,8 @@ import org.rocksdb.RocksDBException;
  * Store all metadata downtime for recovery, data protection reliability
  */
 public class CommitLog implements Swappable {
+    private static final Logger SERVICE_LOG = LoggerFactory.getLogger(LoggerName.COMMON_LOGGER_NAME);
+
     // Message's MAGIC CODE daa320a7
     public final static int MESSAGE_MAGIC_CODE = -626843481;
     protected static final Logger log = LoggerFactory.getLogger(LoggerName.STORE_LOGGER_NAME);
@@ -1558,7 +1560,7 @@ public class CommitLog implements Swappable {
                     }
                     CommitLog.this.getMessageStore().getPerfCounter().flowOnce("COMMIT_DATA_TIME_MS", (int) (end - begin));
                     if (end - begin > 500) {
-                        log.info("Commit data to file costs {} ms", end - begin);
+                        SERVICE_LOG.info("Commit data to file costs {} ms", end - begin);
                     }
                     this.waitForRunning(interval);
                 } catch (Throwable e) {
@@ -1622,7 +1624,7 @@ public class CommitLog implements Swappable {
                     long past = System.currentTimeMillis() - begin;
                     CommitLog.this.getMessageStore().getPerfCounter().flowOnce("FLUSH_DATA_TIME_MS", (int) past);
                     if (past > 500) {
-                        log.info("Flush data to disk costs {} ms", past);
+                        SERVICE_LOG.info("Flush data to disk costs {} ms", past);
                     }
                 } catch (Throwable e) {
                     CommitLog.log.warn("{} service has exception. ", this.getServiceName(), e);
@@ -1826,7 +1828,7 @@ public class CommitLog implements Swappable {
             boolean flag = this.requestsWrite.size() >
                 CommitLog.this.defaultMessageStore.getMessageStoreConfig().getMaxAsyncPutMessageRequests();
             if (flag) {
-                log.info("Async requests {} exceeded the threshold {}", requestsWrite.size(),
+                SERVICE_LOG.info("Async requests {} exceeded the threshold {}", requestsWrite.size(),
                     CommitLog.this.defaultMessageStore.getMessageStoreConfig().getMaxAsyncPutMessageRequests());
             }
 
@@ -2394,7 +2396,7 @@ public class CommitLog implements Swappable {
 
         @Override
         public void run() {
-            log.info("{} service started", this.getServiceName());
+            SERVICE_LOG.info("{} service started", this.getServiceName());
             while (!this.isStopped()) {
                 try {
                     if (MixAll.isWindows() || !defaultMessageStore.getMessageStoreConfig().isColdDataFlowControlEnable() || !defaultMessageStore.getMessageStoreConfig().isColdDataScanEnable()) {
@@ -2412,12 +2414,12 @@ public class CommitLog implements Swappable {
                     long beginClockTimestamp = this.systemClock.now();
                     scanFilesInPageCache();
                     long costTime = this.systemClock.now() - beginClockTimestamp;
-                    log.info("[{}] scanFilesInPageCache-cost {} ms.", costTime > 30 * 1000 ? "NOTIFYME" : "OK", costTime);
+                    SERVICE_LOG.info("[{}] scanFilesInPageCache-cost {} ms.", costTime > 30 * 1000 ? "NOTIFYME" : "OK", costTime);
                 } catch (Throwable e) {
-                    log.warn("{} service has e: ", this.getServiceName(), e);
+                    SERVICE_LOG.warn("{} service has e: ", this.getServiceName(), e);
                 }
             }
-            log.info("{} service end", this.getServiceName());
+            SERVICE_LOG.info("{} service end", this.getServiceName());
         }
 
         public boolean isDataInPageCache(final long offset) {
@@ -2453,7 +2455,7 @@ public class CommitLog implements Swappable {
                 return;
             }
             try {
-                log.info("pageCacheMap key size: {}", pageCacheMap.size());
+                SERVICE_LOG.info("pageCacheMap key size: {}", pageCacheMap.size());
                 clearExpireMappedFile();
                 mappedFileQueue.getMappedFiles().forEach(mappedFile -> {
                     byte[] pageCacheTable = checkFileInPageCache(mappedFile);
@@ -2463,7 +2465,7 @@ public class CommitLog implements Swappable {
                     pageCacheMap.put(mappedFile.getFileName(), pageCacheTable);
                 });
             } catch (Exception e) {
-                log.error("scanFilesInPageCache exception", e);
+                SERVICE_LOG.error("scanFilesInPageCache exception", e);
             }
         }
 
@@ -2472,7 +2474,7 @@ public class CommitLog implements Swappable {
             pageCacheMap.forEach((key, value) -> {
                 if (!currentFileSet.contains(key)) {
                     pageCacheMap.remove(key);
-                    log.info("clearExpireMappedFile fileName: {}, has been clear", key);
+                    SERVICE_LOG.info("clearExpireMappedFile fileName: {}, has been clear", key);
                 }
             });
         }
@@ -2492,7 +2494,7 @@ public class CommitLog implements Swappable {
             byte[] pageCacheRst = new byte[pageNums];
             int mincore = LibC.INSTANCE.mincore(new Pointer(address), new NativeLong(fileSize), pageCacheRst);
             if (mincore != 0) {
-                log.error("checkFileInPageCache call the LibC.INSTANCE.mincore error, fileName: {}, fileSize: {}",
+                SERVICE_LOG.error("checkFileInPageCache call the LibC.INSTANCE.mincore error, fileName: {}, fileSize: {}",
                     mappedFile.getFileName(), fileSize);
                 for (int i = 0; i < pageNums; i++) {
                     pageCacheRst[i] = 1;
@@ -2508,12 +2510,12 @@ public class CommitLog implements Swappable {
                         pageSize = LibC.INSTANCE.getpagesize();
                     } else {
                         defaultMessageStore.getMessageStoreConfig().setColdDataFlowControlEnable(false);
-                        log.info("windows os, coldDataCheckEnable force setting to be false");
+                        SERVICE_LOG.info("windows os, coldDataCheckEnable force setting to be false");
                     }
-                    log.info("initPageSize pageSize: {}", pageSize);
+                    SERVICE_LOG.info("initPageSize pageSize: {}", pageSize);
                 } catch (Exception e) {
                     defaultMessageStore.getMessageStoreConfig().setColdDataFlowControlEnable(false);
-                    log.error("initPageSize error, coldDataCheckEnable force setting to be false ", e);
+                    SERVICE_LOG.error("initPageSize error, coldDataCheckEnable force setting to be false ", e);
                 }
             }
         }
@@ -2540,7 +2542,7 @@ public class CommitLog implements Swappable {
                 }
                 return defaultMessageStore.checkInColdAreaByCommitOffset(offsetPy, getMaxOffset());
             } catch (Exception e) {
-                log.error("isMsgInColdArea group: {}, topic: {}, queueId: {}, offset: {}", group, topic, queueId, offset, e);
+                SERVICE_LOG.error("isMsgInColdArea group: {}, topic: {}, queueId: {}, offset: {}", group, topic, queueId, offset, e);
             }
             return false;
         }

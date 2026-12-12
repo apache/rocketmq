@@ -33,6 +33,7 @@ import java.util.function.BiConsumer;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.rocketmq.common.ThreadFactoryImpl;
 import org.apache.rocketmq.common.constant.LoggerName;
+import org.apache.rocketmq.common.logging.LogSink;
 import org.apache.rocketmq.common.utils.ThreadUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -733,13 +734,17 @@ public abstract class AbstractRocksDBStorage {
     }
 
     public void statRocksdb(Logger logger) {
+        logRocksdbStats(logger::info);
+    }
+
+    public void logRocksdbStats(LogSink info) {
         try {
             // Log Memory Usage
             String blockCacheMemUsage = this.db.getProperty("rocksdb.block-cache-usage");
             String indexesAndFilterBlockMemUsage = this.db.getProperty("rocksdb.estimate-table-readers-mem");
             String memTableMemUsage = this.db.getProperty("rocksdb.cur-size-all-mem-tables");
             String blocksPinnedByIteratorMemUsage = this.db.getProperty("rocksdb.block-cache-pinned-usage");
-            logger.info("RocksDB Memory Usage: BlockCache: {}, IndexesAndFilterBlock: {}, MemTable: {}, BlocksPinnedByIterator: {}",
+            info.log("RocksDB Memory Usage: BlockCache: {}, IndexesAndFilterBlock: {}, MemTable: {}, BlocksPinnedByIterator: {}",
                 blockCacheMemUsage, indexesAndFilterBlockMemUsage, memTableMemUsage, blocksPinnedByIteratorMemUsage);
 
             // Log file metadata by level
@@ -758,7 +763,7 @@ public abstract class AbstractRocksDBStorage {
                     append("deletions: ").append(metaData.numDeletions()).append(SPACE).
                     append("being-compacted: ").append(metaData.beingCompacted()).append("\n");
             }
-            map.forEach((key, value) -> logger.info("level: {}\n{}", key, value.toString()));
+            map.forEach((key, value) -> info.log("level: {}\n{}", key, value.toString()));
         } catch (Exception ignored) {
         }
     }

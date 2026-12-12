@@ -137,6 +137,12 @@
                                     <include>ch.qos.logback:logback-core</include>
                                 </includes>
                             </artifactSet>
+                            <transformers combine.children="append">
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/services/org.apache.rocketmq.logging.ch.qos.logback.classic.spi.Configurator</resource>
+                                    <file>${project.basedir}/src/sdk/resources/META-INF/services/org.apache.rocketmq.logging.ch.qos.logback.classic.spi.Configurator</file>
+                                </transformer>
+                            </transformers>
                         </configuration>
                     </plugin>
                 </plugins>

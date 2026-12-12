@@ -168,69 +168,69 @@ public class BrokerStatsManager {
     }
 
     public void init() {
-        momentStatsItemSetFallSize = new MomentStatsItemSet(GROUP_GET_FALL_SIZE,
-            scheduledExecutorService, log);
+        momentStatsItemSetFallSize = new MomentStatsItemSet(log::info, GROUP_GET_FALL_SIZE,
+            scheduledExecutorService);
 
-        momentStatsItemSetFallTime = new MomentStatsItemSet(GROUP_GET_FALL_TIME,
-            scheduledExecutorService, log);
+        momentStatsItemSetFallTime = new MomentStatsItemSet(log::info, GROUP_GET_FALL_TIME,
+            scheduledExecutorService);
 
         if (enableQueueStat) {
-            this.statsTable.put(Stats.QUEUE_PUT_NUMS, new StatsItemSet(Stats.QUEUE_PUT_NUMS, this.scheduledExecutorService, log));
-            this.statsTable.put(Stats.QUEUE_PUT_SIZE, new StatsItemSet(Stats.QUEUE_PUT_SIZE, this.scheduledExecutorService, log));
-            this.statsTable.put(Stats.QUEUE_GET_NUMS, new StatsItemSet(Stats.QUEUE_GET_NUMS, this.scheduledExecutorService, log));
-            this.statsTable.put(Stats.QUEUE_GET_SIZE, new StatsItemSet(Stats.QUEUE_GET_SIZE, this.scheduledExecutorService, log));
+            this.statsTable.put(Stats.QUEUE_PUT_NUMS, new StatsItemSet(log::info, Stats.QUEUE_PUT_NUMS, this.scheduledExecutorService));
+            this.statsTable.put(Stats.QUEUE_PUT_SIZE, new StatsItemSet(log::info, Stats.QUEUE_PUT_SIZE, this.scheduledExecutorService));
+            this.statsTable.put(Stats.QUEUE_GET_NUMS, new StatsItemSet(log::info, Stats.QUEUE_GET_NUMS, this.scheduledExecutorService));
+            this.statsTable.put(Stats.QUEUE_GET_SIZE, new StatsItemSet(log::info, Stats.QUEUE_GET_SIZE, this.scheduledExecutorService));
         }
-        this.statsTable.put(Stats.TOPIC_PUT_NUMS, new StatsItemSet(Stats.TOPIC_PUT_NUMS, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.TOPIC_PUT_SIZE, new StatsItemSet(Stats.TOPIC_PUT_SIZE, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.GROUP_GET_NUMS, new StatsItemSet(Stats.GROUP_GET_NUMS, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.GROUP_GET_SIZE, new StatsItemSet(Stats.GROUP_GET_SIZE, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.GROUP_ACK_NUMS, new StatsItemSet(Stats.GROUP_ACK_NUMS, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.GROUP_CK_NUMS, new StatsItemSet(Stats.GROUP_CK_NUMS, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.GROUP_GET_LATENCY, new StatsItemSet(Stats.GROUP_GET_LATENCY, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.TOPIC_PUT_LATENCY, new StatsItemSet(Stats.TOPIC_PUT_LATENCY, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.SNDBCK_PUT_NUMS, new StatsItemSet(Stats.SNDBCK_PUT_NUMS, this.scheduledExecutorService, log));
-        this.statsTable.put(DLQ_PUT_NUMS, new StatsItemSet(DLQ_PUT_NUMS, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.BROKER_PUT_NUMS, new StatsItemSet(Stats.BROKER_PUT_NUMS, this.scheduledExecutorService, log));
-        this.statsTable.put(Stats.BROKER_GET_NUMS, new StatsItemSet(Stats.BROKER_GET_NUMS, this.scheduledExecutorService, log));
-        this.statsTable.put(BROKER_ACK_NUMS, new StatsItemSet(BROKER_ACK_NUMS, this.scheduledExecutorService, log));
-        this.statsTable.put(BROKER_CK_NUMS, new StatsItemSet(BROKER_CK_NUMS, this.scheduledExecutorService, log));
+        this.statsTable.put(Stats.TOPIC_PUT_NUMS, new StatsItemSet(log::info, Stats.TOPIC_PUT_NUMS, this.scheduledExecutorService));
+        this.statsTable.put(Stats.TOPIC_PUT_SIZE, new StatsItemSet(log::info, Stats.TOPIC_PUT_SIZE, this.scheduledExecutorService));
+        this.statsTable.put(Stats.GROUP_GET_NUMS, new StatsItemSet(log::info, Stats.GROUP_GET_NUMS, this.scheduledExecutorService));
+        this.statsTable.put(Stats.GROUP_GET_SIZE, new StatsItemSet(log::info, Stats.GROUP_GET_SIZE, this.scheduledExecutorService));
+        this.statsTable.put(Stats.GROUP_ACK_NUMS, new StatsItemSet(log::info, Stats.GROUP_ACK_NUMS, this.scheduledExecutorService));
+        this.statsTable.put(Stats.GROUP_CK_NUMS, new StatsItemSet(log::info, Stats.GROUP_CK_NUMS, this.scheduledExecutorService));
+        this.statsTable.put(Stats.GROUP_GET_LATENCY, new StatsItemSet(log::info, Stats.GROUP_GET_LATENCY, this.scheduledExecutorService));
+        this.statsTable.put(Stats.TOPIC_PUT_LATENCY, new StatsItemSet(log::info, Stats.TOPIC_PUT_LATENCY, this.scheduledExecutorService));
+        this.statsTable.put(Stats.SNDBCK_PUT_NUMS, new StatsItemSet(log::info, Stats.SNDBCK_PUT_NUMS, this.scheduledExecutorService));
+        this.statsTable.put(DLQ_PUT_NUMS, new StatsItemSet(log::info, DLQ_PUT_NUMS, this.scheduledExecutorService));
+        this.statsTable.put(Stats.BROKER_PUT_NUMS, new StatsItemSet(log::info, Stats.BROKER_PUT_NUMS, this.scheduledExecutorService));
+        this.statsTable.put(Stats.BROKER_GET_NUMS, new StatsItemSet(log::info, Stats.BROKER_GET_NUMS, this.scheduledExecutorService));
+        this.statsTable.put(BROKER_ACK_NUMS, new StatsItemSet(log::info, BROKER_ACK_NUMS, this.scheduledExecutorService));
+        this.statsTable.put(BROKER_CK_NUMS, new StatsItemSet(log::info, BROKER_CK_NUMS, this.scheduledExecutorService));
         this.statsTable.put(BROKER_GET_NUMS_WITHOUT_SYSTEM_TOPIC,
-            new StatsItemSet(BROKER_GET_NUMS_WITHOUT_SYSTEM_TOPIC, this.scheduledExecutorService, log));
+            new StatsItemSet(log::info, BROKER_GET_NUMS_WITHOUT_SYSTEM_TOPIC, this.scheduledExecutorService));
         this.statsTable.put(BROKER_PUT_NUMS_WITHOUT_SYSTEM_TOPIC,
-            new StatsItemSet(BROKER_PUT_NUMS_WITHOUT_SYSTEM_TOPIC, this.scheduledExecutorService, log));
+            new StatsItemSet(log::info, BROKER_PUT_NUMS_WITHOUT_SYSTEM_TOPIC, this.scheduledExecutorService));
         this.statsTable.put(Stats.GROUP_GET_FROM_DISK_NUMS,
-            new StatsItemSet(Stats.GROUP_GET_FROM_DISK_NUMS, this.scheduledExecutorService, log));
+            new StatsItemSet(log::info, Stats.GROUP_GET_FROM_DISK_NUMS, this.scheduledExecutorService));
         this.statsTable.put(Stats.GROUP_GET_FROM_DISK_SIZE,
-            new StatsItemSet(Stats.GROUP_GET_FROM_DISK_SIZE, this.scheduledExecutorService, log));
+            new StatsItemSet(log::info, Stats.GROUP_GET_FROM_DISK_SIZE, this.scheduledExecutorService));
         this.statsTable.put(Stats.BROKER_GET_FROM_DISK_NUMS,
-            new StatsItemSet(Stats.BROKER_GET_FROM_DISK_NUMS, this.scheduledExecutorService, log));
+            new StatsItemSet(log::info, Stats.BROKER_GET_FROM_DISK_NUMS, this.scheduledExecutorService));
         this.statsTable.put(Stats.BROKER_GET_FROM_DISK_SIZE,
-            new StatsItemSet(Stats.BROKER_GET_FROM_DISK_SIZE, this.scheduledExecutorService, log));
+            new StatsItemSet(log::info, Stats.BROKER_GET_FROM_DISK_SIZE, this.scheduledExecutorService));
 
         this.statsTable.put(SNDBCK2DLQ_TIMES,
-            new StatsItemSet(SNDBCK2DLQ_TIMES, this.scheduledExecutorService, DLQ_STAT_LOG));
+            new StatsItemSet(DLQ_STAT_LOG::info, SNDBCK2DLQ_TIMES, this.scheduledExecutorService));
 
         this.statsTable.put(Stats.COMMERCIAL_SEND_TIMES,
-            new StatsItemSet(Stats.COMMERCIAL_SEND_TIMES, this.commercialExecutor, COMMERCIAL_LOG));
+            new StatsItemSet(COMMERCIAL_LOG::info, Stats.COMMERCIAL_SEND_TIMES, this.commercialExecutor));
         this.statsTable.put(Stats.COMMERCIAL_RCV_TIMES,
-            new StatsItemSet(Stats.COMMERCIAL_RCV_TIMES, this.commercialExecutor, COMMERCIAL_LOG));
+            new StatsItemSet(COMMERCIAL_LOG::info, Stats.COMMERCIAL_RCV_TIMES, this.commercialExecutor));
         this.statsTable.put(Stats.COMMERCIAL_SEND_SIZE,
-            new StatsItemSet(Stats.COMMERCIAL_SEND_SIZE, this.commercialExecutor, COMMERCIAL_LOG));
+            new StatsItemSet(COMMERCIAL_LOG::info, Stats.COMMERCIAL_SEND_SIZE, this.commercialExecutor));
         this.statsTable.put(Stats.COMMERCIAL_RCV_SIZE,
-            new StatsItemSet(Stats.COMMERCIAL_RCV_SIZE, this.commercialExecutor, COMMERCIAL_LOG));
+            new StatsItemSet(COMMERCIAL_LOG::info, Stats.COMMERCIAL_RCV_SIZE, this.commercialExecutor));
         this.statsTable.put(Stats.COMMERCIAL_RCV_EPOLLS,
-            new StatsItemSet(Stats.COMMERCIAL_RCV_EPOLLS, this.commercialExecutor, COMMERCIAL_LOG));
+            new StatsItemSet(COMMERCIAL_LOG::info, Stats.COMMERCIAL_RCV_EPOLLS, this.commercialExecutor));
         this.statsTable.put(Stats.COMMERCIAL_SNDBCK_TIMES,
-            new StatsItemSet(Stats.COMMERCIAL_SNDBCK_TIMES, this.commercialExecutor, COMMERCIAL_LOG));
+            new StatsItemSet(COMMERCIAL_LOG::info, Stats.COMMERCIAL_SNDBCK_TIMES, this.commercialExecutor));
         this.statsTable.put(Stats.COMMERCIAL_PERM_FAILURES,
-            new StatsItemSet(Stats.COMMERCIAL_PERM_FAILURES, this.commercialExecutor, COMMERCIAL_LOG));
+            new StatsItemSet(COMMERCIAL_LOG::info, Stats.COMMERCIAL_PERM_FAILURES, this.commercialExecutor));
 
         this.statsTable.put(CONSUMER_REGISTER_TIME,
-            new StatsItemSet(CONSUMER_REGISTER_TIME, this.scheduledExecutorService, log));
+            new StatsItemSet(log::info, CONSUMER_REGISTER_TIME, this.scheduledExecutorService));
         this.statsTable.put(PRODUCER_REGISTER_TIME,
-            new StatsItemSet(PRODUCER_REGISTER_TIME, this.scheduledExecutorService, log));
+            new StatsItemSet(log::info, PRODUCER_REGISTER_TIME, this.scheduledExecutorService));
 
-        this.statsTable.put(CHANNEL_ACTIVITY, new StatsItemSet(CHANNEL_ACTIVITY, this.scheduledExecutorService, log));
+        this.statsTable.put(CHANNEL_ACTIVITY, new StatsItemSet(log::info, CHANNEL_ACTIVITY, this.scheduledExecutorService));
 
         StatisticsItemFormatter formatter = new StatisticsItemFormatter();
         accountStatManager.setBriefMeta(new Pair[] {
@@ -747,7 +747,7 @@ public class BrokerStatsManager {
         Logger log,
         long interval) {
         final BrokerConfig brokerConfig = this.brokerConfig;
-        StatisticsItemPrinter printer = new StatisticsItemPrinter(formatter, log);
+        StatisticsItemPrinter printer = new StatisticsItemPrinter(log::info, formatter);
         StatisticsKindMeta kindMeta = new StatisticsKindMeta();
         kindMeta.setName(name);
         kindMeta.setItemNames(itemNames);

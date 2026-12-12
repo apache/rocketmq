@@ -42,14 +42,10 @@ public final class SdkShader {
         Set<File> inputs = new LinkedHashSet<>();
         List<Filter> filters = new ArrayList<>();
         for (int i = 1; i < args.length; i++) {
-            File input = new File(args[i]);
-            inputs.add(input);
-            if (input.getName().startsWith("logback-classic-")) {
-                filters.add(new SimpleFilter(Collections.singleton(input), Collections.emptySet(),
-                    Collections.singleton("META-INF/services/ch.qos.logback.classic.spi.Configurator")));
-            }
+            inputs.add(new File(args[i]));
         }
         filters.add(new SimpleFilter(inputs, Collections.emptySet(), new LinkedHashSet<>(Arrays.asList(
+            "META-INF/services/ch.qos.logback.classic.spi.Configurator",
             "META-INF/MANIFEST.MF", "module-info.class", "META-INF/versions/*/module-info.class"))));
         ShadeRequest request = new ShadeRequest();
         request.setJars(inputs);

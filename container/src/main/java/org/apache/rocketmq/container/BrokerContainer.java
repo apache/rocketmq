@@ -90,7 +90,7 @@ public class BrokerContainer implements IBrokerContainer {
         this.containerClientHouseKeepingService = new ContainerClientHouseKeepingService(this);
 
         this.configuration = new Configuration(
-            LOG,
+            LOG::info, LOG::warn, LOG::error,
             BrokerPathConfigHelper.getBrokerConfigPath(),
             this.brokerContainerConfig, this.nettyServerConfig, this.nettyClientConfig);
     }
