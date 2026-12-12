@@ -19,9 +19,11 @@ package org.apache.rocketmq.logging;
 
 import io.github.aliyunmq.logback.extensions.CustomConsoleAppender;
 import io.github.aliyunmq.logback.extensions.ProcessIdConverter;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Collections;
 import org.apache.rocketmq.logging.ch.qos.logback.classic.LoggerContext;
+import org.apache.rocketmq.logging.ch.qos.logback.core.encoder.EchoEncoder;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -33,6 +35,36 @@ public class LoggingIsolationTest {
     public void isolatedApiIsPresentOnlyOnce() throws IOException {
         String resource = "org/apache/rocketmq/logging/org/slf4j/LoggerFactory.class";
         assertEquals(1, Collections.list(getClass().getClassLoader().getResources(resource)).size());
+    }
+
+    @Test
+    public void consoleOutputRespectsTheEnableFlag() {
+        String key = CustomConsoleAppender.ENABLE_CONSOLE_APPENDER_KEY;
+        String previous = System.getProperty(key);
+        try {
+            for (boolean enabled : new boolean[] {false, true}) {
+                System.setProperty(key, Boolean.toString(enabled));
+                CustomConsoleAppender<String> appender = new CustomConsoleAppender<>();
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                appender.setEncoder(new EchoEncoder<>());
+                appender.start();
+                try {
+                    appender.setOutputStream(output);
+                    appender.doAppend("probe");
+                    boolean expected = enabled || Boolean.parseBoolean(System.getenv(key));
+                    assertEquals(expected, appender.isEnabled());
+                    assertEquals(expected ? "probe" : "", output.toString().trim());
+                } finally {
+                    appender.stop();
+                }
+            }
+        } finally {
+            if (previous == null) {
+                System.clearProperty(key);
+            } else {
+                System.setProperty(key, previous);
+            }
+        }
     }
 
     @Test
