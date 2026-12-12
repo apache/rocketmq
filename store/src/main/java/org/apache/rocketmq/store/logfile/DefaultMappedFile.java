@@ -818,6 +818,7 @@ public class DefaultMappedFile extends AbstractMappedFile {
             //     try {
             //         Thread.sleep(0);
             //     } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             //         log.error("Interrupted", e);
             //     }
             // }

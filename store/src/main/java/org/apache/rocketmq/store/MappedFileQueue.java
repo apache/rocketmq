@@ -536,6 +536,7 @@ public class MappedFileQueue implements Swappable {
                             try {
                                 Thread.sleep(deleteFilesInterval);
                             } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
                             }
                         }
                     } else {

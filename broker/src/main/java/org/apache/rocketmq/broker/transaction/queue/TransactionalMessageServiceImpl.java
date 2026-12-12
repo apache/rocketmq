@@ -618,6 +618,7 @@ public class TransactionalMessageServiceImpl implements TransactionalMessageServ
                 this.transactionalOpBatchService.wakeup();
             }
         } catch (InterruptedException ignore) {
+        Thread.currentThread().interrupt();
         }
 
         Message msg = getOpMessage(queueId, data);

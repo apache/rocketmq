@@ -188,6 +188,7 @@ public class TransactionProducer {
                                 try {
                                     Thread.sleep(config.sendInterval);
                                 } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
                                 }
                             }
                         }

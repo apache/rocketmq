@@ -421,6 +421,7 @@ public class IndexStoreService extends ServiceThread implements IndexService {
             try {
                 TimeUnit.MILLISECONDS.sleep(50);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 throw new RuntimeException(e);
             }
         }

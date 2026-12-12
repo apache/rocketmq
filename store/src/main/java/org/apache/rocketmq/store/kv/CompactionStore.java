@@ -213,6 +213,7 @@ public class CompactionStore {
                 log.warn("compactionSchedule was abruptly shutdown. {} tasks will not be executed.", droppedTasks.size());
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.warn("wait compaction schedule shutdown interrupted. ");
         }
         this.flush(0);

@@ -852,6 +852,7 @@ public class ConsumeQueueStore extends AbstractConsumeQueueStore {
                 try {
                     Thread.sleep(sleepIntervalWhenCorrectMinOffset);
                 } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
                 }
             }
         }
@@ -889,6 +890,7 @@ public class ConsumeQueueStore extends AbstractConsumeQueueStore {
                             try {
                                 Thread.sleep(deleteLogicsFilesInterval);
                             } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
                             }
                         }
                     }

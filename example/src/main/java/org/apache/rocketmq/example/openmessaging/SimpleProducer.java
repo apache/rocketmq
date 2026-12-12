@@ -75,6 +75,7 @@ public class SimpleProducer {
             // Wait some time for one-way delivery.
             Thread.sleep(500);
         } catch (InterruptedException ignore) {
+        Thread.currentThread().interrupt();
         }
 
         producer.shutdown();

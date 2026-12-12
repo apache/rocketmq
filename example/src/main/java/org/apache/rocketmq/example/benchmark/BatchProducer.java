@@ -159,11 +159,14 @@ public class BatchProducer {
                             try {
                                 Thread.sleep(3000);
                             } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
                             }
                         } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
                             statsBenchmark.getSendRequestFailedCount().increment();
                             statsBenchmark.getSendMessageFailedCount().add(msgs.size());
                             try {
+                                Thread.currentThread().interrupt();
                                 Thread.sleep(3000);
                             } catch (InterruptedException e1) {
                             }
@@ -179,6 +182,7 @@ public class BatchProducer {
                             statsBenchmark.getSendMessageFailedCount().add(msgs.size());
                             logger.error("[BENCHMARK_PRODUCER] Send Exception", e);
                             try {
+                                Thread.currentThread().interrupt();
                                 Thread.sleep(3000);
                             } catch (InterruptedException ignored) {
                             }

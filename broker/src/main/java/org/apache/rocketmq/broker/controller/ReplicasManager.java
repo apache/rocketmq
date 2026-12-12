@@ -148,6 +148,7 @@ public class ReplicasManager {
                     try {
                         TimeUnit.SECONDS.sleep(RETRY_INTERVAL_SECOND);
                     } catch (InterruptedException ignored) {
+ Thread.currentThread().interrupt();
 
                     }
                     retryTimes++;
@@ -676,6 +677,7 @@ public class ReplicasManager {
                         registerBrokerToController();
                         TimeUnit.SECONDS.sleep(2);
                     } catch (InterruptedException ignore) {
+ Thread.currentThread().interrupt();
 
                     }
                 }
@@ -698,6 +700,7 @@ public class ReplicasManager {
                 return true;
             }
             try {
+                Thread.currentThread().interrupt();
                 TimeUnit.SECONDS.sleep(1);
             } catch (InterruptedException ignore) {
 

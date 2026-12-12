@@ -105,6 +105,7 @@ public class PullConsumer {
                             //reblance error
                             e.printStackTrace();
                         } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
                             e.printStackTrace();
                         } catch (Exception e) {
                             e.printStackTrace();

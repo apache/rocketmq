@@ -621,6 +621,7 @@ public class TimerMessageStore {
                     LOGGER.warn("Timer scheduler did not terminate gracefully");
                 }
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 LOGGER.warn("Interrupted while waiting for scheduler termination", e);
             }
         }

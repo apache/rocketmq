@@ -55,6 +55,7 @@ public class WaitNotifyObject {
                 }
                 this.wait(interval);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 log.error("Interrupted", e);
             } finally {
                 this.hasNotified.set(false);
@@ -95,6 +96,7 @@ public class WaitNotifyObject {
                 }
                 this.wait(interval);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 log.error("Interrupted", e);
             } finally {
                 notified.set(false);

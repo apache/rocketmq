@@ -240,10 +240,13 @@ public class Producer {
                             try {
                                 Thread.sleep(3000);
                             } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
                             }
                         } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
                             statsBenchmark.getSendRequestFailedCount().increment();
                             try {
+                                Thread.currentThread().interrupt();
                                 Thread.sleep(3000);
                             } catch (InterruptedException e1) {
                             }
@@ -254,6 +257,7 @@ public class Producer {
                             statsBenchmark.getReceiveResponseFailedCount().increment();
                             log.error("[BENCHMARK_PRODUCER] Send Exception", e);
                             try {
+                                Thread.currentThread().interrupt();
                                 Thread.sleep(3000);
                             } catch (InterruptedException ignored) {
                             }
@@ -270,6 +274,7 @@ public class Producer {
             sendThreadPool.awaitTermination(Long.MAX_VALUE, TimeUnit.DAYS);
             executorService.shutdown();
             try {
+                Thread.currentThread().interrupt();
                 executorService.awaitTermination(5000, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
             }
@@ -278,6 +283,7 @@ public class Producer {
                 doPrintStats(snapshotList, statsBenchmark, true);
             } else {
                 System.out.printf("[Complete] Send Total: %d Send Failed: %d Response Failed: %d%n",
+                    Thread.currentThread().interrupt();
                     statsBenchmark.getSendRequestSuccessCount().longValue() + statsBenchmark.getSendRequestFailedCount().longValue(),
                     statsBenchmark.getSendRequestFailedCount().longValue(), statsBenchmark.getReceiveResponseFailedCount().longValue());
             }

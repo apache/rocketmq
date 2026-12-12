@@ -176,6 +176,7 @@ public class ScheduleMessageService extends ConfigManager {
             try {
                 this.deliverExecutorService.awaitTermination(WAIT_FOR_SHUTDOWN, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 log.error("deliverExecutorService awaitTermination error", e);
             }
 
@@ -184,6 +185,7 @@ public class ScheduleMessageService extends ConfigManager {
                 try {
                     this.handleExecutorService.awaitTermination(WAIT_FOR_SHUTDOWN, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     log.error("handleExecutorService awaitTermination error", e);
                 }
             }
@@ -766,6 +768,7 @@ public class ScheduleMessageService extends ConfigManager {
 
         public PutMessageResult get() {
             try {
+                Thread.currentThread().interrupt();
                 return this.future.get();
             } catch (InterruptedException | ExecutionException e) {
                 return new PutMessageResult(PutMessageStatus.UNKNOWN_ERROR, null);
@@ -777,6 +780,7 @@ public class ScheduleMessageService extends ConfigManager {
 
             // Gradually increase the resend interval.
             try {
+                Thread.currentThread().interrupt();
                 Thread.sleep(Math.min(this.resendCount.incrementAndGet() * 100, 60 * 1000));
             } catch (InterruptedException e) {
                 e.printStackTrace();

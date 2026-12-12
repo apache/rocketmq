@@ -527,6 +527,7 @@ public class MQClientInstance {
                     this.lockNamesrv.unlock();
                 }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.warn("cleanOfflineBroker Exception", e);
         }
     }
@@ -1015,6 +1016,7 @@ public class MQClientInstance {
                 log.warn("updateTopicRouteInfoFromNameServer tryLock timeout {}ms. [{}]", LOCK_TIMEOUT_MILLIS, this.clientId);
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.warn("updateTopicRouteInfoFromNameServer Exception", e);
         }
 
@@ -1170,6 +1172,7 @@ public class MQClientInstance {
                         this.mQClientAPIImpl.unregisterClient(addr, this.clientId, producerGroup, consumerGroup, clientConfig.getMqClientApiTimeout());
                         log.info("unregister client[Producer: {} Consumer: {}] from broker[{} {} {}] success", producerGroup, consumerGroup, brokerName, singleBrokerInstance.getKey(), addr);
                     } catch (RemotingException e) {
+                        Thread.currentThread().interrupt();
                         log.warn("unregister client RemotingException from broker: {}, {}", addr, e.getMessage());
                     } catch (InterruptedException e) {
                         log.warn("unregister client InterruptedException from broker: {}, {}", addr, e.getMessage());
@@ -1423,6 +1426,7 @@ public class MQClientInstance {
             }
 
             if (!consumer.isConsumeOrderly()) {
+                Thread.currentThread().interrupt();
                 try {
                     TimeUnit.SECONDS.sleep(RESET_OFFSET_MAX_WAIT);
                 } catch (InterruptedException ignored) {

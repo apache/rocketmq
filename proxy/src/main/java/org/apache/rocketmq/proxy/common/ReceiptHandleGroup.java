@@ -134,6 +134,7 @@ public class ReceiptHandleGroup {
                 }
                 return null;
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 return null;
             }
         }

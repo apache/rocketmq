@@ -754,6 +754,7 @@ public class NettyRemotingServer extends NettyRemotingAbstract implements Remoti
                     this.listenPort = addr.getPort();
                 }
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 throw new RuntimeException("this.subRemotingServer.serverBootstrap.bind().sync() InterruptedException", e);
             }
         }
@@ -765,6 +766,7 @@ public class NettyRemotingServer extends NettyRemotingAbstract implements Remoti
                 try {
                     this.serverChannel.close().await(5, TimeUnit.SECONDS);
                 } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
                 }
             }
         }

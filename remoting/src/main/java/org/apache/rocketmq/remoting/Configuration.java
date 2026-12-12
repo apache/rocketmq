@@ -88,6 +88,7 @@ public class Configuration {
                 readWriteLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("registerConfig lock error");
         }
         return this;
@@ -112,6 +113,7 @@ public class Configuration {
                 readWriteLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("register lock error. {}" + extProperties);
         }
 
@@ -143,6 +145,7 @@ public class Configuration {
                 readWriteLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("setStorePathFromConfig lock error");
         }
     }
@@ -166,6 +169,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("getStorePath lock error");
         }
 
@@ -195,6 +199,7 @@ public class Configuration {
                 readWriteLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("update lock error, {}", properties);
             return;
         }
@@ -216,6 +221,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("persist lock error");
         }
     }
@@ -232,6 +238,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("getAllConfigsFormatString lock error");
         }
 
@@ -250,6 +257,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("getAllConfigsFormatString lock error");
         }
 
@@ -272,6 +280,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("getAllConfigs lock error");
         }
 
@@ -291,6 +300,7 @@ public class Configuration {
                 readWriteLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("getAllConfigsSnapshot lock error");
         }
 

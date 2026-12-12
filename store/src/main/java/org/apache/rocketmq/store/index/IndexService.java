@@ -314,6 +314,7 @@ public class IndexService implements CommitLogDispatchStore {
                 LOGGER.info("Tried to create index file " + times + " times");
                 Thread.sleep(1000);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 LOGGER.error("Interrupted", e);
             }
         }

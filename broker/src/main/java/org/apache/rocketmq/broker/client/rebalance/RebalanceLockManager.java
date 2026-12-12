@@ -95,6 +95,7 @@ public class RebalanceLockManager {
                     this.lock.unlock();
                 }
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 log.error("RebalanceLockManager#tryLock: unexpected error, group={}, mq={}, clientId={}", group, mq,
                     clientId, e);
             }
@@ -181,6 +182,7 @@ public class RebalanceLockManager {
                     this.lock.unlock();
                 }
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 log.error("RebalanceLockManager#tryBatch: unexpected error, group={}, mqs={}, clientId={}", group, mqs,
                     clientId, e);
             }
@@ -221,6 +223,7 @@ public class RebalanceLockManager {
                 this.lock.unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("RebalanceLockManager#unlockBatch: unexpected error, group={}, mqs={}, clientId={}", group, mqs,
                 clientId);
         }

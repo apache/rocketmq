@@ -783,6 +783,7 @@ public class DefaultMQProducer extends ClientConfig implements MQProducer {
             try {
                 return sendDirect(msg, mq, null);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 // the batch send was interrupted before it completed, so send it again once instead of failing the
                 // messages of the other callers in the same batch
                 interrupted = true;

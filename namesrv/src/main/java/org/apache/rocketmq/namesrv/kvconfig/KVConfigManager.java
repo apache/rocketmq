@@ -81,6 +81,7 @@ public class KVConfigManager {
                 this.lock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("putKVConfig InterruptedException", e);
         }
 
@@ -106,6 +107,7 @@ public class KVConfigManager {
                 this.lock.readLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("persist InterruptedException", e);
         }
 
@@ -125,6 +127,7 @@ public class KVConfigManager {
                 this.lock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("deleteKVConfig InterruptedException", e);
         }
 
@@ -142,6 +145,7 @@ public class KVConfigManager {
                     return table.encode();
                 }
             } finally {
+                Thread.currentThread().interrupt();
                 this.lock.readLock().unlock();
             }
         } catch (InterruptedException e) {
@@ -160,6 +164,7 @@ public class KVConfigManager {
                     return kvTable.get(key);
                 }
             } finally {
+                Thread.currentThread().interrupt();
                 this.lock.readLock().unlock();
             }
         } catch (InterruptedException e) {
@@ -185,6 +190,7 @@ public class KVConfigManager {
                     }
                 }
             } finally {
+                Thread.currentThread().interrupt();
                 this.lock.readLock().unlock();
             }
         } catch (InterruptedException e) {
