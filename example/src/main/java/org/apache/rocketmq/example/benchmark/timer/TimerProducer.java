@@ -191,6 +191,7 @@ public class TimerProducer {
                                 log.error("[BENCHMARK_PRODUCER] Send Exception", e);
                                 sleep(3000);
                             } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
                                 statsBenchmark.getSendRequestFailedCount().incrementAndGet();
                                 sleep(3000);
                             } catch (MQClientException e) {
@@ -259,6 +260,7 @@ public class TimerProducer {
         try {
             Thread.sleep(timeMs);
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             e.printStackTrace();
         }
     }

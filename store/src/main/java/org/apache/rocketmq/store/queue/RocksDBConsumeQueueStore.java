@@ -255,6 +255,7 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
                 try {
                     Thread.sleep(100);
                 } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
                 }
             }
         }

@@ -520,6 +520,7 @@ public abstract class AbstractRocksDBStorage {
             try {
                 manualCompactionThread.awaitTermination(30, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 interrupted = true;
                 LOGGER.warn("Interrupted while waiting for the compaction thread. dbPath={}", this.dbPath, e);
             }

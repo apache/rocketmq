@@ -122,6 +122,7 @@ public class TopicRouteInfoManager {
                 }
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.warn("updateTopicRouteInfoFromNameServer Exception", e);
         }
     }

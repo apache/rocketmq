@@ -132,6 +132,7 @@ public class AllocateMappedFileService extends ServiceThread {
                 log.error("find preallocate mmap failed, this never happen");
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.warn(this.getServiceName() + " service has exception. ", e);
         }
 
@@ -229,6 +230,7 @@ public class AllocateMappedFileService extends ServiceThread {
                 isSuccess = true;
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.warn(this.getServiceName() + " interrupted, possibly by shutdown.");
             this.hasException = true;
             return false;
@@ -238,6 +240,7 @@ public class AllocateMappedFileService extends ServiceThread {
             if (null != req) {
                 requestQueue.offer(req);
                 try {
+                    Thread.currentThread().interrupt();
                     Thread.sleep(1);
                 } catch (InterruptedException ignored) {
                 }

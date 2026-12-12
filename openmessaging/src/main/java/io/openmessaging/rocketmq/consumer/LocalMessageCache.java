@@ -87,6 +87,7 @@ class LocalMessageCache implements ServiceLifecycle {
         try {
             consumeRequestCache.put(consumeRequest);
         } catch (InterruptedException ignore) {
+        Thread.currentThread().interrupt();
         }
     }
 
@@ -113,6 +114,7 @@ class LocalMessageCache implements ServiceLifecycle {
                 return messageExt;
             }
         } catch (InterruptedException ignore) {
+        Thread.currentThread().interrupt();
         }
         return null;
     }
@@ -188,6 +190,7 @@ class LocalMessageCache implements ServiceLifecycle {
                         lockTreeMap.readLock().unlock();
                     }
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     log.error("Gets expired message exception", e);
                 }
 

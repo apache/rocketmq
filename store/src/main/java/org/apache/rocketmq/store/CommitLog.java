@@ -1744,6 +1744,7 @@ public class CommitLog implements Swappable {
                             try {
                                 Thread.sleep(1);
                             } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
                             }
                         }
                     }
@@ -1782,6 +1783,7 @@ public class CommitLog implements Swappable {
             try {
                 Thread.sleep(10);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 CommitLog.log.warn("GroupCommitService Exception, ", e);
             }
 
@@ -1886,6 +1888,7 @@ public class CommitLog implements Swappable {
             // Under normal circumstances shutdown, wait for the arrival of the
             // request, and then flush
             try {
+                Thread.currentThread().interrupt();
                 Thread.sleep(10);
             } catch (InterruptedException e) {
                 CommitLog.log.warn("GroupCommitService Exception, ", e);
@@ -2255,6 +2258,7 @@ public class CommitLog implements Swappable {
                     CompletableFuture<PutMessageStatus> flushOkFuture = request.future();
                     PutMessageStatus flushStatus = null;
                     try {
+                        Thread.currentThread().interrupt();
                         flushStatus = flushOkFuture.get(CommitLog.this.defaultMessageStore.getMessageStoreConfig().getSyncFlushTimeout(), TimeUnit.MILLISECONDS);
                     } catch (InterruptedException | ExecutionException | TimeoutException e) {
                         //flushOK=false;

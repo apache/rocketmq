@@ -464,6 +464,8 @@ public class NettyRemotingClient extends NettyRemotingAbstract implements Remoti
                 LOGGER.warn("closeChannel: try to lock channel table, but timeout, {}ms", LOCK_TIMEOUT_MILLIS);
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            Thread.currentThread().interrupt();
             LOGGER.error("closeChannel exception", e);
         }
     }
@@ -510,6 +512,7 @@ public class NettyRemotingClient extends NettyRemotingAbstract implements Remoti
                 }
             } else {
                 LOGGER.warn("closeChannel: try to lock channel table, but timeout, {}ms", LOCK_TIMEOUT_MILLIS);
+            Thread.currentThread().interrupt();
             }
         } catch (InterruptedException e) {
             LOGGER.error("closeChannel exception", e);

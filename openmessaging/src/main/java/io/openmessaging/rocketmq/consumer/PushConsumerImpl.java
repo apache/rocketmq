@@ -201,6 +201,7 @@ public class PushConsumerImpl implements PushConsumer {
             try {
                 sync.await(Math.max(0, timeoutMills - costs), TimeUnit.MILLISECONDS);
             } catch (InterruptedException ignore) {
+            Thread.currentThread().interrupt();
             }
 
             return ConsumeConcurrentlyStatus.valueOf(contextProperties.getString(NonStandardKeys.MESSAGE_CONSUME_STATUS));

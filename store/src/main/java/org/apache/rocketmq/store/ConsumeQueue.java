@@ -762,6 +762,7 @@ public class ConsumeQueue implements ConsumeQueueInterface {
                 try {
                     Thread.sleep(1000);
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     log.warn("", e);
                 }
             }
@@ -813,6 +814,7 @@ public class ConsumeQueue implements ConsumeQueueInterface {
                 try {
                     Thread.sleep(1000);
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     log.warn("", e);
                 }
             }

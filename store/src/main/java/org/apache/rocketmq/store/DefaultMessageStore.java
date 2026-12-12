@@ -2633,6 +2633,7 @@ public class DefaultMessageStore implements MessageStore {
                     try {
                         this.wait();
                     } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
                         throw new RuntimeException(e);
                     }
                 }
@@ -2711,6 +2712,7 @@ public class DefaultMessageStore implements MessageStore {
                 try {
                     Thread.sleep(100);
                 } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
                 }
             }
 
@@ -3140,6 +3142,7 @@ public class DefaultMessageStore implements MessageStore {
         public void shutdown() {
             for (int i = 0; i < 50 && this.isCommitLogAvailable(); i++) {
                 try {
+                    Thread.currentThread().interrupt();
                     TimeUnit.MILLISECONDS.sleep(100);
                 } catch (InterruptedException ignored) {
                 }

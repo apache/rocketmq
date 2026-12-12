@@ -57,6 +57,7 @@ public class BackOffSpinLock implements AdaptiveBackOffSpinLock {
             try {
                 Thread.sleep(0);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 e.printStackTrace();
             }
         }

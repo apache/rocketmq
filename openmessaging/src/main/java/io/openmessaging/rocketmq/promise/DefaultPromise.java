@@ -82,6 +82,7 @@ public class DefaultPromise<V> implements Promise<V> {
                         try {
                             lock.wait(waitTime);
                         } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
                             LOG.error("promise get value interrupted,exception:{}", e.getMessage());
                         }
 

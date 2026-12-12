@@ -1610,6 +1610,7 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
                     try {
                         countDownLatch.await(2000, TimeUnit.MILLISECONDS);
                     } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
                         LOGGER.warn("lockBatchMQ exception on {}, {}", this.brokerController.getBrokerConfig().getBrokerName(), e);
                     }
                 }

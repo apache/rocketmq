@@ -94,6 +94,7 @@ public class FlatAppendFile {
                 try {
                     TimeUnit.MILLISECONDS.sleep(50);
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     log.warn("FlatAppendFile get file correct size interrupted", e);
                 }
             }

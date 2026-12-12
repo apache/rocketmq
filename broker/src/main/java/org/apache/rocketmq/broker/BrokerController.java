@@ -2434,6 +2434,7 @@ public class BrokerController {
 
                 }
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 LOG.error("Update min broker error, {}", e);
             }
         }

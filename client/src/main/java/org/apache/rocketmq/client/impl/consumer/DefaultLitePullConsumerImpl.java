@@ -649,6 +649,7 @@ public class DefaultLitePullConsumerImpl implements MQConsumerInner {
                 return messages;
             }
         } catch (InterruptedException ignore) {
+ Thread.currentThread().interrupt();
 
         }
 
@@ -814,6 +815,7 @@ public class DefaultLitePullConsumerImpl implements MQConsumerInner {
         try {
             consumeRequestCache.put(consumeRequest);
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("Submit consumeRequest error", e);
         }
     }
@@ -997,6 +999,7 @@ public class DefaultLitePullConsumerImpl implements MQConsumerInner {
                     }
                     updatePullOffset(messageQueue, pullResult.getNextBeginOffset(), processQueue);
                 } catch (InterruptedException interruptedException) {
+                    Thread.currentThread().interrupt();
                     log.warn("Polling thread was interrupted.", interruptedException);
                 } catch (Throwable e) {
                     if (e instanceof MQBrokerException && ((MQBrokerException) e).getResponseCode() == ResponseCode.FLOW_CONTROL) {

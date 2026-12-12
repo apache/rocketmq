@@ -547,6 +547,7 @@ public class BatchConsumeQueue implements ConsumeQueueInterface {
                 try {
                     Thread.sleep(1000);
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     log.warn("", e);
                 }
             }

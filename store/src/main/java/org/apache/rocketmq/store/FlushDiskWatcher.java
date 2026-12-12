@@ -41,6 +41,7 @@ public class FlushDiskWatcher extends ServiceThread {
             try {
                 request = commitRequests.take();
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 log.warn("take flush disk commit request, but interrupted, this may caused by shutdown");
                 continue;
             }
@@ -60,6 +61,7 @@ public class FlushDiskWatcher extends ServiceThread {
                 try {
                     Thread.sleep(sleepTime);
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     log.warn(
                             "An exception occurred while waiting for flushing disk to complete. this may caused by shutdown");
                     break;

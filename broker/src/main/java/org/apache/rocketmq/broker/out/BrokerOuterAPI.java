@@ -551,6 +551,7 @@ public class BrokerOuterAPI {
                     LOGGER.warn("Registration to one or more name servers does NOT complete within deadline. Timeout threshold: {}ms", timeoutMills);
                 }
             } catch (InterruptedException ignore) {
+            Thread.currentThread().interrupt();
             }
         }
 
@@ -698,6 +699,7 @@ public class BrokerOuterAPI {
                 LOGGER.warn("Registration single topic to one or more name servers timeout. Timeout threshold: {}ms", timeoutMills);
             }
         } catch (InterruptedException ignore) {
+        Thread.currentThread().interrupt();
         }
     }
 
@@ -759,6 +761,7 @@ public class BrokerOuterAPI {
 
             }
             try {
+                Thread.currentThread().interrupt();
                 countDownLatch.await(timeoutMills, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 LOGGER.error("query dataversion from nameserver countDownLatch await Exception", e);

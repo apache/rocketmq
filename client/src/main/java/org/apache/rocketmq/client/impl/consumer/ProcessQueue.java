@@ -93,6 +93,7 @@ public class ProcessQueue {
                     this.treeMapLock.readLock().unlock();
                 }
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 log.error("getExpiredMsg exception", e);
             }
 
@@ -118,6 +119,7 @@ public class ProcessQueue {
                         this.treeMapLock.writeLock().unlock();
                     }
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     log.error("getExpiredMsg exception", e);
                 }
             } catch (Exception e) {
@@ -161,6 +163,7 @@ public class ProcessQueue {
                 this.treeMapLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("putMessage exception", e);
         }
 
@@ -175,6 +178,7 @@ public class ProcessQueue {
                     return this.msgTreeMap.lastKey() - this.msgTreeMap.firstKey();
                 }
             } finally {
+                Thread.currentThread().interrupt();
                 this.treeMapLock.readLock().unlock();
             }
         } catch (InterruptedException e) {
@@ -257,6 +261,7 @@ public class ProcessQueue {
                 this.msgTreeMap.putAll(this.consumingMsgOrderlyTreeMap);
                 this.consumingMsgOrderlyTreeMap.clear();
             } finally {
+                Thread.currentThread().interrupt();
                 this.treeMapLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
@@ -284,6 +289,7 @@ public class ProcessQueue {
                     return offset + 1;
                 }
             } finally {
+                Thread.currentThread().interrupt();
                 this.treeMapLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
@@ -302,6 +308,7 @@ public class ProcessQueue {
                     this.msgTreeMap.put(msg.getQueueOffset(), msg);
                 }
             } finally {
+                Thread.currentThread().interrupt();
                 this.treeMapLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
@@ -329,6 +336,7 @@ public class ProcessQueue {
                 }
 
                 if (result.isEmpty()) {
+                    Thread.currentThread().interrupt();
                     consuming = false;
                 }
             } finally {
@@ -363,6 +371,7 @@ public class ProcessQueue {
     }
 
     public boolean hasTempMessage() {
+        Thread.currentThread().interrupt();
         try {
             this.treeMapLock.readLock().lockInterruptibly();
             try {
@@ -380,6 +389,7 @@ public class ProcessQueue {
         try {
             this.treeMapLock.writeLock().lockInterruptibly();
             try {
+                Thread.currentThread().interrupt();
                 this.msgTreeMap.clear();
                 this.consumingMsgOrderlyTreeMap.clear();
                 this.msgCount.set(0);

@@ -57,6 +57,7 @@ public class PullMessageService extends ServiceThread {
         try {
             this.messageRequestQueue.put(pullRequest);
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             logger.error("executePullRequestImmediately pullRequestQueue.put", e);
         }
     }
@@ -78,6 +79,7 @@ public class PullMessageService extends ServiceThread {
         try {
             this.messageRequestQueue.put(popRequest);
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             logger.error("executePullRequestImmediately pullRequestQueue.put", e);
         }
     }
@@ -135,6 +137,7 @@ public class PullMessageService extends ServiceThread {
                     this.pullMessage((PullRequest) messageRequest);
                 }
             } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
             } catch (Throwable e) {
                 logger.error("Pull Message Service Run Method exception", e);
             }

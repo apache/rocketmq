@@ -325,6 +325,7 @@ public class TopicConfigManager extends ConfigManager {
                 }
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("createTopicInSendMessageMethod exception", e);
         }
 
@@ -365,6 +366,7 @@ public class TopicConfigManager extends ConfigManager {
                 }
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("createTopicIfAbsent ", e);
         }
         if (createNew && register) {
@@ -423,6 +425,7 @@ public class TopicConfigManager extends ConfigManager {
                 }
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("createTopicInSendMessageBackMethod exception", e);
         }
 
@@ -463,6 +466,7 @@ public class TopicConfigManager extends ConfigManager {
                 }
             }
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("create TRANS_CHECK_MAX_TIME_TOPIC exception", e);
         }
 

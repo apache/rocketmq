@@ -84,6 +84,7 @@ public abstract class ServiceThread implements Runnable {
             long elapsedTime = System.currentTimeMillis() - beginTime;
             log.info("join thread[{}], elapsed time: {}ms, join time:{}ms", getServiceName(), elapsedTime, this.getJoinTime());
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             log.error("Interrupted", e);
         }
     }
