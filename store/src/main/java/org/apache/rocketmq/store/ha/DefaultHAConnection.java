@@ -31,7 +31,6 @@ import org.apache.rocketmq.remoting.netty.NettySystemConfig;
 import org.apache.rocketmq.store.SelectMappedBufferResult;
 
 public class DefaultHAConnection implements HAConnection {
-    private static final Logger SERVICE_LOG = LoggerFactory.getLogger(LoggerName.COMMON_LOGGER_NAME);
 
     /**
      * Transfer Header buffer size. Schema: physic offset and body size. Format:
@@ -152,24 +151,24 @@ public class DefaultHAConnection implements HAConnection {
 
         @Override
         public void run() {
-            SERVICE_LOG.info(this.getServiceName() + " service started");
+            log.info(this.getServiceName() + " service started");
 
             while (!this.isStopped()) {
                 try {
                     this.selector.select(1000);
                     boolean ok = this.processReadEvent();
                     if (!ok) {
-                        SERVICE_LOG.error("processReadEvent error");
+                        log.error("processReadEvent error");
                         break;
                     }
 
                     long interval = DefaultHAConnection.this.haService.getDefaultMessageStore().getSystemClock().now() - this.lastReadTimestamp;
                     if (interval > DefaultHAConnection.this.haService.getDefaultMessageStore().getMessageStoreConfig().getHaHousekeepingInterval()) {
-                        SERVICE_LOG.warn("ha housekeeping, found this connection[" + DefaultHAConnection.this.clientAddress + "] expired, " + interval);
+                        log.warn("ha housekeeping, found this connection[" + DefaultHAConnection.this.clientAddress + "] expired, " + interval);
                         break;
                     }
                 } catch (Exception e) {
-                    SERVICE_LOG.error(this.getServiceName() + " service has exception.", e);
+                    log.error(this.getServiceName() + " service has exception.", e);
                     break;
                 }
             }
@@ -193,12 +192,12 @@ public class DefaultHAConnection implements HAConnection {
                 this.selector.close();
                 this.socketChannel.close();
             } catch (IOException e) {
-                SERVICE_LOG.error("", e);
+                log.error("", e);
             }
 
             flowMonitor.shutdown(true);
 
-            SERVICE_LOG.info(this.getServiceName() + " service end");
+            log.info(this.getServiceName() + " service end");
         }
 
         @Override
@@ -231,7 +230,7 @@ public class DefaultHAConnection implements HAConnection {
                             DefaultHAConnection.this.slaveAckOffset = readOffset;
                             if (DefaultHAConnection.this.slaveRequestOffset < 0) {
                                 DefaultHAConnection.this.slaveRequestOffset = readOffset;
-                                SERVICE_LOG.info("slave[" + DefaultHAConnection.this.clientAddress + "] request offset " + readOffset);
+                                log.info("slave[" + DefaultHAConnection.this.clientAddress + "] request offset " + readOffset);
                             }
 
                             DefaultHAConnection.this.haService.notifyTransferSome(DefaultHAConnection.this.slaveAckOffset);
@@ -241,11 +240,11 @@ public class DefaultHAConnection implements HAConnection {
                             break;
                         }
                     } else {
-                        SERVICE_LOG.error("read socket[" + DefaultHAConnection.this.clientAddress + "] < 0");
+                        log.error("read socket[" + DefaultHAConnection.this.clientAddress + "] < 0");
                         return false;
                     }
                 } catch (IOException e) {
-                    SERVICE_LOG.error("processReadEvent exception", e);
+                    log.error("processReadEvent exception", e);
                     return false;
                 }
             }
@@ -274,7 +273,7 @@ public class DefaultHAConnection implements HAConnection {
 
         @Override
         public void run() {
-            SERVICE_LOG.info(this.getServiceName() + " service started");
+            log.info(this.getServiceName() + " service started");
 
             while (!this.isStopped()) {
                 try {
@@ -302,7 +301,7 @@ public class DefaultHAConnection implements HAConnection {
                             this.nextTransferFromWhere = DefaultHAConnection.this.slaveRequestOffset;
                         }
 
-                        SERVICE_LOG.info("master transfer data from " + this.nextTransferFromWhere + " to slave[" + DefaultHAConnection.this.clientAddress
+                        log.info("master transfer data from " + this.nextTransferFromWhere + " to slave[" + DefaultHAConnection.this.clientAddress
                             + "], and slave request " + DefaultHAConnection.this.slaveRequestOffset);
                     }
 
@@ -342,7 +341,7 @@ public class DefaultHAConnection implements HAConnection {
                         int canTransferMaxBytes = flowMonitor.canTransferMaxByteNum();
                         if (size > canTransferMaxBytes) {
                             if (System.currentTimeMillis() - lastPrintTimestamp > 1000) {
-                                SERVICE_LOG.warn("Trigger HA flow control, max transfer speed {}KB/s, current speed: {}KB/s",
+                                log.warn("Trigger HA flow control, max transfer speed {}KB/s, current speed: {}KB/s",
                                     String.format("%.2f", flowMonitor.maxTransferByteInSecond() / 1024.0),
                                     String.format("%.2f", flowMonitor.getTransferredByteInSecond() / 1024.0));
                                 lastPrintTimestamp = System.currentTimeMillis();

@@ -22,14 +22,10 @@ import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.apache.rocketmq.common.ServiceThread;
-import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.store.DispatchRequest;
 import org.rocksdb.RocksDBException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class RocksGroupCommitService extends ServiceThread {
-    private static final Logger SERVICE_LOG = LoggerFactory.getLogger(LoggerName.COMMON_LOGGER_NAME);
 
     private static final int MAX_BUFFER_SIZE = 100_000;
 
@@ -53,21 +49,21 @@ public class RocksGroupCommitService extends ServiceThread {
 
     @Override
     public void run() {
-        SERVICE_LOG.info("{} service started", this.getServiceName());
+        log.info("{} service started", this.getServiceName());
         while (!this.isStopped()) {
             try {
                 this.waitForRunning(10);
                 this.doCommit();
             } catch (Exception e) {
-                SERVICE_LOG.warn("{} service has exception. ", this.getServiceName(), e);
+                log.warn("{} service has exception. ", this.getServiceName(), e);
             }
         }
-        SERVICE_LOG.info("{} service end", this.getServiceName());
+        log.info("{} service end", this.getServiceName());
     }
 
     public void putRequest(final DispatchRequest request) throws InterruptedException {
         while (!buffer.offer(request, 3, TimeUnit.SECONDS)) {
-            SERVICE_LOG.warn("RocksGroupCommitService#buffer is full, 3s elapsed before space becomes available");
+            log.warn("RocksGroupCommitService#buffer is full, 3s elapsed before space becomes available");
         }
         this.wakeup();
     }
@@ -99,7 +95,7 @@ public class RocksGroupCommitService extends ServiceThread {
                 store.putMessagePosition(requests);
                 break;
             } catch (RocksDBException e) {
-                SERVICE_LOG.error("Failed to build consume queue in RocksDB", e);
+                log.error("Failed to build consume queue in RocksDB", e);
             }
         }
     }

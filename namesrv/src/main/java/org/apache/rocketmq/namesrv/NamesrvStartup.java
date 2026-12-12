@@ -120,11 +120,11 @@ public class NamesrvStartup {
 
         MixAll.properties2Object(ServerUtil.commandLine2Properties(commandLine), namesrvConfig);
         if (commandLine.hasOption('p')) {
-            MixAll.logObjectProperties(logConsole::info, namesrvConfig, false);
-            MixAll.logObjectProperties(logConsole::info, nettyServerConfig, false);
-            MixAll.logObjectProperties(logConsole::info, nettyClientConfig, false);
+            MixAll.printObjectProperties(logConsole, namesrvConfig);
+            MixAll.printObjectProperties(logConsole, nettyServerConfig);
+            MixAll.printObjectProperties(logConsole, nettyClientConfig);
             if (namesrvConfig.isEnableControllerInNamesrv()) {
-                MixAll.logObjectProperties(logConsole::info, controllerConfig, false);
+                MixAll.printObjectProperties(logConsole, controllerConfig);
             }
             System.exit(0);
         }
@@ -133,8 +133,8 @@ public class NamesrvStartup {
             System.out.printf("Please set the %s variable in your environment to match the location of the RocketMQ installation%n", MixAll.ROCKETMQ_HOME_ENV);
             System.exit(-2);
         }
-        MixAll.logObjectProperties(log::info, namesrvConfig, false);
-        MixAll.logObjectProperties(log::info, nettyServerConfig, false);
+        MixAll.printObjectProperties(log, namesrvConfig);
+        MixAll.printObjectProperties(log, nettyServerConfig);
 
     }
 

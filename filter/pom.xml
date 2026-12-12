@@ -35,7 +35,7 @@
     <dependencies>
         <dependency>
             <groupId>${project.groupId}</groupId>
-            <artifactId>rocketmq-common</artifactId>
+            <artifactId>rocketmq-common-core</artifactId>
         </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>

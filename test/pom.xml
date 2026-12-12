@@ -28,6 +28,7 @@
     <name>rocketmq-test ${project.version}</name>
 
     <properties>
+        <rocketmq-proto.version>${project.version}</rocketmq-proto.version>
         <project.root>${basedir}/..</project.root>
     </properties>
 
@@ -70,7 +71,7 @@
         </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>
-            <artifactId>rocketmq-client</artifactId>
+            <artifactId>rocketmq-client-core</artifactId>
         </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>

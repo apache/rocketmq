@@ -30,8 +30,6 @@ import java.io.File;
 import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URL;
-import java.util.Arrays;
-import java.util.List;
 import java.util.Set;
 
 public class DefaultJoranConfiguratorExt extends DefaultJoranConfigurator {
@@ -48,16 +46,11 @@ public class DefaultJoranConfiguratorExt extends DefaultJoranConfigurator {
 
     final public static String CLIENT_AUTOCONFIG_FILE = "rmq.client.logback.xml";
 
-    private final List<String> configFiles;
-
-    public DefaultJoranConfiguratorExt() {
-        this(TEST_AUTOCONFIG_FILE, AUTOCONFIG_FILE, PROXY_AUTOCONFIG_FILE, BROKER_AUTOCONFIG_FILE,
-            NAMESRV_AUTOCONFIG_FILE, CONTROLLER_AUTOCONFIG_FILE, TOOLS_AUTOCONFIG_FILE, CLIENT_AUTOCONFIG_FILE);
-    }
-
-    DefaultJoranConfiguratorExt(String... configFiles) {
-        this.configFiles = Arrays.asList(configFiles);
-    }
+    // The isolated SDK must ignore server configuration files on the application classpath.
+    private static final String[] CONFIG_FILES = JoranConfiguratorExt.ISOLATED
+        ? new String[] {TEST_AUTOCONFIG_FILE, AUTOCONFIG_FILE, CLIENT_AUTOCONFIG_FILE}
+        : new String[] {TEST_AUTOCONFIG_FILE, AUTOCONFIG_FILE, PROXY_AUTOCONFIG_FILE, BROKER_AUTOCONFIG_FILE,
+            NAMESRV_AUTOCONFIG_FILE, CONTROLLER_AUTOCONFIG_FILE, TOOLS_AUTOCONFIG_FILE, CLIENT_AUTOCONFIG_FILE};
 
     @Override
     public ExecutionStatus configure(LoggerContext loggerContext) {
@@ -95,7 +88,7 @@ public class DefaultJoranConfiguratorExt extends DefaultJoranConfigurator {
             return url;
         }
 
-        for (String configFile : configFiles) {
+        for (String configFile : CONFIG_FILES) {
             url = getResource(configFile, myClassLoader, updateStatus);
             if (url != null) {
                 return url;

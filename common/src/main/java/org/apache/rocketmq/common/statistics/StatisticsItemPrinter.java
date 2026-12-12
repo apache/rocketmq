@@ -16,25 +16,20 @@
  */
 package org.apache.rocketmq.common.statistics;
 
-import org.apache.rocketmq.common.logging.LogSink;
 import org.slf4j.Logger;
 
 public class StatisticsItemPrinter {
-    private LogSink info;
+    private Logger log;
 
     private StatisticsItemFormatter formatter;
 
     public StatisticsItemPrinter(StatisticsItemFormatter formatter, Logger log) {
-        this(log == null ? null : log::info, formatter);
-    }
-
-    public StatisticsItemPrinter(LogSink info, StatisticsItemFormatter formatter) {
         this.formatter = formatter;
-        this.info = info;
+        this.log = log;
     }
 
     public void log(Logger log) {
-        this.info = log == null ? null : log::info;
+        this.log = log;
     }
 
     public void formatter(StatisticsItemFormatter formatter) {
@@ -47,8 +42,8 @@ public class StatisticsItemPrinter {
             suffix.append(str);
         }
 
-        if (info != null) {
-            info.log("{}{}{}", prefix, formatter.format(statItem), suffix.toString());
+        if (log != null) {
+            log.info("{}{}{}", prefix, formatter.format(statItem), suffix.toString());
         }
         // System.out.printf("%s %s%s%s\n", new Date().toString(), prefix, formatter.format(statItem), suffix.toString());
     }

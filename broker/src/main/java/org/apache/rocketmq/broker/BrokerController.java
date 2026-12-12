@@ -461,7 +461,7 @@ public class BrokerController {
             brokerConfigPath = BrokerPathConfigHelper.getBrokerConfigPath();
         }
         this.configuration = new Configuration(
-            LOG::info, LOG::warn, LOG::error,
+            LOG,
             brokerConfigPath,
             this.brokerConfig, this.nettyServerConfig, this.nettyClientConfig, this.messageStoreConfig
         );

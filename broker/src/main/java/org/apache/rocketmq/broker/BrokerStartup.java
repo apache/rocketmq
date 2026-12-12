@@ -101,17 +101,17 @@ public class BrokerStartup {
 
         if (commandLine.hasOption('p') && configContext != null) {
             Logger console = LoggerFactory.getLogger(LoggerName.BROKER_CONSOLE_NAME);
-            MixAll.logObjectProperties(console::info, configContext.getBrokerConfig(), false);
-            MixAll.logObjectProperties(console::info, configContext.getNettyServerConfig(), false);
-            MixAll.logObjectProperties(console::info, configContext.getNettyClientConfig(), false);
-            MixAll.logObjectProperties(console::info, configContext.getAuthConfig(), false);
+            MixAll.printObjectProperties(console, configContext.getBrokerConfig());
+            MixAll.printObjectProperties(console, configContext.getNettyServerConfig());
+            MixAll.printObjectProperties(console, configContext.getNettyClientConfig());
+            MixAll.printObjectProperties(console, configContext.getAuthConfig());
             System.exit(0);
         } else if (commandLine.hasOption('m') && configContext != null) {
             Logger console = LoggerFactory.getLogger(LoggerName.BROKER_CONSOLE_NAME);
-            MixAll.logObjectProperties(console::info, configContext.getBrokerConfig(), true);
-            MixAll.logObjectProperties(console::info, configContext.getNettyServerConfig(), true);
-            MixAll.logObjectProperties(console::info, configContext.getNettyClientConfig(), true);
-            MixAll.logObjectProperties(console::info, configContext.getAuthConfig(), true);
+            MixAll.printObjectProperties(console, configContext.getBrokerConfig(), true);
+            MixAll.printObjectProperties(console, configContext.getNettyServerConfig(), true);
+            MixAll.printObjectProperties(console, configContext.getNettyClientConfig(), true);
+            MixAll.printObjectProperties(console, configContext.getAuthConfig(), true);
             System.exit(0);
         }
 
@@ -233,10 +233,10 @@ public class BrokerStartup {
 
         log = LoggerFactory.getLogger(LoggerName.BROKER_LOGGER_NAME);
         warnIfDLedgerCommitLogEnabled(messageStoreConfig, log);
-        MixAll.logObjectProperties(log::info, brokerConfig, false);
-        MixAll.logObjectProperties(log::info, nettyServerConfig, false);
-        MixAll.logObjectProperties(log::info, nettyClientConfig, false);
-        MixAll.logObjectProperties(log::info, messageStoreConfig, false);
+        MixAll.printObjectProperties(log, brokerConfig);
+        MixAll.printObjectProperties(log, nettyServerConfig);
+        MixAll.printObjectProperties(log, nettyClientConfig);
+        MixAll.printObjectProperties(log, messageStoreConfig);
 
         authConfig.setConfigName(brokerConfig.getBrokerName());
         authConfig.setClusterName(brokerConfig.getBrokerClusterName());

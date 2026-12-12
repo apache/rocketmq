@@ -53,12 +53,6 @@ java_library(
     ],
 )
 
-java_library(
-    name = "sdk_logging_config",
-    resources = glob(["src/sdk/resources/META-INF/services/*"]),
-    resource_strip_prefix = "common/src/sdk/resources",
-)
-
 sdk_library(
     name = "common",
     external_deps = EXTERNAL_DEPS,

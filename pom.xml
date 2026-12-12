@@ -114,9 +114,8 @@
         <openmessaging.version>0.3.1-alpha</openmessaging.version>
         <snakeyaml.version>2.0</snakeyaml.version>
         <commons-codec.version>1.13</commons-codec.version>
-        <sdk.publish.skip>false</sdk.publish.skip>
-        <sdk.plain.deploy.skip>true</sdk.plain.deploy.skip>
-        <sdk.logging.optional>false</sdk.logging.optional>
+        <!-- Published consumers of Auth use the public API. Proxy also needs the generated admin services. -->
+        <rocketmq-proto.version>2.2.0</rocketmq-proto.version>
         <logback.version>1.3.16</logback.version>
         <slf4j-api.version>2.0.7</slf4j-api.version>
         <commons-validator.version>1.10.0</commons-validator.version>
@@ -185,6 +184,7 @@
 
     <modules>
         <module>client</module>
+        <module>sdk</module>
         <module>grpc-netty-codec-haproxy</module>
         <module>common</module>
         <module>broker</module>
@@ -464,38 +464,6 @@
         <pluginManagement>
             <plugins>
                 <plugin>
-                    <artifactId>maven-invoker-plugin</artifactId>
-                    <version>3.6.1</version>
-                    <executions>
-                        <execution>
-                            <id>publish-sdk</id>
-                            <phase>deploy</phase>
-                            <goals><goal>run</goal></goals>
-                            <configuration>
-                                <goals>
-                                    <goal>-Psdk-publication</goal>
-                                    <goal>deploy</goal>
-                                </goals>
-                            </configuration>
-                        </execution>
-                    </executions>
-                    <configuration>
-                        <skipInvocation>${sdk.publish.skip}</skipInvocation>
-                        <projectsDirectory>${project.basedir}</projectsDirectory>
-                        <pomIncludes>
-                            <pomInclude>pom.xml</pomInclude>
-                        </pomIncludes>
-                        <profiles>${session.request.activeProfiles}</profiles>
-                        <properties>${session.userProperties}</properties>
-                        <mergeUserSettings>true</mergeUserSettings>
-                        <localRepositoryPath>${session.localRepository.basedir}</localRepositoryPath>
-                        <failIfNoProjects>true</failIfNoProjects>
-                        <ignoreFailures>false</ignoreFailures>
-                        <streamLogs>true</streamLogs>
-                        <noLog>true</noLog>
-                    </configuration>
-                </plugin>
-                <plugin>
                     <artifactId>maven-assembly-plugin</artifactId>
                     <version>${maven-assembly-plugin.version}</version>
                 </plugin>
@@ -504,132 +472,6 @@
     </build>
 
     <profiles>
-        <!-- The SDK publication runs against the same module POM in a separate output directory.
-             The server reactor keeps its original artifacts and dependency graph throughout assembly. -->
-        <profile>
-            <id>sdk-publication</id>
-            <properties>
-                <sdk.publish.skip>true</sdk.publish.skip>
-                <sdk.plain.deploy.skip>false</sdk.plain.deploy.skip>
-                <sdk.logging.optional>true</sdk.logging.optional>
-                <slf4j-api.version>2.0.3</slf4j-api.version>
-                <logback.version>1.3.5</logback.version>
-                <maven.test.skip>true</maven.test.skip>
-            </properties>
-            <build>
-                <directory>${project.basedir}/target/sdk-publication</directory>
-                <plugins>
-                    <!-- The top-level release builds the Apache source archive. -->
-                    <plugin>
-                        <artifactId>maven-assembly-plugin</artifactId>
-                        <executions>
-                            <execution><id>source-release-assembly</id><phase>none</phase></execution>
-                        </executions>
-                    </plugin>
-                    <plugin>
-                        <artifactId>maven-compiler-plugin</artifactId>
-                        <executions>
-                            <execution><id>default-compile</id><phase>none</phase></execution>
-                        </executions>
-                    </plugin>
-                    <plugin>
-                        <artifactId>maven-jar-plugin</artifactId>
-                        <configuration>
-                            <classesDirectory>${project.basedir}/target/classes</classesDirectory>
-                            <forceCreation>true</forceCreation>
-                        </configuration>
-                    </plugin>
-                    <plugin>
-                        <artifactId>maven-source-plugin</artifactId>
-                        <configuration><forceCreation>true</forceCreation></configuration>
-                    </plugin>
-                    <plugin>
-                        <groupId>org.codehaus.mojo</groupId>
-                        <artifactId>flatten-maven-plugin</artifactId>
-                        <configuration><outputDirectory>${project.build.directory}</outputDirectory></configuration>
-                    </plugin>
-                    <plugin>
-                        <artifactId>maven-shade-plugin</artifactId>
-                        <version>${maven-shade-plugin.version}</version>
-                        <executions>
-                            <execution>
-                                <phase>package</phase>
-                                <goals><goal>shade</goal></goals>
-                            </execution>
-                        </executions>
-                        <configuration>
-                            <createSourcesJar>true</createSourcesJar>
-                            <shadeSourcesContent>true</shadeSourcesContent>
-                            <createDependencyReducedPom>false</createDependencyReducedPom>
-                            <artifactSet>
-                                <includes><include>${project.groupId}:${project.artifactId}</include></includes>
-                            </artifactSet>
-                            <filters>
-                                <filter>
-                                    <artifact>*:*</artifact>
-                                    <excludes>
-                                        <exclude>META-INF/services/ch.qos.logback.classic.spi.Configurator</exclude>
-                                        <exclude>module-info.class</exclude>
-                                        <exclude>META-INF/versions/*/module-info.class</exclude>
-                                    </excludes>
-                                </filter>
-                            </filters>
-                            <relocations>
-                                <relocation>
-                                    <pattern>org.slf4j</pattern>
-                                    <shadedPattern>org.apache.rocketmq.logging.org.slf4j</shadedPattern>
-                                </relocation>
-                                <relocation>
-                                    <pattern>ch.qos.logback</pattern>
-                                    <shadedPattern>org.apache.rocketmq.logging.ch.qos.logback</shadedPattern>
-                                </relocation>
-                                <relocation>
-                                    <rawString>true</rawString>
-                                    <pattern>^logback\.configurationFile$</pattern>
-                                    <shadedPattern>rmq.logback.configurationFile</shadedPattern>
-                                </relocation>
-                                <relocation>
-                                    <rawString>true</rawString>
-                                    <pattern>^logback(-test)?\.xml$</pattern>
-                                    <shadedPattern>rmq.logback$1.xml</shadedPattern>
-                                </relocation>
-                                <relocation>
-                                    <rawString>true</rawString>
-                                    <pattern>^java:comp/env/logback/(configuration-resource|context-name)$</pattern>
-                                    <shadedPattern>java:comp/env/rmq.logback/$1</shadedPattern>
-                                </relocation>
-                            </relocations>
-                            <transformers>
-                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
-                            </transformers>
-                        </configuration>
-                    </plugin>
-                    <plugin>
-                        <artifactId>maven-antrun-plugin</artifactId>
-                        <version>3.1.0</version>
-                        <executions>
-                            <execution>
-                                <id>verify-sdk-jar</id>
-                                <phase>verify</phase>
-                                <goals><goal>run</goal></goals>
-                                <configuration>
-                                    <target>
-                                        <fail message="The SDK JAR is missing the compiled RocketMQ classes">
-                                            <condition>
-                                                <resourcecount count="0">
-                                                    <zipfileset src="${project.build.directory}/${project.build.finalName}.jar"
-                                                        includes="org/apache/rocketmq/common/**/*.class,org/apache/rocketmq/remoting/**/*.class,org/apache/rocketmq/client/**/*.class"/>
-                                                </resourcecount>
-                                            </condition>
-                                        </fail>
-                                    </target>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
         <profile>
             <id>jdk8</id>
             <activation>
@@ -753,7 +595,17 @@
             </dependency>
             <dependency>
                 <groupId>org.apache.rocketmq</groupId>
+                <artifactId>rocketmq-client-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.rocketmq</groupId>
                 <artifactId>rocketmq-common</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.rocketmq</groupId>
+                <artifactId>rocketmq-common-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
@@ -798,6 +650,11 @@
             </dependency>
             <dependency>
                 <groupId>org.apache.rocketmq</groupId>
+                <artifactId>rocketmq-remoting-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.rocketmq</groupId>
                 <artifactId>rocketmq-srvutil</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -824,7 +681,7 @@
             <dependency>
                 <groupId>${project.groupId}</groupId>
                 <artifactId>rocketmq-proto</artifactId>
-                <version>${project.version}</version>
+                <version>${rocketmq-proto.version}</version>
                 <exclusions>
                     <exclusion>
                         <groupId>*</groupId>
@@ -995,6 +852,10 @@
                 <artifactId>dledger</artifactId>
                 <version>${dleger.version}</version>
                 <exclusions>
+                    <exclusion>
+                        <groupId>org.apache.rocketmq</groupId>
+                        <artifactId>rocketmq-remoting</artifactId>
+                    </exclusion>
                     <exclusion>
                         <groupId>org.slf4j</groupId>
                         <artifactId>slf4j-api</artifactId>

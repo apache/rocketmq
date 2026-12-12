@@ -25,13 +25,11 @@
     <dependencies>
         <dependency>
             <groupId>${project.groupId}</groupId>
-            <!-- Auth is also consumed outside the reactor. Use the public release of the pinned rocketmq-apis tag. -->
             <artifactId>rocketmq-proto</artifactId>
-            <version>2.2.0</version>
         </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>
-            <artifactId>rocketmq-client</artifactId>
+            <artifactId>rocketmq-client-core</artifactId>
         </dependency>
         <dependency>
             <groupId>commons-codec</groupId>

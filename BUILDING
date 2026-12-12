@@ -40,23 +40,23 @@ Build Instructions for Apache RocketMQ
 
     $ mvn -Prelease-all clean deploy
 
-    Broker and Proxy use the ordinary client, remoting and common JARs in the server archive.
-    During deploy, these three modules package the same compiled classes under target/sdk-publication
-    and publish the isolated SDK JARs and consumer POMs at the existing Maven coordinates.
-    An embedded Broker resolves these same SDK JARs. Shared configuration and statistics
-    accept logging callbacks so the Broker can supply its own SLF4J logger across this boundary.
+    Maven builds two sets of JARs from the same compiled classes. Both install
+    and deploy publish the same artifacts and POMs.
 
-    To check the published Broker from a separate Maven project, start a test NameServer
-    and run the following commands on a Unix host. Set VERSION to the deployed revision,
-    NAMESRV_ADDR to the test NameServer address, and configure Maven to resolve the release
-    repository. The check creates a topic on the test NameServer and writes its store and
-    logs under a temporary directory.
+    * Applications use rocketmq-client, rocketmq-remoting and rocketmq-common.
+      The SDK relocates its logging implementation to keep it private.
+    * Server modules, including an embedded Broker, use rocketmq-client-core,
+      rocketmq-remoting-core and rocketmq-common-core with standard SLF4J.
 
-    $ cd dev/it/embedded-broker
-    $ mvn -Drocketmq.version="$VERSION" clean package dependency:build-classpath -Dmdep.outputFile=target/classpath
-    $ java -cp "target/classes:$(cat target/classpath)" org.apache.rocketmq.it.EmbeddedBrokerCheck "$NAMESRV_ADDR" "$(mktemp -d)"
+    Use only one set per class loader. Both sets define the same RocketMQ classes.
+    To build the SDK alone or assemble the client distribution, run
 
-    This starts and stops an embedded Broker, sends and pulls a message in the same JVM,
-    and checks the host and private SDK log files. The SDK honors an explicit RocketMQ
-    logging configuration and otherwise uses its client configuration even with Broker
-    resources on the classpath.
+    $ mvn -pl :rocketmq-client -am clean package
+    $ mvn -Prelease-client -pl distribution -am clean package
+
+    After installing the server artifacts, check the published Broker dependency
+    from a separate Maven project. Set VERSION to the installed RocketMQ version.
+    The test starts a local Broker without a NameServer and checks that configuration
+    and statistics messages reach the host log.
+
+    $ mvn -f dev/it/embedded-broker/pom.xml -Drocketmq.version="$VERSION" clean test

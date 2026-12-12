@@ -85,7 +85,7 @@ import static org.apache.rocketmq.controller.metrics.ControllerMetricsConstant.L
  * The implementation of controller, based on DLedger (raft).
  */
 public class DLedgerController implements Controller {
-    private static final Logger SERVICE_LOG = LoggerFactory.getLogger(LoggerName.COMMON_LOGGER_NAME);
+
     private static final Logger log = LoggerFactory.getLogger(LoggerName.CONTROLLER_LOGGER_NAME);
     private final DLedgerServer dLedgerServer;
     private final ControllerConfig controllerConfig;
@@ -381,7 +381,7 @@ public class DLedgerController implements Controller {
 
         @Override
         public void run() {
-            SERVICE_LOG.info("Start event scheduler.");
+            log.info("Start event scheduler.");
             while (!isStopped()) {
                 EventHandler handler;
                 try {
@@ -417,7 +417,7 @@ public class DLedgerController implements Controller {
                     }
                     return event.future();
                 } catch (final InterruptedException e) {
-                    SERVICE_LOG.error("Error happen in EventScheduler when append event", e);
+                    log.error("Error happen in EventScheduler when append event", e);
                     tryTimes++;
                     if (tryTimes > 3) {
                         return null;

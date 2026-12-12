@@ -25,7 +25,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.constant.LoggerName;
-import org.apache.rocketmq.common.logging.LogSink;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -37,14 +36,10 @@ public class StatsItemSet {
     private final String statsName;
     private final ScheduledExecutorService scheduledExecutorService;
 
-    private final LogSink info;
+    private final Logger logger;
 
     public StatsItemSet(String statsName, ScheduledExecutorService scheduledExecutorService, Logger logger) {
-        this(logger == null ? null : logger::info, statsName, scheduledExecutorService);
-    }
-
-    public StatsItemSet(LogSink info, String statsName, ScheduledExecutorService scheduledExecutorService) {
-        this.info = info;
+        this.logger = logger;
         this.statsName = statsName;
         this.scheduledExecutorService = scheduledExecutorService;
         this.init();
@@ -224,9 +219,9 @@ public class StatsItemSet {
         StatsItem statsItem = this.statsItemTable.get(statsKey);
         if (null == statsItem) {
             if (rtItem) {
-                statsItem = new RTStatsItem(info, this.statsName, statsKey, this.scheduledExecutorService);
+                statsItem = new RTStatsItem(this.statsName, statsKey, this.scheduledExecutorService, logger);
             } else {
-                statsItem = new StatsItem(info, this.statsName, statsKey, this.scheduledExecutorService);
+                statsItem = new StatsItem(this.statsName, statsKey, this.scheduledExecutorService, logger);
             }
             StatsItem prev = this.statsItemTable.putIfAbsent(statsKey, statsItem);
 

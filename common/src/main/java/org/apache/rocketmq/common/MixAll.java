@@ -47,7 +47,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import com.google.common.collect.ImmutableSet;
@@ -309,10 +308,6 @@ public class MixAll {
 
     public static void printObjectProperties(final Logger logger, final Object object,
         final boolean onlyImportantField) {
-        logObjectProperties(logger == null ? null : logger::info, object, onlyImportantField);
-    }
-
-    public static void logObjectProperties(Consumer<String> info, Object object, boolean onlyImportantField) {
         Field[] fields = object.getClass().getDeclaredFields();
         for (Field field : fields) {
             if (!Modifier.isStatic(field.getModifiers())) {
@@ -336,8 +331,8 @@ public class MixAll {
                         log.error("Failed to obtain object properties", e);
                     }
 
-                    if (info != null) {
-                        info.accept(name + "=" + value);
+                    if (logger != null) {
+                        logger.info(name + "=" + value);
                     }
                 }
             }

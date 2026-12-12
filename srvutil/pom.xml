@@ -34,11 +34,11 @@
     <dependencies>
         <dependency>
             <groupId>${project.groupId}</groupId>
-            <artifactId>rocketmq-remoting</artifactId>
+            <artifactId>rocketmq-remoting-core</artifactId>
         </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>
-            <artifactId>rocketmq-common</artifactId>
+            <artifactId>rocketmq-common-core</artifactId>
         </dependency>
         <dependency>
             <groupId>commons-cli</groupId>

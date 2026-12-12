@@ -29,6 +29,7 @@
     <name>rocketmq-proxy ${project.version}</name>
 
     <properties>
+        <rocketmq-proto.version>${project.version}</rocketmq-proto.version>
         <maven.compiler.source>8</maven.compiler.source>
         <maven.compiler.target>8</maven.compiler.target>
         <project.root>${basedir}/..</project.root>
@@ -45,11 +46,11 @@
         </dependency>
         <dependency>
             <groupId>org.apache.rocketmq</groupId>
-            <artifactId>rocketmq-common</artifactId>
+            <artifactId>rocketmq-common-core</artifactId>
         </dependency>
         <dependency>
             <groupId>org.apache.rocketmq</groupId>
-            <artifactId>rocketmq-client</artifactId>
+            <artifactId>rocketmq-client-core</artifactId>
         </dependency>
         <dependency>
             <groupId>org.apache.rocketmq</groupId>

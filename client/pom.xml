@@ -18,24 +18,24 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <parent>
         <groupId>org.apache.rocketmq</groupId>
-        <artifactId>rocketmq-all</artifactId>
+        <artifactId>rocketmq-client-dependencies</artifactId>
         <version>${revision}</version>
+        <relativePath>../sdk/client/dependencies/pom.xml</relativePath>
     </parent>
 
     <modelVersion>4.0.0</modelVersion>
     <packaging>jar</packaging>
-    <artifactId>rocketmq-client</artifactId>
-    <name>rocketmq-client ${project.version}</name>
+    <artifactId>rocketmq-client-core</artifactId>
+    <name>rocketmq-client-core ${project.version}</name>
 
     <properties>
-        <maven.deploy.skip>${sdk.plain.deploy.skip}</maven.deploy.skip>
         <project.root>${basedir}/..</project.root>
     </properties>
 
     <dependencies>
         <dependency>
             <groupId>${project.groupId}</groupId>
-            <artifactId>rocketmq-remoting</artifactId>
+            <artifactId>rocketmq-remoting-core</artifactId>
             <exclusions>
                 <exclusion>
                     <groupId>io.netty</groupId>
@@ -44,25 +44,12 @@
             </exclusions>
         </dependency>
         <dependency>
-            <groupId>org.apache.commons</groupId>
-            <artifactId>commons-lang3</artifactId>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.opentracing</groupId>
-            <artifactId>opentracing-api</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>io.opentracing</groupId>
-            <artifactId>opentracing-mock</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.yaml</groupId>
-            <artifactId>snakeyaml</artifactId>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
         </dependency>
     </dependencies>
-    <build>
-        <plugins>
-            <plugin><artifactId>maven-invoker-plugin</artifactId></plugin>
-        </plugins>
-    </build>
 </project>

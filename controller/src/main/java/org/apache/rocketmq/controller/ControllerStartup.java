@@ -99,10 +99,10 @@ public class ControllerStartup {
 
         if (commandLine.hasOption('p')) {
             Logger console = LoggerFactory.getLogger(LoggerName.CONTROLLER_CONSOLE_NAME);
-            MixAll.logObjectProperties(console::info, controllerConfig, false);
-            MixAll.logObjectProperties(console::info, jraftConfig, false);
-            MixAll.logObjectProperties(console::info, nettyServerConfig, false);
-            MixAll.logObjectProperties(console::info, nettyClientConfig, false);
+            MixAll.printObjectProperties(console, controllerConfig);
+            MixAll.printObjectProperties(console, jraftConfig);
+            MixAll.printObjectProperties(console, nettyServerConfig);
+            MixAll.printObjectProperties(console, nettyClientConfig);
             System.exit(0);
         }
 
@@ -115,8 +115,8 @@ public class ControllerStartup {
 
         log = LoggerFactory.getLogger(LoggerName.NAMESRV_LOGGER_NAME);
 
-        MixAll.logObjectProperties(log::info, controllerConfig, false);
-        MixAll.logObjectProperties(log::info, nettyServerConfig, false);
+        MixAll.printObjectProperties(log, controllerConfig);
+        MixAll.printObjectProperties(log, nettyServerConfig);
 
         final ControllerManager controllerManager = new ControllerManager(controllerConfig, nettyServerConfig, nettyClientConfig);
         // remember all configs to prevent discard

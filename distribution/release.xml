@@ -81,32 +81,14 @@
         </file>
     </files>
 
-    <moduleSets>
-        <moduleSet>
-            <useAllReactorProjects>true</useAllReactorProjects>
-            <includes>
-                <include>org.apache.rocketmq:rocketmq-container</include>
-                <include>org.apache.rocketmq:rocketmq-broker</include>
-                <include>org.apache.rocketmq:rocketmq-tools</include>
-                <include>org.apache.rocketmq:rocketmq-client</include>
-                <include>org.apache.rocketmq:rocketmq-namesrv</include>
-                <include>org.apache.rocketmq:rocketmq-example</include>
-                <include>org.apache.rocketmq:rocketmq-openmessaging</include>
-                <include>org.apache.rocketmq:rocketmq-controller</include>
-            </includes>
-            <binaries>
-                <outputDirectory>lib/</outputDirectory>
-                <unpack>false</unpack>
-                <dependencySets>
-                    <dependencySet>
-                        <outputDirectory>lib/</outputDirectory>
-                        <excludes>
-                            <exclude>io.jaegertracing:jaeger-core</exclude>
-                            <exclude>io.jaegertracing:jaeger-client</exclude>
-                        </excludes>
-                    </dependencySet>
-                </dependencySets>
-            </binaries>
-        </moduleSet>
-    </moduleSets>
+    <dependencySets>
+        <dependencySet>
+            <outputDirectory>lib/</outputDirectory>
+            <useProjectArtifact>false</useProjectArtifact>
+            <excludes>
+                <exclude>io.jaegertracing:jaeger-core</exclude>
+                <exclude>io.jaegertracing:jaeger-client</exclude>
+            </excludes>
+        </dependencySet>
+    </dependencySets>
 </assembly>

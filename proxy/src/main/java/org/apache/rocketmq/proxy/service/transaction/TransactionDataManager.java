@@ -35,7 +35,6 @@ import org.apache.rocketmq.common.utils.StartAndShutdown;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 
 public class TransactionDataManager implements StartAndShutdown {
-    private static final Logger SERVICE_LOG = LoggerFactory.getLogger(LoggerName.COMMON_LOGGER_NAME);
     private static final Logger log = LoggerFactory.getLogger(LoggerName.PROXY_LOGGER_NAME);
 
     protected final AtomicLong maxTransactionDataExpireTime = new AtomicLong(System.currentTimeMillis());
@@ -128,11 +127,11 @@ public class TransactionDataManager implements StartAndShutdown {
 
         @Override
         public void run() {
-            SERVICE_LOG.info(this.getServiceName() + " service started");
+            log.info(this.getServiceName() + " service started");
             while (!this.isStopped()) {
                 this.waitForRunning(ConfigurationManager.getProxyConfig().getTransactionDataExpireScanPeriodMillis());
             }
-            SERVICE_LOG.info(this.getServiceName() + " service stopped");
+            log.info(this.getServiceName() + " service stopped");
         }
 
         @Override

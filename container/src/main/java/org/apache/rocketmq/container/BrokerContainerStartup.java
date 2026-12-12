@@ -172,8 +172,8 @@ public class BrokerContainerStartup {
         brokerConfig.setBrokerConfigPath(filePath);
 
         log = LoggerFactory.getLogger(brokerConfig.getIdentifier() + LoggerName.BROKER_LOGGER_NAME);
-        MixAll.logObjectProperties(log::info, brokerConfig, false);
-        MixAll.logObjectProperties(log::info, messageStoreConfig, false);
+        MixAll.printObjectProperties(log, brokerConfig);
+        MixAll.printObjectProperties(log, messageStoreConfig);
 
         ConfigContext configContext = new ConfigContext.Builder()
             .brokerConfig(brokerConfig)
@@ -318,15 +318,15 @@ public class BrokerContainerStartup {
 
             if (commandLine.hasOption(PRINT_PROPERTIES_OPTION)) {
                 Logger console = LoggerFactory.getLogger(LoggerName.BROKER_CONSOLE_NAME);
-                MixAll.logObjectProperties(console::info, containerConfig, false);
-                MixAll.logObjectProperties(console::info, nettyServerConfig, false);
-                MixAll.logObjectProperties(console::info, nettyClientConfig, false);
+                MixAll.printObjectProperties(console, containerConfig);
+                MixAll.printObjectProperties(console, nettyServerConfig);
+                MixAll.printObjectProperties(console, nettyClientConfig);
                 System.exit(0);
             } else if (commandLine.hasOption(PRINT_IMPORTANT_PROPERTIES_OPTION)) {
                 Logger console = LoggerFactory.getLogger(LoggerName.BROKER_CONSOLE_NAME);
-                MixAll.logObjectProperties(console::info, containerConfig, true);
-                MixAll.logObjectProperties(console::info, nettyServerConfig, true);
-                MixAll.logObjectProperties(console::info, nettyClientConfig, true);
+                MixAll.printObjectProperties(console, containerConfig, true);
+                MixAll.printObjectProperties(console, nettyServerConfig, true);
+                MixAll.printObjectProperties(console, nettyClientConfig, true);
                 System.exit(0);
             }
         } catch (Throwable e) {
@@ -342,9 +342,9 @@ public class BrokerContainerStartup {
         NettyClientConfig nettyClientConfig) {
 
         log = LoggerFactory.getLogger(LoggerName.BROKER_LOGGER_NAME);
-        MixAll.logObjectProperties(log::info, containerConfig, false);
-        MixAll.logObjectProperties(log::info, nettyServerConfig, false);
-        MixAll.logObjectProperties(log::info, nettyClientConfig, false);
+        MixAll.printObjectProperties(log, containerConfig);
+        MixAll.printObjectProperties(log, nettyServerConfig);
+        MixAll.printObjectProperties(log, nettyClientConfig);
 
         final BrokerContainer brokerContainer = new BrokerContainer(
             containerConfig,

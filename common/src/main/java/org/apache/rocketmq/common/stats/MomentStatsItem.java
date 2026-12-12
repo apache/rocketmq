@@ -21,7 +21,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.rocketmq.common.UtilAll;
-import org.apache.rocketmq.common.logging.LogSink;
 import org.slf4j.Logger;
 
 public class MomentStatsItem {
@@ -31,20 +30,15 @@ public class MomentStatsItem {
     private final String statsName;
     private final String statsKey;
     private final ScheduledExecutorService scheduledExecutorService;
-    private final LogSink info;
+    private final Logger log;
     private long lastUpdateTimestamp = System.currentTimeMillis();
 
     public MomentStatsItem(String statsName, String statsKey,
         ScheduledExecutorService scheduledExecutorService, Logger log) {
-        this(log == null ? null : log::info, statsName, statsKey, scheduledExecutorService);
-    }
-
-    MomentStatsItem(LogSink info, String statsName, String statsKey,
-        ScheduledExecutorService scheduledExecutorService) {
         this.statsName = statsName;
         this.statsKey = statsKey;
         this.scheduledExecutorService = scheduledExecutorService;
-        this.info = info;
+        this.log = log;
     }
 
     public void init() {
@@ -62,7 +56,7 @@ public class MomentStatsItem {
     }
 
     public void printAtMinutes() {
-        info.log("[{}] [{}] Stats Every 5 Minutes, Value: {}",
+        log.info("[{}] [{}] Stats Every 5 Minutes, Value: {}",
             this.statsName,
             this.statsKey,
             this.value.get());

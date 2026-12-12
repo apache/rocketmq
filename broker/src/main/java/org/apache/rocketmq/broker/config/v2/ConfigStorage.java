@@ -35,7 +35,6 @@ import org.apache.rocketmq.common.ServiceThread;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.config.AbstractRocksDBStorage;
 import org.apache.rocketmq.common.config.ConfigHelper;
-import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyOptions;
@@ -47,16 +46,11 @@ import org.rocksdb.RocksIterator;
 import org.rocksdb.Slice;
 import org.rocksdb.WriteBatch;
 import org.rocksdb.WriteOptions;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * https://book.tidb.io/session1/chapter3/tidb-kv-to-relation.html
  */
 public class ConfigStorage extends AbstractRocksDBStorage {
-    private static final Logger SERVICE_LOG = LoggerFactory.getLogger(LoggerName.COMMON_LOGGER_NAME);
-    private static final Logger ROCKSDB_LOG = LoggerFactory.getLogger(LoggerName.ROCKSDB_LOGGER_NAME);
-
 
     public static final String DATA_VERSION_KEY = "data_version";
     public static final byte[] DATA_VERSION_KEY_BYTES = DATA_VERSION_KEY.getBytes(StandardCharsets.UTF_8);
@@ -87,18 +81,18 @@ public class ConfigStorage extends AbstractRocksDBStorage {
 
     private void statNettyMemory() {
         PooledByteBufAllocatorMetric metric = AbstractRocksDBStorage.POOLED_ALLOCATOR.metric();
-        ROCKSDB_LOG.info("Netty Memory Usage: {}", metric);
+        LOGGER.info("Netty Memory Usage: {}", metric);
     }
 
     @Override
     public synchronized boolean start() {
         boolean started = super.start();
         if (started) {
-            scheduledExecutorService.scheduleWithFixedDelay(() -> logRocksdbStats(ROCKSDB_LOG::info), 1, 10, TimeUnit.SECONDS);
+            scheduledExecutorService.scheduleWithFixedDelay(() -> statRocksdb(LOGGER), 1, 10, TimeUnit.SECONDS);
             scheduledExecutorService.scheduleWithFixedDelay(this::statNettyMemory, 10, 10, TimeUnit.SECONDS);
             this.flushSyncService.start();
         } else {
-            ROCKSDB_LOG.error("Failed to start config storage");
+            LOGGER.error("Failed to start config storage");
         }
         return started;
     }
@@ -106,7 +100,7 @@ public class ConfigStorage extends AbstractRocksDBStorage {
     @Override
     protected boolean postLoad() {
         if (!PlatformDependent.hasUnsafe()) {
-            ROCKSDB_LOG.error("Unsafe not available and POOLED_ALLOCATOR cannot work correctly");
+            LOGGER.error("Unsafe not available and POOLED_ALLOCATOR cannot work correctly");
             return false;
         }
         try {
@@ -123,7 +117,7 @@ public class ConfigStorage extends AbstractRocksDBStorage {
 
             this.defaultCFHandle = cfHandles.get(0);
         } catch (Exception e) {
-            ROCKSDB_LOG.error("postLoad Failed. {}", this.dbPath, e);
+            AbstractRocksDBStorage.LOGGER.error("postLoad Failed. {}", this.dbPath, e);
             return false;
         }
         return true;
@@ -215,23 +209,23 @@ public class ConfigStorage extends AbstractRocksDBStorage {
         public void run() {
             flushOptions.setAllowWriteStall(false);
             flushOptions.setWaitForFlush(true);
-            SERVICE_LOG.info("{} service started", this.getServiceName());
+            log.info("{} service started", this.getServiceName());
             while (!this.isStopped()) {
                 try {
                     this.waitForRunning(10);
                     this.flushAndSyncWAL(false);
                 } catch (Exception e) {
-                    SERVICE_LOG.warn("{} service has exception. ", this.getServiceName(), e);
+                    log.warn("{} service has exception. ", this.getServiceName(), e);
                 }
             }
             try {
                 flushAndSyncWAL(true);
             } catch (Exception e) {
-                SERVICE_LOG.warn("{} raised an exception while performing flush-and-sync WAL on exit",
+                log.warn("{} raised an exception while performing flush-and-sync WAL on exit",
                     this.getServiceName(), e);
             }
             flushOptions.close();
-            SERVICE_LOG.info("{} service end", this.getServiceName());
+            log.info("{} service end", this.getServiceName());
         }
 
         private void flushAndSyncWAL(boolean onExit) throws RocksDBException {
@@ -260,7 +254,7 @@ public class ConfigStorage extends AbstractRocksDBStorage {
                 long elapsed = stopwatch.stop().elapsed(TimeUnit.MILLISECONDS);
                 writeOpsCounter.getAndAdd(-writeOps);
                 lastSyncTime = System.currentTimeMillis();
-                ROCKSDB_LOG.debug("Flush and Sync WAL of RocksDB[{}] costs {}ms, write-ops={}", dbPath, elapsed, writeOps);
+                LOGGER.debug("Flush and Sync WAL of RocksDB[{}] costs {}ms, write-ops={}", dbPath, elapsed, writeOps);
                 return;
             }
             // Flush and Sync WAL if some writes are out there for a period of time
@@ -269,7 +263,7 @@ public class ConfigStorage extends AbstractRocksDBStorage {
                 stopwatch.reset().start();
                 ConfigStorage.this.db.flushWal(true);
                 long elapsed = stopwatch.stop().elapsed(TimeUnit.MILLISECONDS);
-                ROCKSDB_LOG.debug("Flush and Sync WAL of RocksDB[{}] costs {}ms, write-ops={}", dbPath, elapsed, writeOps);
+                LOGGER.debug("Flush and Sync WAL of RocksDB[{}] costs {}ms, write-ops={}", dbPath, elapsed, writeOps);
                 writeOpsCounter.getAndAdd(-writeOps);
                 lastSyncTime = System.currentTimeMillis();
             }
