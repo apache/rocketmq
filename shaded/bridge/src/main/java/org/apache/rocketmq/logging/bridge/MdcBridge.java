@@ -21,11 +21,11 @@ import java.util.Deque;
 import java.util.Map;
 import org.slf4j.spi.MDCAdapter;
 
-public class MDCAdapterAdapter implements MDCAdapter {
+final class MdcBridge implements MDCAdapter {
 
     private final org.apache.rocketmq.logging.org.slf4j.spi.MDCAdapter delegate;
 
-    public MDCAdapterAdapter(org.apache.rocketmq.logging.org.slf4j.spi.MDCAdapter delegate) {
+    MdcBridge(org.apache.rocketmq.logging.org.slf4j.spi.MDCAdapter delegate) {
         this.delegate = delegate;
     }
 

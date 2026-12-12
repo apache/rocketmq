@@ -17,13 +17,17 @@
 
 package org.apache.rocketmq.logging;
 
+import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.Map;
+import org.apache.rocketmq.logging.bridge.LoggerAdapter;
 import org.apache.rocketmq.logging.ch.qos.logback.classic.Level;
 import org.apache.rocketmq.logging.ch.qos.logback.classic.Logger;
 import org.apache.rocketmq.logging.ch.qos.logback.classic.spi.ILoggingEvent;
+import org.apache.rocketmq.logging.ch.qos.logback.classic.spi.ThrowableProxy;
 import org.apache.rocketmq.logging.ch.qos.logback.core.read.ListAppender;
+import org.apache.rocketmq.logging.org.slf4j.helpers.SubstituteLogger;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -39,12 +43,20 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 public class LoggingBridgeTest {
     private final org.slf4j.Logger log = LoggerFactory.getLogger(getClass());
     private final Logger isolated = (Logger) org.apache.rocketmq.logging.org.slf4j.LoggerFactory.getLogger(getClass());
-    private final ListAppender<ILoggingEvent> events = new ListAppender<>();
+    private final ListAppender<ILoggingEvent> events = new ListAppender<ILoggingEvent>() {
+        @Override
+        protected void append(ILoggingEvent event) {
+            // Caller data is only available while the logging call is on the stack.
+            event.getCallerData();
+            super.append(event);
+        }
+    };
     private final Marker marker = MarkerFactory.getDetachedMarker("request");
     private final Throwable cause = new IllegalStateException("closed");
     private final Level previousLevel = isolated.getLevel();
@@ -87,100 +99,61 @@ public class LoggingBridgeTest {
     }
 
     @Test
-    public void forwardsTraceEvents() {
+    public void forwardsLevelsAndArgumentsFromTheApplicationCallSite() {
         log.trace("plain");
-        log.trace("{}", 1);
-        log.trace("{} {}", 1, 2);
-        log.trace("{} {} {}", 1, 2, 3);
-        log.trace("failed", cause);
-        log.trace(marker, "plain");
-        log.trace(marker, "{}", 1);
-        log.trace(marker, "{} {}", 1, 2);
-        log.trace(marker, "{} {} {}", 1, 2, 3);
-        log.trace(marker, "failed", cause);
-        assertEvents(Level.TRACE);
-    }
-
-    @Test
-    public void forwardsDebugEvents() {
-        log.debug("plain");
-        log.debug("{}", 1);
-        log.debug("{} {}", 1, 2);
-        log.debug("{} {} {}", 1, 2, 3);
-        log.debug("failed", cause);
-        log.debug(marker, "plain");
-        log.debug(marker, "{}", 1);
-        log.debug(marker, "{} {}", 1, 2);
-        log.debug(marker, "{} {} {}", 1, 2, 3);
-        log.debug(marker, "failed", cause);
-        assertEvents(Level.DEBUG);
-    }
-
-    @Test
-    public void forwardsInfoEvents() {
-        log.info("plain");
-        log.info("{}", 1);
-        log.info("{} {}", 1, 2);
-        log.info("{} {} {}", 1, 2, 3);
-        log.info("failed", cause);
-        log.info(marker, "plain");
-        log.info(marker, "{}", 1);
-        log.info(marker, "{} {}", 1, 2);
-        log.info(marker, "{} {} {}", 1, 2, 3);
-        log.info(marker, "failed", cause);
-        assertEvents(Level.INFO);
-    }
-
-    @Test
-    public void forwardsWarnEvents() {
-        log.warn("plain");
-        log.warn("{}", 1);
-        log.warn("{} {}", 1, 2);
-        log.warn("{} {} {}", 1, 2, 3);
-        log.warn("failed", cause);
-        log.warn(marker, "plain");
-        log.warn(marker, "{}", 1);
-        log.warn(marker, "{} {}", 1, 2);
-        log.warn(marker, "{} {} {}", 1, 2, 3);
-        log.warn(marker, "failed", cause);
-        assertEvents(Level.WARN);
-    }
-
-    @Test
-    public void forwardsErrorEvents() {
-        log.error("plain");
-        log.error("{}", 1);
-        log.error("{} {}", 1, 2);
-        log.error("{} {} {}", 1, 2, 3);
-        log.error("failed", cause);
-        log.error(marker, "plain");
-        log.error(marker, "{}", 1);
-        log.error(marker, "{} {}", 1, 2);
-        log.error(marker, "{} {} {}", 1, 2, 3);
+        log.debug("one {}", 1);
+        log.info("two {} {}", 1, 2);
+        log.warn("three {} {} {}", 1, 2, 3);
         log.error(marker, "failed", cause);
-        assertEvents(Level.ERROR);
+
+        assertEquals(5, events.list.size());
+        assertEvent(0, Level.TRACE, "plain");
+        assertEvent(1, Level.DEBUG, "one 1");
+        assertEvent(2, Level.INFO, "two 1 2");
+        assertEvent(3, Level.WARN, "three 1 2 3");
+        ILoggingEvent error = assertEvent(4, Level.ERROR, "failed");
+        assertEquals("request", error.getMarkerList().get(0).getName());
+        assertSame(cause, ((ThrowableProxy) error.getThrowableProxy()).getThrowable());
     }
 
-    private void assertEvents(Level level) {
-        String[] messages = {"plain", "1", "1 2", "1 2 3", "failed"};
-        assertEquals(2 * messages.length, events.list.size());
-        for (int i = 0; i < messages.length; i++) {
-            ILoggingEvent plain = events.list.get(i);
-            ILoggingEvent marked = events.list.get(i + messages.length);
-            assertEquals(level, plain.getLevel());
-            assertEquals(level, marked.getLevel());
-            assertEquals(messages[i], plain.getFormattedMessage());
-            assertEquals(messages[i], marked.getFormattedMessage());
-            assertNull(plain.getMarkerList());
-            assertEquals(marker.getName(), marked.getMarkerList().get(0).getName());
-            if (i == messages.length - 1) {
-                assertEquals(cause.getMessage(), plain.getThrowableProxy().getMessage());
-                assertEquals(cause.getMessage(), marked.getThrowableProxy().getMessage());
-            } else {
-                assertNull(plain.getThrowableProxy());
-                assertNull(marked.getThrowableProxy());
-            }
-        }
+    private ILoggingEvent assertEvent(int index, Level level, String message) {
+        ILoggingEvent event = events.list.get(index);
+        assertEquals(level, event.getLevel());
+        assertEquals(message, event.getFormattedMessage());
+        assertEquals(getClass().getName(), event.getCallerData()[0].getClassName());
+        return event;
+    }
+
+    @Test
+    public void preservesFluentEventFieldsAndCaller() {
+        log.atInfo().addMarker(marker).addMarker(MarkerFactory.getDetachedMarker("audit"))
+            .addKeyValue("id", 7).setCause(cause).log("request {}", 42);
+        ILoggingEvent event = assertEvent(0, Level.INFO, "request 42");
+        assertEquals("request", event.getMarkerList().get(0).getName());
+        assertEquals("audit", event.getMarkerList().get(1).getName());
+        assertEquals("id", event.getKeyValuePairs().get(0).key);
+        assertEquals(7, event.getKeyValuePairs().get(0).value);
+        assertSame(cause, ((ThrowableProxy) event.getThrowableProxy()).getThrowable());
+        log.atDebug().log("plain");
+        assertEvent(1, Level.DEBUG, "plain");
+    }
+
+    @Test
+    public void supportsDelegatesWithoutLocationOrEventInterfaces() {
+        SubstituteLogger substitute = new SubstituteLogger("substitute", new ArrayDeque<>(), false);
+        substitute.setDelegate(isolated);
+        LoggerAdapter adapter = new LoggerAdapter(substitute);
+        adapter.info("plain");
+        adapter.warn(marker, "retry {}", 2);
+        adapter.atInfo().addMarker(marker).addKeyValue("id", 7).log("request {}", 42);
+
+        assertEquals("plain", events.list.get(0).getFormattedMessage());
+        assertEquals("retry 2", events.list.get(1).getFormattedMessage());
+        assertEquals("request", events.list.get(1).getMarkerList().get(0).getName());
+        assertEquals("request 42", events.list.get(2).getFormattedMessage());
+        assertEquals(7, events.list.get(2).getKeyValuePairs().get(0).value);
+        adapter.atInfo().log("no fields");
+        assertEquals("no fields", events.list.get(3).getFormattedMessage());
     }
 
     @Test

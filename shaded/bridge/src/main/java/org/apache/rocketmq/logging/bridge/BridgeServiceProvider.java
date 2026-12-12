@@ -33,9 +33,9 @@ public class BridgeServiceProvider implements SLF4JServiceProvider {
 
     @Override
     public void initialize() {
-        loggerFactory = new ILoggerFactoryAdapter(LoggerFactory.getILoggerFactory());
+        loggerFactory = name -> new LoggerAdapter(LoggerFactory.getLogger(name));
         markerFactory = new IMarkerFactoryAdapter(MarkerFactory.getIMarkerFactory());
-        mdcAdapter = new MDCAdapterAdapter(MDC.getMDCAdapter());
+        mdcAdapter = new MdcBridge(MDC.getMDCAdapter());
     }
 
     @Override
