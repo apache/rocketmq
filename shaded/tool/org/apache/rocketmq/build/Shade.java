@@ -52,7 +52,7 @@ public final class Shade {
         }
         Set<String> excludes = new LinkedHashSet<>(Arrays.asList(
             "META-INF/MANIFEST.MF", "module-info.class", "META-INF/versions/*/module-info.class",
-            "META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA"));
+            "module-info.java", "META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA"));
         List<Relocator> rules = new ArrayList<>();
         List<ResourceTransformer> resources = new ArrayList<>();
         resources.add(new ServicesResourceTransformer());
@@ -78,6 +78,7 @@ public final class Shade {
                 throw new IllegalArgumentException("Unknown library: " + args[0]);
         }
         ShadeRequest request = new ShadeRequest();
+        request.setShadeSourcesContent(true);
         request.setJars(jars);
         request.setUberJar(new File(args[1]));
         request.setRelocators(rules);

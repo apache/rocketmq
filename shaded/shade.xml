@@ -17,6 +17,22 @@
 
 <project name="rocketmq-shade">
     <!-- Expose the relocated classes before compile/test, including in an unpackaged reactor. -->
+    <macrodef name="relocate">
+        <attribute name="library"/>
+        <attribute name="output"/>
+        <element name="inputs" implicit="true"/>
+        <sequential>
+            <java classname="org.apache.rocketmq.build.Shade" failonerror="true">
+                <classpath>
+                    <pathelement location="${project.build.directory}/shade-tool"/>
+                    <path refid="maven.plugin.classpath"/>
+                </classpath>
+                <arg value="@{library}"/>
+                <arg file="${project.build.directory}/@{output}"/>
+                <inputs/>
+            </java>
+        </sequential>
+    </macrodef>
     <macrodef name="shade">
         <attribute name="library"/>
         <element name="inputs" implicit="true"/>
@@ -24,18 +40,28 @@
             <mkdir dir="${project.build.directory}/shade-tool"/>
             <javac srcdir="tool" destdir="${project.build.directory}/shade-tool"
                    source="8" target="8" includeantruntime="false" classpathref="maven.plugin.classpath"/>
-            <java classname="org.apache.rocketmq.build.Shade" failonerror="true">
-                <classpath>
-                    <pathelement location="${project.build.directory}/shade-tool"/>
-                    <path refid="maven.plugin.classpath"/>
-                </classpath>
-                <arg value="@{library}"/>
-                <arg file="${project.build.directory}/relocated.jar"/>
-                <inputs/>
-            </java>
+            <relocate library="@{library}" output="relocated.jar"><inputs/></relocate>
+            <!-- Only replace generated namespaces. Keep compiled extensions and Maven resources. -->
+            <delete>
+                <fileset dir="${project.build.outputDirectory}" erroronmissingdir="false">
+                    <include name="org/apache/rocketmq/logging/**"/>
+                    <include name="io/grpc/netty/shaded/**"/>
+                    <include name="META-INF/services/**"/>
+                    <include name="META-INF/maven/**"/>
+                </fileset>
+            </delete>
             <unzip src="${project.build.directory}/relocated.jar" dest="${project.build.outputDirectory}" overwrite="true"/>
         </sequential>
     </macrodef>
+    <target name="sources">
+        <relocate library="${library}" output="relocated-sources.jar">
+            <arg file="${project.build.directory}/upstream/${upstream.artifact}-sources.jar"/>
+        </relocate>
+        <jar destfile="${sources.file}">
+            <zipfileset src="${project.build.directory}/relocated-sources.jar" includes="**/*.java"/>
+            <fileset dir="${project.build.outputDirectory}" includes="META-INF/LICENSE,META-INF/NOTICE"/>
+        </jar>
+    </target>
     <target name="rocketmq-slf4j-api">
         <shade library="slf4j"><arg file="${org.slf4j:slf4j-api:jar}"/></shade>
     </target>

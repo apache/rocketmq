@@ -36,6 +36,7 @@
         <module>haproxy</module>
     </modules>
     <dependencies>
+        <!-- The root POM declares Awaitility at compile scope. Keep it out of published runtime libraries. -->
         <dependency>
             <groupId>org.awaitility</groupId>
             <artifactId>awaitility</artifactId>
@@ -45,6 +46,25 @@
     <build>
         <pluginManagement>
             <plugins>
+                <!-- Fetch upstream sources for the two modules with no Java sources of their own. -->
+                <plugin>
+                    <artifactId>maven-dependency-plugin</artifactId>
+                    <version>3.8.1</version>
+                    <executions>
+                        <execution>
+                            <id>copy-upstream-sources</id>
+                            <phase>prepare-package</phase>
+                            <goals><goal>copy-dependencies</goal></goals>
+                            <configuration>
+                                <includeScope>provided</includeScope>
+                                <classifier>sources</classifier>
+                                <failOnMissingClassifierArtifact>true</failOnMissingClassifierArtifact>
+                                <stripVersion>true</stripVersion>
+                                <outputDirectory>${project.build.directory}/upstream</outputDirectory>
+                            </configuration>
+                        </execution>
+                    </executions>
+                </plugin>
                 <plugin>
                     <artifactId>maven-antrun-plugin</artifactId>
                     <version>3.1.0</version>
@@ -63,6 +83,19 @@
                             <configuration>
                                 <target>
                                     <ant dir="${project.basedir}/.." antfile="shade.xml" target="${project.artifactId}" inheritRefs="true"/>
+                                </target>
+                            </configuration>
+                        </execution>
+                        <execution>
+                            <id>attach-relocated-sources</id>
+                            <phase>prepare-package</phase>
+                            <goals><goal>run</goal></goals>
+                            <configuration>
+                                <target if="upstream.artifact">
+                                    <property name="sources.file" location="${project.build.directory}/${project.build.finalName}-sources.jar"/>
+                                    <basename property="library" file="${project.basedir}"/>
+                                    <ant dir="${project.basedir}/.." antfile="shade.xml" target="sources" inheritRefs="true"/>
+                                    <attachartifact file="${sources.file}" classifier="sources" type="java-source"/>
                                 </target>
                             </configuration>
                         </execution>

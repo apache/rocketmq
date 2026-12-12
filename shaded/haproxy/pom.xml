@@ -27,6 +27,8 @@
         <project.root>${basedir}/../..</project.root>
         <!-- This module contains only relocated upstream bytecode. -->
         <spotbugs.skip>true</spotbugs.skip>
+        <upstream.artifact>netty-codec-haproxy</upstream.artifact>
+        <maven.source.skip>true</maven.source.skip>
     </properties>
     <dependencies>
         <dependency>
@@ -41,6 +43,7 @@
     </dependencies>
     <build>
         <plugins>
+            <plugin><artifactId>maven-dependency-plugin</artifactId></plugin>
             <plugin><artifactId>maven-antrun-plugin</artifactId></plugin>
             <plugin>
                 <artifactId>maven-jar-plugin</artifactId>

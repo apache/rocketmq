@@ -41,6 +41,7 @@ header:
     - 'docs/**'
     - 'localbin/**'
     - 'distribution/LICENSE-BIN'
+    - 'shaded/*/src/main/appended-resources/META-INF/LICENSE'
     - 'distribution/NOTICE-BIN'
     - 'distribution/conf/rmq-proxy.json'
     - '.bazelversion'
