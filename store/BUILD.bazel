@@ -21,8 +21,8 @@ java_library(
     srcs = glob(["src/main/java/**/*.java"]),
     visibility = ["//visibility:public"],
     deps = [
-        "//common:common_core",
-        "//remoting:remoting_core",
+        "//common:common_server",
+        "//remoting:remoting_server",
         "@maven//:com_alibaba_fastjson2_fastjson2",
         "@maven//:com_conversantmedia_disruptor",
         "@maven//:com_google_guava_guava",
@@ -55,8 +55,8 @@ java_library(
     deps = [
         ":store",
         "//:test_deps",
-        "//common:common_core",
-        "//remoting:remoting_core",
+        "//common:common_server",
+        "//remoting:remoting_server",
         "@maven//:com_alibaba_fastjson2_fastjson2",
         "@maven//:com_conversantmedia_disruptor",
         "@maven//:io_openmessaging_storage_dledger",

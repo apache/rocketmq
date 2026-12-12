@@ -21,8 +21,8 @@ java_library(
     srcs = glob(["src/main/java/**/*.java"]),
     visibility = ["//visibility:public"],
     deps = [
-        "//common:common_core",
-        "//remoting:remoting_core",
+        "//common:common_server",
+        "//remoting:remoting_server",
         "//srvutil", 
         "@maven//:io_openmessaging_storage_dledger",
         "@maven//:org_apache_commons_commons_lang3",
@@ -60,8 +60,8 @@ java_library(
     visibility = ["//visibility:public"],
     deps = [
         ":controller",
-        "//common:common_core",
-        "//remoting:remoting_core",
+        "//common:common_server",
+        "//remoting:remoting_server",
         "//srvutil", 
         "@maven//:io_openmessaging_storage_dledger",
         "//:test_deps",

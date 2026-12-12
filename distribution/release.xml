@@ -88,7 +88,7 @@
                 <include>org.apache.rocketmq:rocketmq-container</include>
                 <include>org.apache.rocketmq:rocketmq-broker</include>
                 <include>org.apache.rocketmq:rocketmq-tools</include>
-                <include>org.apache.rocketmq:rocketmq-client-core</include>
+                <include>org.apache.rocketmq:rocketmq-client</include>
                 <include>org.apache.rocketmq:rocketmq-namesrv</include>
                 <include>org.apache.rocketmq:rocketmq-example</include>
                 <include>org.apache.rocketmq:rocketmq-openmessaging</include>

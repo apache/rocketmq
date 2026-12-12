@@ -35,3 +35,12 @@ Build Instructions for Apache RocketMQ
     Execute the following command in order to build the tar.gz packages and install JAR into local repository:
 
     $ mvn -Prelease-all -DskipTests clean install -U
+
+    To publish Maven artifacts and assemble the server distribution from the same revision:
+
+    $ mvn -Prelease-all clean deploy
+
+    Broker and Proxy use the ordinary client, remoting and common JARs in the server archive.
+    During deploy, these three modules package the same compiled classes under target/sdk-publication
+    and publish the isolated SDK JARs and consumer POMs at the existing Maven coordinates.
+    The Maven repository serves these SDK variants to all consumers, including embedded brokers.

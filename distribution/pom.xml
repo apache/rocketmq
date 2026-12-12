@@ -52,7 +52,7 @@
                 </dependency>
                 <dependency>
                     <groupId>org.apache.rocketmq</groupId>
-                    <artifactId>rocketmq-client-core</artifactId>
+                    <artifactId>rocketmq-client</artifactId>
                 </dependency>
                 <dependency>
                     <groupId>org.apache.rocketmq</groupId>
@@ -97,10 +97,38 @@
                     <artifactId>rocketmq-client</artifactId>
                     <version>${project.version}</version>
                 </dependency>
+                <dependency>
+                    <groupId>org.apache.rocketmq</groupId>
+                    <artifactId>rocketmq-openmessaging</artifactId>
+                    <version>${project.version}</version>
+                </dependency>
             </dependencies>
 
             <build>
                 <plugins>
+                    <plugin>
+                        <artifactId>maven-invoker-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>publish-sdk</id>
+                                <phase>none</phase>
+                            </execution>
+                            <execution>
+                                <id>package-sdk-for-client-archive</id>
+                                <phase>prepare-package</phase>
+                                <goals><goal>run</goal></goals>
+                                <configuration>
+                                    <projectsDirectory>${project.basedir}/..</projectsDirectory>
+                                    <goals>
+                                        <goal>-Psdk-publication</goal>
+                                        <goal>-pl</goal>
+                                        <goal>:rocketmq-common,:rocketmq-remoting,:rocketmq-client</goal>
+                                        <goal>package</goal>
+                                    </goals>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
                     <plugin>
                         <artifactId>maven-assembly-plugin</artifactId>
                         <executions>

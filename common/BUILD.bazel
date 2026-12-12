@@ -41,7 +41,7 @@ EXTERNAL_DEPS = [
 ]
 
 java_library(
-    name = "common_core",
+    name = "common_server",
     resources = glob(["src/main/resources/META-INF/services/*"]),
     resource_strip_prefix = "common/src/main/resources",
     srcs = glob(["src/main/java/**/*.java"]),
@@ -64,7 +64,7 @@ java_library(
     srcs = glob(["src/test/java/**/*.java"]),
     visibility = ["//visibility:public"],
     deps = [
-        ":common_core",
+        ":common_server",
         "//:test_deps",
         "@maven//:com_google_guava_guava",
         "@maven//:com_alibaba_fastjson2_fastjson2",

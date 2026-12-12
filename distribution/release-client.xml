@@ -42,24 +42,31 @@
             <source>NOTICE-BIN</source>
             <destName>NOTICE</destName>
         </file>
+        <file>
+            <source>../client/target/sdk-publication/rocketmq-client-${project.version}.jar</source>
+            <outputDirectory>/</outputDirectory>
+        </file>
+        <file>
+            <source>../common/target/sdk-publication/rocketmq-common-${project.version}.jar</source>
+            <outputDirectory>/</outputDirectory>
+        </file>
+        <file>
+            <source>../remoting/target/sdk-publication/rocketmq-remoting-${project.version}.jar</source>
+            <outputDirectory>/</outputDirectory>
+        </file>
     </files>
 
-    <moduleSets>
-        <moduleSet>
-            <useAllReactorProjects>true</useAllReactorProjects>
-            <includes>
-                <include>org.apache.rocketmq:rocketmq-client</include>
-                <include>org.apache.rocketmq:rocketmq-openmessaging</include>
-            </includes>
-            <binaries>
-                <outputDirectory>./</outputDirectory>
-                <unpack>false</unpack>
-                <dependencySets>
-                    <dependencySet>
-                        <outputDirectory>./</outputDirectory>
-                    </dependencySet>
-                </dependencySets>
-            </binaries>
-        </moduleSet>
-    </moduleSets>
+    <dependencySets>
+        <dependencySet>
+            <outputDirectory>/</outputDirectory>
+            <useProjectArtifact>false</useProjectArtifact>
+            <excludes>
+                <exclude>org.apache.rocketmq:rocketmq-client</exclude>
+                <exclude>org.apache.rocketmq:rocketmq-common</exclude>
+                <exclude>org.apache.rocketmq:rocketmq-remoting</exclude>
+                <exclude>ch.qos.logback:logback-classic</exclude>
+                <exclude>ch.qos.logback:logback-core</exclude>
+            </excludes>
+        </dependencySet>
+    </dependencySets>
 </assembly>

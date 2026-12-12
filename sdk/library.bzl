@@ -17,7 +17,7 @@
 
 def sdk_library(name, external_deps, sdk_deps):
     """Publishes the existing Bazel label using the isolated copy of this component."""
-    inputs = [":" + name + "_core"]
+    inputs = [":" + name + "_server"]
     if name == "common":
         inputs += [
             "@rocketmq_build_tools//:ch_qos_logback_logback_classic",

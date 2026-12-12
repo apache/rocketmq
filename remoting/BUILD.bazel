@@ -37,11 +37,11 @@ EXTERNAL_DEPS = [
 ]
 
 java_library(
-    name = "remoting_core",
+    name = "remoting_server",
     srcs = glob(["src/main/java/**/*.java"]),
     visibility = ["//visibility:public"],
     deps = EXTERNAL_DEPS + [
-        "//common:common_core",
+        "//common:common_server",
         "@maven//:org_slf4j_slf4j_api",
         "@maven//:ch_qos_logback_logback_classic",
     ],
@@ -58,8 +58,8 @@ java_library(
     srcs = glob(["src/test/java/**/*.java"]),
     visibility = ["//visibility:public"],
     deps = [
-        ":remoting_core",
-        "//common:common_core",
+        ":remoting_server",
+        "//common:common_server",
         "//:test_deps",
         "@maven//:org_objenesis_objenesis",
         "@maven//:com_alibaba_fastjson2_fastjson2",
