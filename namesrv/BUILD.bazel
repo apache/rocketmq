@@ -39,8 +39,8 @@ java_library(
         "@maven//:org_bouncycastle_bcpkix_jdk18on",
         "@maven//:commons_cli_commons_cli",
         "@maven//:com_google_guava_guava",
-        "//compat:slf4j",
-        "//compat:logback",
+        "//shaded:slf4j",
+        "//shaded:logback",
     ],
 )
 
@@ -61,7 +61,7 @@ java_library(
         "@maven//:io_netty_netty_all",    
         "@maven//:com_google_guava_guava",   
         "@maven//:com_alibaba_fastjson2_fastjson2",
-        "//compat:slf4j",
+        "//shaded:slf4j",
     ],
     resources = glob(["src/test/resources/certs/*.pem"]) + glob(["src/test/resources/certs/*.key"])
 )

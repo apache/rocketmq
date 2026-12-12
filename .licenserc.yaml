@@ -45,8 +45,8 @@ header:
     - 'distribution/conf/rmq-proxy.json'
     - '.bazelversion'
     - 'common/src/main/resources/META-INF/services/org.apache.rocketmq.logging.ch.qos.logback.classic.spi.Configurator'
-    - 'compat/bridge/src/main/resources/META-INF/services/org.slf4j.spi.SLF4JServiceProvider'
-    - 'compat/logback/src/test/resources/META-INF/services/org.apache.rocketmq.logging.ch.qos.logback.classic.spi.Configurator'
+    - 'shaded/bridge/src/main/resources/META-INF/services/org.slf4j.spi.SLF4JServiceProvider'
+    - 'shaded/logback/src/test/resources/META-INF/services/org.apache.rocketmq.logging.ch.qos.logback.classic.spi.Configurator'
 
 
   comment: on-failure

@@ -22,7 +22,7 @@
         <version>${revision}</version>
     </parent>
     <modelVersion>4.0.0</modelVersion>
-    <artifactId>rocketmq-compat</artifactId>
+    <artifactId>rocketmq-shaded</artifactId>
     <packaging>pom</packaging>
     <properties>
         <project.root>${basedir}/..</project.root>

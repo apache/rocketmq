@@ -50,7 +50,7 @@ java_library(
     name = "bridge",
     srcs = glob(["bridge/src/main/java/**/*.java"]),
     resources = glob(["bridge/src/main/resources/META-INF/services/*"]),
-    resource_strip_prefix = "compat/bridge/src/main/resources",
+    resource_strip_prefix = "shaded/bridge/src/main/resources",
     deps = [
         ":slf4j",
         "@maven//:org_slf4j_slf4j_api",
@@ -61,7 +61,7 @@ java_test(
     name = "LoggingIsolationTest",
     srcs = glob(["logback/src/test/java/**/*.java"]),
     resources = glob(["logback/src/test/resources/**"]),
-    resource_strip_prefix = "compat/logback/src/test/resources",
+    resource_strip_prefix = "shaded/logback/src/test/resources",
     test_class = "org.apache.rocketmq.logging.LoggingIsolationTest",
     deps = [
         ":logback",

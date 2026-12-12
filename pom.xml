@@ -180,7 +180,7 @@
     </properties>
 
     <modules>
-        <module>compat</module>
+        <module>shaded</module>
         <module>client</module>
         <module>common</module>
         <module>broker</module>

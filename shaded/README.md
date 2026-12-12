@@ -15,9 +15,11 @@
   limitations under the License.
   -->
 
-# Isolated runtime libraries
+# Shaded runtime libraries
 
-These modules build the libraries used by RocketMQ's existing logging configuration and the Proxy's gRPC transport. Maven and Bazel run the same relocation rules in `tool/org/apache/rocketmq/build/Shade.java`. Maven generates classes before compilation so a clean reactor can run `mvn test` without first installing the libraries.
+The `rocketmq-shaded` parent groups the relocated logging libraries, the server logging bridge and the HAProxy codec for the Proxy's gRPC transport.
+
+Maven and Bazel use the same relocation rules in `tool/org/apache/rocketmq/build/Shade.java`. Maven generates classes before compilation so a clean reactor can run `mvn test` without first installing the libraries.
 
 | Artifact | Inputs and compatibility |
 | --- | --- |
