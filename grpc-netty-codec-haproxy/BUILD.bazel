@@ -1,0 +1,36 @@
+#
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+java_binary(
+    name = "jarjar",
+    main_class = "com.eed3si9n.jarjar.Main",
+    runtime_deps = ["@rocketmq_build_tools//:com_eed3si9n_jarjar_jarjar"],
+)
+
+genrule(
+    name = "relocate",
+    srcs = ["rules.txt", "@rocketmq_build_tools//:io_netty_netty_codec_haproxy"],
+    outs = ["grpc-haproxy.jar"],
+    tools = [":jarjar"],
+    cmd = "$(location :jarjar) process $(location rules.txt) $(location @rocketmq_build_tools//:io_netty_netty_codec_haproxy) $@",
+)
+
+java_import(
+    name = "codec",
+    jars = [":relocate"],
+    visibility = ["//visibility:public"],
+)

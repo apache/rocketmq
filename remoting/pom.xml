@@ -18,14 +18,15 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <parent>
         <groupId>org.apache.rocketmq</groupId>
-        <artifactId>rocketmq-all</artifactId>
+        <artifactId>rocketmq-remoting-dependencies</artifactId>
         <version>${revision}</version>
+        <relativePath>../sdk/remoting/dependencies/pom.xml</relativePath>
     </parent>
 
     <modelVersion>4.0.0</modelVersion>
     <packaging>jar</packaging>
-    <artifactId>rocketmq-remoting</artifactId>
-    <name>rocketmq-remoting ${project.version}</name>
+    <artifactId>rocketmq-remoting-core</artifactId>
+    <name>rocketmq-remoting-core ${project.version}</name>
 
     <properties>
         <project.root>${basedir}/..</project.root>
@@ -34,15 +35,7 @@
     <dependencies>
         <dependency>
             <groupId>${project.groupId}</groupId>
-            <artifactId>rocketmq-common</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.commons</groupId>
-            <artifactId>commons-lang3</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.reflections</groupId>
-            <artifactId>reflections</artifactId>
+            <artifactId>rocketmq-common-core</artifactId>
         </dependency>
         <dependency>
             <groupId>com.google.code.gson</groupId>

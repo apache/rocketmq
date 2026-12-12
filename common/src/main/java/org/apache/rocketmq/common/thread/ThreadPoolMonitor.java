@@ -31,8 +31,8 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.utils.ThreadUtils;
-import org.apache.rocketmq.logging.org.slf4j.Logger;
-import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class ThreadPoolMonitor {
     private static Logger jstackLogger = LoggerFactory.getLogger(ThreadPoolMonitor.class);

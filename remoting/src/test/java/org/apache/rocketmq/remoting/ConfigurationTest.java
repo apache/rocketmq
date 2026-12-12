@@ -17,7 +17,7 @@
 package org.apache.rocketmq.remoting;
 
 import java.util.Properties;
-import org.apache.rocketmq.logging.org.slf4j.Logger;
+import org.slf4j.Logger;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;

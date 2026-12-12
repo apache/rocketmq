@@ -24,7 +24,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.verify;
 
-import org.apache.rocketmq.logging.org.slf4j.Logger;
+import org.slf4j.Logger;
 import org.apache.rocketmq.store.MessageStoreStateMachine.MessageStoreState;
 import org.junit.Test;
 import org.junit.Before;

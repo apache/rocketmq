@@ -19,8 +19,8 @@ package org.apache.rocketmq.test.client.mq;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import org.apache.rocketmq.logging.org.slf4j.Logger;
-import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.apache.rocketmq.test.clientinterface.AbstractMQProducer;
 import org.apache.rocketmq.test.util.TestUtil;
 

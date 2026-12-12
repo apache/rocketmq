@@ -21,11 +21,11 @@ java_library(
     srcs = glob(["src/main/java/**/*.java"]),
     visibility = ["//visibility:public"],
     deps = [
-        "//remoting",
+        "//remoting:remoting_core",
         "//srvutil",
         "//tools",
-        "//client",
-        "//common",
+        "//client:client_core",
+        "//common:common_core",
         "//controller",
         "@maven//:org_apache_commons_commons_lang3",
         "@maven//:commons_validator_commons_validator",
@@ -39,8 +39,6 @@ java_library(
         "@maven//:org_bouncycastle_bcpkix_jdk18on",
         "@maven//:commons_cli_commons_cli",
         "@maven//:com_google_guava_guava",
-        "@maven//:io_github_aliyunmq_rocketmq_slf4j_api",
-        "@maven//:io_github_aliyunmq_rocketmq_logback_classic",
     ],
 )
 
@@ -50,18 +48,18 @@ java_library(
     visibility = ["//visibility:public"],
     deps = [
         ":namesrv",
-        "//remoting",
+        "//remoting:remoting_core",
         "//srvutil",
         "//tools",
-        "//client",
-        "//common",
+        "//client:client_core",
+        "//common:common_core",
         "//:test_deps",
         "@maven//:org_apache_commons_commons_lang3", 
         "@maven//:commons_cli_commons_cli",
         "@maven//:io_netty_netty_all",    
         "@maven//:com_google_guava_guava",   
         "@maven//:com_alibaba_fastjson2_fastjson2",
-        "@maven//:io_github_aliyunmq_rocketmq_slf4j_api",
+        "@maven//:org_slf4j_slf4j_api",
     ],
     resources = glob(["src/test/resources/certs/*.pem"]) + glob(["src/test/resources/certs/*.key"])
 )

@@ -91,8 +91,8 @@ import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.message.MessageQueue;
 import org.apache.rocketmq.common.utils.StartAndShutdown;
 import org.apache.rocketmq.common.utils.ThreadUtils;
-import org.apache.rocketmq.logging.org.slf4j.Logger;
-import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
@@ -364,9 +364,9 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
     public void changeLogLevel(ChangeLogLevelRequest request, StreamObserver<ChangeLogLevelResponse> responseObserver) {
         String remark;
         try {
-            org.apache.rocketmq.logging.org.slf4j.ILoggerFactory factory =
-                org.apache.rocketmq.logging.org.slf4j.LoggerFactory.getILoggerFactory();
-            if (!(factory instanceof org.apache.rocketmq.logging.ch.qos.logback.classic.LoggerContext)) {
+            org.slf4j.ILoggerFactory factory =
+                org.slf4j.LoggerFactory.getILoggerFactory();
+            if (!(factory instanceof ch.qos.logback.classic.LoggerContext)) {
                 remark = "unsupported logging backend, cannot change log level at runtime";
             } else {
                 ChangeLogLevelRequest.Level level = request.getLevel();
@@ -377,12 +377,12 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
                     log.warn("changeLogLevel requested TRACE, which is also the proto3 default for an "
                         + "unset level; make sure this is intentional");
                 }
-                org.apache.rocketmq.logging.ch.qos.logback.classic.LoggerContext loggerContext =
-                    (org.apache.rocketmq.logging.ch.qos.logback.classic.LoggerContext) factory;
-                org.apache.rocketmq.logging.ch.qos.logback.classic.Level logbackLevel =
-                    org.apache.rocketmq.logging.ch.qos.logback.classic.Level.toLevel(level.name());
+                ch.qos.logback.classic.LoggerContext loggerContext =
+                    (ch.qos.logback.classic.LoggerContext) factory;
+                ch.qos.logback.classic.Level logbackLevel =
+                    ch.qos.logback.classic.Level.toLevel(level.name());
                 loggerContext.getLogger(
-                        org.apache.rocketmq.logging.ch.qos.logback.classic.Logger.ROOT_LOGGER_NAME)
+                        ch.qos.logback.classic.Logger.ROOT_LOGGER_NAME)
                     .setLevel(logbackLevel);
                 remark = "log level changed to " + logbackLevel;
             }

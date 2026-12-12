@@ -18,16 +18,29 @@
 package org.apache.rocketmq.proxy.grpc;
 
 import com.google.protobuf.StringValue;
+import io.grpc.Attributes;
 import io.grpc.CallOptions;
 import io.grpc.ManagedChannel;
+import io.grpc.Metadata;
 import io.grpc.MethodDescriptor;
 import io.grpc.Server;
+import io.grpc.ServerCall;
+import io.grpc.ServerCallHandler;
+import io.grpc.ServerInterceptor;
+import io.grpc.ServerInterceptors;
 import io.grpc.ServerServiceDefinition;
+import io.grpc.netty.shaded.io.grpc.netty.GrpcSslContexts;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.grpc.netty.shaded.io.netty.buffer.ByteBufUtil;
+import io.grpc.netty.shaded.io.netty.buffer.Unpooled;
+import io.grpc.netty.shaded.io.netty.channel.ChannelHandlerContext;
+import io.grpc.netty.shaded.io.netty.channel.ChannelInboundHandlerAdapter;
 import io.grpc.netty.shaded.io.netty.channel.EventLoopGroup;
 import io.grpc.netty.shaded.io.netty.channel.MultithreadEventLoopGroup;
 import io.grpc.netty.shaded.io.netty.channel.epoll.Epoll;
 import io.grpc.netty.shaded.io.netty.channel.nio.NioEventLoopGroup;
+import io.grpc.netty.shaded.io.netty.channel.socket.nio.NioSocketChannel;
+import io.grpc.netty.shaded.io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.grpc.protobuf.ProtoUtils;
 import io.grpc.stub.ClientCalls;
 import io.grpc.stub.ServerCalls;
@@ -37,12 +50,16 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.apache.rocketmq.common.constant.HAProxyConstants;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.config.InitConfigTest;
 import org.apache.rocketmq.proxy.config.ProxyConfig;
+import org.apache.rocketmq.proxy.grpc.constant.AttributeKeys;
 import org.apache.rocketmq.proxy.service.cert.TlsCertificateManager;
 import org.junit.After;
 import org.junit.Assume;
@@ -278,6 +295,66 @@ public class GrpcServerTest extends InitConfigTest {
         }
     }
 
+    @Test
+    public void testProxyV1BeforePlaintextRpc() throws Exception {
+        byte[] header = "PROXY TCP4 192.0.2.1 198.51.100.2 1234 443\r\n".getBytes(StandardCharsets.US_ASCII);
+        checkProxyHeader(header, false);
+    }
+
+    @Test
+    public void testProxyV2BeforeTlsRpc() throws Exception {
+        // TCP4, source/destination addresses and ports, followed by an ASCII TLV.
+        byte[] header = ByteBufUtil.decodeHexDump("0d0a0d0a000d0a515549540a21110012"
+            + "c0000201c633640204d201bb" + "e10003616263");
+        checkProxyHeader(header, true);
+    }
+
+    private void checkProxyHeader(byte[] header, boolean tls) throws Exception {
+        AtomicReference<Attributes> attributes = new AtomicReference<>();
+        ServerInterceptor capture = new ServerInterceptor() {
+            @Override
+            public <Q, R> ServerCall.Listener<Q> interceptCall(ServerCall<Q, R> call, Metadata metadata,
+                ServerCallHandler<Q, R> next) {
+                attributes.set(call.getAttributes());
+                return next.startCall(call, metadata);
+            }
+        };
+        GrpcServer server = GrpcServerBuilder.newBuilder(executor, new InetSocketAddress("127.0.0.1", 0), certificates, 1, 1)
+            .addService(ServerInterceptors.intercept(service(), capture)).build();
+        EventLoopGroup group = new NioEventLoopGroup(1);
+        try {
+            server.start();
+            NettyChannelBuilder client = NettyChannelBuilder.forAddress("127.0.0.1", port(server))
+                .eventLoopGroup(group).channelFactory(() -> {
+                    NioSocketChannel socket = new NioSocketChannel();
+                    socket.pipeline().addFirst(new ChannelInboundHandlerAdapter() {
+                        @Override
+                        public void channelActive(ChannelHandlerContext ctx) throws Exception {
+                            ctx.writeAndFlush(Unpooled.wrappedBuffer(header));
+                            ctx.fireChannelActive();
+                        }
+                    });
+                    return socket;
+                });
+            if (tls) {
+                client.sslContext(GrpcSslContexts.forClient().trustManager(InsecureTrustManagerFactory.INSTANCE).build());
+            } else {
+                client.usePlaintext();
+            }
+            ping(client);
+            Attributes received = attributes.get();
+            assertThat(received.get(AttributeKeys.PROXY_PROTOCOL_ADDR)).isEqualTo("192.0.2.1");
+            assertThat(received.get(AttributeKeys.PROXY_PROTOCOL_PORT)).isEqualTo("1234");
+            assertThat(received.get(AttributeKeys.PROXY_PROTOCOL_SERVER_ADDR)).isEqualTo("198.51.100.2");
+            assertThat(received.get(AttributeKeys.PROXY_PROTOCOL_SERVER_PORT)).isEqualTo("443");
+            assertThat(received.get(AttributeKeys.valueOf(HAProxyConstants.PROXY_PROTOCOL_TLV_PREFIX + "e1")))
+                .isEqualTo(tls ? "abc" : null);
+        } finally {
+            server.shutdown();
+            group.shutdownGracefully().syncUninterruptibly();
+        }
+    }
+
     private ServerServiceDefinition service() {
         return ServerServiceDefinition.builder("test.Echo")
             .addMethod(METHOD, ServerCalls.asyncUnaryCall((request, response) -> {
@@ -295,7 +372,11 @@ public class GrpcServerTest extends InitConfigTest {
     }
 
     private void ping(GrpcServer server, String host) throws Exception {
-        ManagedChannel channel = NettyChannelBuilder.forAddress(host, port(server)).usePlaintext().build();
+        ping(NettyChannelBuilder.forAddress(host, port(server)).usePlaintext());
+    }
+
+    private void ping(NettyChannelBuilder builder) throws Exception {
+        ManagedChannel channel = builder.build();
         try {
             assertThat(ClientCalls.blockingUnaryCall(channel, METHOD,
                 CallOptions.DEFAULT.withDeadlineAfter(5, TimeUnit.SECONDS), StringValue.of("ping")))

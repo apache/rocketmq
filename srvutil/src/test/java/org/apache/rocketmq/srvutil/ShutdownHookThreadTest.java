@@ -19,7 +19,7 @@ package org.apache.rocketmq.srvutil;
 
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.apache.rocketmq.logging.org.slf4j.Logger;
+import org.slf4j.Logger;
 import org.junit.Test;
 import org.mockito.Mockito;
 

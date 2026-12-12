@@ -46,12 +46,8 @@
             <artifactId>slf4j-api</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.github.aliyunmq</groupId>
-            <artifactId>rocketmq-shaded-slf4j-api-bridge</artifactId>
-        </dependency>
-        <dependency>
             <groupId>${project.groupId}</groupId>
-            <artifactId>rocketmq-client</artifactId>
+            <artifactId>rocketmq-client-core</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

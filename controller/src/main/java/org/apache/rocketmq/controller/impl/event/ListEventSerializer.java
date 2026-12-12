@@ -19,7 +19,7 @@ package org.apache.rocketmq.controller.impl.event;
 import org.apache.commons.lang3.SerializationException;
 import org.apache.rocketmq.common.utils.FastJsonSerializer;
 import org.apache.rocketmq.common.utils.Serializer;
-import org.apache.rocketmq.logging.org.slf4j.Logger;
+import org.slf4j.Logger;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;

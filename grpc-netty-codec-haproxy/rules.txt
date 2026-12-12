@@ -1,0 +1,1 @@
+rule io.netty.** io.grpc.netty.shaded.io.netty.@1

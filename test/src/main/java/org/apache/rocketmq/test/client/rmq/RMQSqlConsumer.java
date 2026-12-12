@@ -18,8 +18,8 @@
 package org.apache.rocketmq.test.client.rmq;
 
 import org.apache.rocketmq.client.consumer.MessageSelector;
-import org.apache.rocketmq.logging.org.slf4j.Logger;
-import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.apache.rocketmq.test.listener.AbstractListener;
 
 public class RMQSqlConsumer extends RMQNormalConsumer {

@@ -1,0 +1,119 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+  -->
+
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <parent>
+        <groupId>org.apache.rocketmq</groupId>
+        <artifactId>rocketmq-all</artifactId>
+        <version>${revision}</version>
+    </parent>
+    <modelVersion>4.0.0</modelVersion>
+    <artifactId>rocketmq-sdk</artifactId>
+    <packaging>pom</packaging>
+    <properties>
+        <project.root>${basedir}/..</project.root>
+    </properties>
+    <modules>
+        <module>common/dependencies</module>
+        <module>common</module>
+        <module>remoting/dependencies</module>
+        <module>remoting</module>
+        <module>client/dependencies</module>
+        <module>client</module>
+    </modules>
+
+    <build>
+        <plugins>
+            <!-- Shade replaces the main JAR. Always give it a fresh input on incremental builds. -->
+            <plugin>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration><forceCreation>true</forceCreation></configuration>
+            </plugin>
+            <plugin>
+                <artifactId>maven-source-plugin</artifactId>
+                <configuration><forceCreation>true</forceCreation></configuration>
+            </plugin>
+        </plugins>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <artifactId>maven-shade-plugin</artifactId>
+                    <version>${maven-shade-plugin.version}</version>
+                    <executions>
+                        <execution>
+                            <phase>package</phase>
+                            <goals><goal>shade</goal></goals>
+                        </execution>
+                    </executions>
+                    <configuration>
+                        <createSourcesJar>true</createSourcesJar>
+                        <shadeSourcesContent>true</shadeSourcesContent>
+                        <createDependencyReducedPom>false</createDependencyReducedPom>
+                        <artifactSet>
+                            <includes>
+                                <include>org.apache.rocketmq:${project.artifactId}-core:jar:*</include>
+                            </includes>
+                        </artifactSet>
+                        <filters>
+                            <filter>
+                                <artifact>*:*</artifact>
+                                <excludes>
+                                    <exclude>module-info.class</exclude>
+                                    <exclude>META-INF/versions/*/module-info.class</exclude>
+                                </excludes>
+                            </filter>
+                            <filter>
+                                <artifact>ch.qos.logback:logback-classic</artifact>
+                                <excludes>
+                                    <exclude>META-INF/services/ch.qos.logback.classic.spi.Configurator</exclude>
+                                </excludes>
+                            </filter>
+                        </filters>
+                        <relocations>
+                            <relocation>
+                                <pattern>org.slf4j</pattern>
+                                <shadedPattern>org.apache.rocketmq.logging.org.slf4j</shadedPattern>
+                            </relocation>
+                            <relocation>
+                                <pattern>ch.qos.logback</pattern>
+                                <shadedPattern>org.apache.rocketmq.logging.ch.qos.logback</shadedPattern>
+                            </relocation>
+                            <relocation>
+                                <rawString>true</rawString>
+                                <pattern>^logback\.configurationFile$</pattern>
+                                <shadedPattern>rmq.logback.configurationFile</shadedPattern>
+                            </relocation>
+                            <relocation>
+                                <rawString>true</rawString>
+                                <pattern>^logback(-test)?\.xml$</pattern>
+                                <shadedPattern>rmq.logback$1.xml</shadedPattern>
+                            </relocation>
+                            <relocation>
+                                <rawString>true</rawString>
+                                <pattern>^java:comp/env/logback/(configuration-resource|context-name)$</pattern>
+                                <shadedPattern>java:comp/env/rmq.logback/$1</shadedPattern>
+                            </relocation>
+                        </relocations>
+                        <transformers>
+                            <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                        </transformers>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+    </build>
+</project>

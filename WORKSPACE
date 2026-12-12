@@ -55,8 +55,8 @@ maven_install(
         "org.hamcrest:hamcrest-core:1.3",
         "io.openmessaging.storage:dledger:0.3.3.4",
         "net.java.dev.jna:jna:4.2.2",
-        "ch.qos.logback:logback-classic:1.2.10",
-        "ch.qos.logback:logback-core:1.2.10",
+        "ch.qos.logback:logback-classic:1.3.16",
+        "ch.qos.logback:logback-core:1.3.16",
         "io.opentracing:opentracing-api:0.33.0",
         "io.opentracing:opentracing-mock:0.33.0",
         "commons-collections:commons-collections:3.2.2",
@@ -99,22 +99,18 @@ maven_install(
         "io.opentelemetry:opentelemetry-api:1.47.0",
         "io.opentelemetry:opentelemetry-sdk-metrics:1.47.0",
         "io.opentelemetry:opentelemetry-sdk-common:1.47.0",
-        "io.github.aliyunmq:rocketmq-slf4j-api:1.0.1",
-        "io.github.aliyunmq:rocketmq-logback-classic:1.0.1",
         "org.slf4j:jul-to-slf4j:2.0.6",
     	"org.jetbrains:annotations:23.1.0",
-        "io.github.aliyunmq:rocketmq-shaded-slf4j-api-bridge:1.0.0",
         "software.amazon.awssdk:s3:2.20.29",
         "com.fasterxml.jackson.core:jackson-databind:2.13.4.2",
         "com.adobe.testing:s3mock-junit4:2.11.0",
-        "io.github.aliyunmq:rocketmq-grpc-netty-codec-haproxy:1.0.0",
         "org.rocksdb:rocksdbjni:8.4.4",
         "com.alipay.sofa:jraft-core:1.3.14",
         "com.alipay.sofa:hessian:3.3.6",
         "io.netty:netty-tcnative-boringssl-static:2.0.48.Final",
         "org.mockito:mockito-junit-jupiter:4.11.0",
         "org.junit.jupiter:junit-jupiter-api:5.9.1",
-        "org.slf4j:slf4j-api:2.0.3",
+        "org.slf4j:slf4j-api:2.0.7",
         "org.javassist:javassist:3.20.0-GA",
     ],
     excluded_artifacts = ["org.apache.rocketmq:rocketmq-remoting"],
@@ -123,6 +119,21 @@ maven_install(
         "https://repo1.maven.org/maven2",
         "https://repo.maven.apache.org/maven2",
     ],
+)
+
+# Keep the codec in the same Netty namespace and version as grpc-netty-shaded.
+maven_install(
+    name = "rocketmq_build_tools",
+    artifacts = [
+        "com.eed3si9n.jarjar:jarjar:1.14.1",
+        "ch.qos.logback:logback-classic:1.3.5",
+        "ch.qos.logback:logback-core:1.3.5",
+        "org.slf4j:slf4j-api:2.0.3",
+        "org.apache.maven.plugins:maven-shade-plugin:3.2.4",
+        "io.netty:netty-codec-haproxy:4.1.79.Final",
+    ],
+    repositories = ["https://repo.maven.apache.org/maven2"],
+    version_conflict_policy = "pinned",
 )
 
 # Well-known type protos (google/protobuf/{timestamp,duration}.proto). The

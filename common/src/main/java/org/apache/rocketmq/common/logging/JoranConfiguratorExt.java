@@ -17,6 +17,8 @@
 
 package org.apache.rocketmq.common.logging;
 
+import ch.qos.logback.classic.joran.JoranConfigurator;
+import ch.qos.logback.core.joran.spi.JoranException;
 import com.google.common.io.CharStreams;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -25,14 +27,16 @@ import java.io.InputStreamReader;
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
-import org.apache.rocketmq.logging.ch.qos.logback.classic.joran.JoranConfigurator;
-import org.apache.rocketmq.logging.ch.qos.logback.core.joran.spi.JoranException;
 
 public class JoranConfiguratorExt extends JoranConfigurator {
     private InputStream transformXml(InputStream in) throws IOException {
         try {
             String str = CharStreams.toString(new InputStreamReader(in, StandardCharsets.UTF_8));
-            str = str.replace("\"ch.qos.logback", "\"org.apache.rocketmq.logging.ch.qos.logback");
+            // The same XML works with the standard server backend and the relocated SDK backend.
+            String backendPackage = JoranConfigurator.class.getPackage().getName().replace(".classic.joran", "");
+            str = str.replace("\"ch.qos.logback.", "\"" + backendPackage + ".")
+                .replace("io.github.aliyunmq.logback.extensions.CustomConsoleAppender", CustomConsoleAppender.class.getName())
+                .replace("io.github.aliyunmq.logback.extensions.ProcessIdConverter", ProcessIdConverter.class.getName());
             return new ByteArrayInputStream(str.getBytes(StandardCharsets.UTF_8));
         } finally {
             if (null != in) {

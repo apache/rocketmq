@@ -17,6 +17,15 @@
 
 package org.apache.rocketmq.common.logging;
 
+import ch.qos.logback.classic.ClassicConstants;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.util.DefaultJoranConfigurator;
+import ch.qos.logback.core.LogbackException;
+import ch.qos.logback.core.joran.spi.JoranException;
+import ch.qos.logback.core.status.InfoStatus;
+import ch.qos.logback.core.status.StatusManager;
+import ch.qos.logback.core.util.Loader;
+import ch.qos.logback.core.util.OptionHelper;
 import java.io.File;
 import java.io.IOException;
 import java.net.MalformedURLException;
@@ -24,15 +33,6 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import org.apache.rocketmq.logging.ch.qos.logback.classic.ClassicConstants;
-import org.apache.rocketmq.logging.ch.qos.logback.classic.LoggerContext;
-import org.apache.rocketmq.logging.ch.qos.logback.classic.util.DefaultJoranConfigurator;
-import org.apache.rocketmq.logging.ch.qos.logback.core.LogbackException;
-import org.apache.rocketmq.logging.ch.qos.logback.core.joran.spi.JoranException;
-import org.apache.rocketmq.logging.ch.qos.logback.core.status.InfoStatus;
-import org.apache.rocketmq.logging.ch.qos.logback.core.status.StatusManager;
-import org.apache.rocketmq.logging.ch.qos.logback.core.util.Loader;
-import org.apache.rocketmq.logging.ch.qos.logback.core.util.OptionHelper;
 
 public class DefaultJoranConfiguratorExt extends DefaultJoranConfigurator {
 
@@ -108,7 +108,8 @@ public class DefaultJoranConfiguratorExt extends DefaultJoranConfigurator {
     }
 
     private URL findConfigFileURLFromSystemProperties(ClassLoader classLoader, boolean updateStatus) {
-        String logbackConfigFile = OptionHelper.getSystemProperty(ClassicConstants.CONFIG_FILE_PROPERTY);
+        String logbackConfigFile = OptionHelper.getSystemProperty("rmq.logback.configurationFile",
+            OptionHelper.getSystemProperty(ClassicConstants.CONFIG_FILE_PROPERTY));
         if (logbackConfigFile != null) {
             URL result = null;
             try {

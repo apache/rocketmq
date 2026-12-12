@@ -15,35 +15,48 @@
 # limitations under the License.
 #
 load("//bazel:GenTestRules.bzl", "GenTestRules")
+load("//sdk:library.bzl", "sdk_library")
+
+EXTERNAL_DEPS = [
+    "@maven//:com_alibaba_fastjson2_fastjson2",
+    "@maven//:com_github_luben_zstd_jni",
+    "@maven//:com_google_guava_guava",
+    "@maven//:commons_collections_commons_collections",
+    "@maven//:commons_codec_commons_codec",
+    "@maven//:commons_validator_commons_validator",
+    "@maven//:io_netty_netty_all",
+    "@maven//:io_opentelemetry_opentelemetry_api",
+    "@maven//:io_opentelemetry_opentelemetry_context",
+    "@maven//:io_opentelemetry_opentelemetry_exporter_otlp",
+    "@maven//:io_opentelemetry_opentelemetry_exporter_prometheus",
+    "@maven//:io_opentelemetry_opentelemetry_sdk",
+    "@maven//:io_opentelemetry_opentelemetry_sdk_common",
+    "@maven//:io_opentelemetry_opentelemetry_sdk_metrics",
+    "@maven//:io_opentelemetry_opentelemetry_exporter_logging_otlp",
+    "@maven//:io_grpc_grpc_api",
+    "@maven//:io_grpc_grpc_context",
+    "@maven//:org_apache_commons_commons_lang3",
+    "@maven//:at_yawk_lz4_lz4_java",
+    "@maven//:org_rocksdb_rocksdbjni",
+]
 
 java_library(
-    name = "common",
+    name = "common_core",
+    resources = glob(["src/main/resources/META-INF/services/*"]),
+    resource_strip_prefix = "common/src/main/resources",
     srcs = glob(["src/main/java/**/*.java"]),
     visibility = ["//visibility:public"],
-    deps = [
-        "@maven//:com_alibaba_fastjson2_fastjson2",
-        "@maven//:com_github_luben_zstd_jni",
-        "@maven//:com_google_guava_guava",
-        "@maven//:commons_collections_commons_collections",
-        "@maven//:commons_codec_commons_codec",
-        "@maven//:commons_validator_commons_validator",
-        "@maven//:io_netty_netty_all",
-        "@maven//:io_opentelemetry_opentelemetry_api",
-        "@maven//:io_opentelemetry_opentelemetry_context",
-        "@maven//:io_opentelemetry_opentelemetry_exporter_otlp",
-        "@maven//:io_opentelemetry_opentelemetry_exporter_prometheus",
-        "@maven//:io_opentelemetry_opentelemetry_sdk",
-        "@maven//:io_opentelemetry_opentelemetry_sdk_common",
-        "@maven//:io_opentelemetry_opentelemetry_sdk_metrics",
-        "@maven//:io_opentelemetry_opentelemetry_exporter_logging_otlp",
-        "@maven//:io_grpc_grpc_api",
-        "@maven//:io_grpc_grpc_context",
-        "@maven//:org_apache_commons_commons_lang3",
-        "@maven//:at_yawk_lz4_lz4_java",
-        "@maven//:io_github_aliyunmq_rocketmq_slf4j_api",
-        "@maven//:io_github_aliyunmq_rocketmq_logback_classic",
-        "@maven//:org_rocksdb_rocksdbjni",
+    deps = EXTERNAL_DEPS + [
+        "@maven//:org_slf4j_slf4j_api",
+        "@maven//:ch_qos_logback_logback_classic",
+        "@maven//:ch_qos_logback_logback_core",
     ],
+)
+
+sdk_library(
+    name = "common",
+    external_deps = EXTERNAL_DEPS,
+    sdk_deps = [],
 )
 
 java_library(
@@ -51,7 +64,7 @@ java_library(
     srcs = glob(["src/test/java/**/*.java"]),
     visibility = ["//visibility:public"],
     deps = [
-        ":common",
+        ":common_core",
         "//:test_deps",
         "@maven//:com_google_guava_guava",
         "@maven//:com_alibaba_fastjson2_fastjson2",

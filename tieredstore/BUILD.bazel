@@ -21,14 +21,14 @@ java_library(
     srcs = glob(["src/main/java/**/*.java"]),
     visibility = ["//visibility:public"],
     deps = [
-        "//common",
-        "//remoting",
+        "//common:common_core",
+        "//remoting:remoting_core",
         "//store",
         "@maven//:com_github_ben_manes_caffeine_caffeine",
         "@maven//:com_google_code_findbugs_jsr305",
         "@maven//:com_google_guava_guava",
-        "@maven//:io_github_aliyunmq_rocketmq_slf4j_api",
-        "@maven//:io_github_aliyunmq_rocketmq_logback_classic",
+        "@maven//:org_slf4j_slf4j_api",
+        "@maven//:ch_qos_logback_logback_classic",
         "@maven//:io_opentelemetry_opentelemetry_api",
         "@maven//:io_opentelemetry_opentelemetry_context",
         "@maven//:io_opentelemetry_opentelemetry_exporter_otlp",
@@ -42,7 +42,6 @@ java_library(
         "@maven//:com_alibaba_fastjson2_fastjson2",
         "@maven//:org_rocksdb_rocksdbjni",
         "@maven//:commons_collections_commons_collections",
-        "@maven//:org_slf4j_slf4j_api",
     ],
 )
 
@@ -54,8 +53,8 @@ java_library(
     deps = [
         ":tieredstore",
         "//:test_deps",
-        "//common",
-        "//remoting",
+        "//common:common_core",
+        "//remoting:remoting_core",
         "//store",
         "@maven//:com_alibaba_fastjson2_fastjson2",
         "@maven//:commons_io_commons_io",
@@ -68,10 +67,9 @@ java_library(
         "@maven//:io_opentelemetry_opentelemetry_sdk_metrics",
         "@maven//:org_apache_commons_commons_lang3",
         "@maven//:com_google_guava_guava",
-        "@maven//:io_github_aliyunmq_rocketmq_slf4j_api",
-        "@maven//:io_github_aliyunmq_rocketmq_logback_classic",
-        "@maven//:net_java_dev_jna_jna",
         "@maven//:org_slf4j_slf4j_api",
+        "@maven//:ch_qos_logback_logback_classic",
+        "@maven//:net_java_dev_jna_jna",
     ],
 )
 

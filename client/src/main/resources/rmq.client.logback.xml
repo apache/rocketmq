@@ -15,8 +15,8 @@
   -->
 
 <configuration>
-    <conversionRule conversionWord="pid" converterClass="io.github.aliyunmq.logback.extensions.ProcessIdConverter"/>
-    <appender name="CustomConsoleAppender" class="io.github.aliyunmq.logback.extensions.CustomConsoleAppender">
+    <conversionRule conversionWord="pid" converterClass="org.apache.rocketmq.common.logging.ProcessIdConverter"/>
+    <appender name="CustomConsoleAppender" class="org.apache.rocketmq.common.logging.CustomConsoleAppender">
         <encoder>
             <pattern>%yellow(%d{yyy-MM-dd HH:mm:ss.SSS,GMT+8}) %highlight(%-5p) %boldWhite([%pid]) %magenta([%t]) %boldGreen([%logger{12}#%M:%L]) - %m%n
             </pattern>
