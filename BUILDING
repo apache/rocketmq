@@ -43,4 +43,7 @@ Build Instructions for Apache RocketMQ
     Broker and Proxy use the ordinary client, remoting and common JARs in the server archive.
     During deploy, these three modules package the same compiled classes under target/sdk-publication
     and publish the isolated SDK JARs and consumer POMs at the existing Maven coordinates.
-    The Maven repository serves these SDK variants to all consumers, including embedded brokers.
+    Maven also resolves the SDK variants for applications that embed rocketmq-broker. In this
+    configuration BrokerController expects a remoting Configuration constructor taking a standard
+    SLF4J Logger. The SDK exposes the relocated logger type, which causes NoSuchMethodError at
+    that call site. The packaged server uses matching unshaded JARs.
