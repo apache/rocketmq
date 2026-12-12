@@ -34,6 +34,13 @@ public class JoranConfiguratorExt extends JoranConfigurator {
             String str = CharStreams.toString(new InputStreamReader(in, StandardCharsets.UTF_8));
             // The same XML works with the standard server backend and the relocated SDK backend.
             String backendPackage = JoranConfigurator.class.getPackage().getName().replace(".classic.joran", "");
+            if (!backendPackage.startsWith("org.apache.rocketmq.logging.")) {
+                // Server Logback 1.3.6+ otherwise checks the file size only once a minute.
+                String standardPolicy = "ch.qos.logback.core.rolling.SizeBasedTriggeringPolicy";
+                String rocketmqPolicy = AdaptiveSizeBasedTriggeringPolicy.class.getName();
+                str = str.replace("\"" + standardPolicy + "\"", "\"" + rocketmqPolicy + "\"")
+                    .replace("'" + standardPolicy + "'", "'" + rocketmqPolicy + "'");
+            }
             str = str.replace("\"ch.qos.logback.", "\"" + backendPackage + ".")
                 .replace("io.github.aliyunmq.logback.extensions.CustomConsoleAppender", CustomConsoleAppender.class.getName())
                 .replace("io.github.aliyunmq.logback.extensions.ProcessIdConverter", ProcessIdConverter.class.getName());
