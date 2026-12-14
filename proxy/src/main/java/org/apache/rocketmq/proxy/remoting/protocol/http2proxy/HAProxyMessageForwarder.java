@@ -20,6 +20,7 @@ package org.apache.rocketmq.proxy.remoting.protocol.http2proxy;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.handler.codec.haproxy.HAProxyCommand;
@@ -29,6 +30,7 @@ import io.netty.handler.codec.haproxy.HAProxyProxiedProtocol;
 import io.netty.handler.codec.haproxy.HAProxyTLV;
 import io.netty.util.Attribute;
 import io.netty.util.DefaultAttributeMap;
+import io.netty.util.ReferenceCountUtil;
 import java.lang.reflect.Field;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
@@ -66,6 +68,7 @@ public class HAProxyMessageForwarder extends ChannelInboundHandlerAdapter {
             forwardHAProxyMessage(ctx.channel(), outboundChannel);
             ctx.fireChannelRead(msg);
         } catch (Exception e) {
+            ReferenceCountUtil.release(msg);
             log.error("Forward HAProxyMessage from Remoting to gRPC server error.", e);
             throw e;
         } finally {
@@ -83,7 +86,9 @@ public class HAProxyMessageForwarder extends ChannelInboundHandlerAdapter {
             return;
         }
 
-        outboundChannel.writeAndFlush(message).sync();
+        // Queue the cleartext header first. The frontend flushes after connect, with the
+        // first payload or TLS handshake. Flushing an unconnected channel fails the write.
+        outboundChannel.write(message).addListener(ChannelFutureListener.CLOSE_ON_FAILURE);
     }
 
     protected HAProxyMessage buildHAProxyMessage(Channel inboundChannel) throws IllegalAccessException, DecoderException {
