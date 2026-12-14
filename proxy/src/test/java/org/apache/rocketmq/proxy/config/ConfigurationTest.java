@@ -17,11 +17,18 @@
 
 package org.apache.rocketmq.proxy.config;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.apache.rocketmq.auth.config.AuthConfig;
+import org.apache.rocketmq.remoting.netty.NettyServerConfig;
 import org.junit.Before;
 import org.junit.Test;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.spy;
 
 public class ConfigurationTest {
@@ -42,5 +49,39 @@ public class ConfigurationTest {
 
         AuthConfig loadedAuthConfig = configuration.getAuthConfig();
         assertNotNull(loadedAuthConfig);
+        NettyServerConfig defaults = configuration.createNettyServerConfig(8080);
+        assertTrue(defaults.isServerNettyWorkerGroupEnable());
+        assertEquals(new NettyServerConfig().getServerSelectorThreads(), defaults.getServerSelectorThreads());
+    }
+
+    @Test
+    public void testListenerConfigOverridesAndCopies() throws Exception {
+        String json = "{\"serverNettyWorkerGroupEnable\":false,\"serverSelectorThreads\":5,"
+            + "\"serverChannelMaxIdleTimeSeconds\":37,\"listenPort\":9000,\"proxyMode\":\"cluster\"}";
+        Path file = Files.createTempFile("rmq-proxy", ".json");
+        String oldPath = System.getProperty(Configuration.CONFIG_PATH_PROPERTY);
+        try {
+            Files.write(file, json.getBytes(StandardCharsets.UTF_8));
+            System.setProperty(Configuration.CONFIG_PATH_PROPERTY, file.toString());
+            configuration.init();
+        } finally {
+            if (oldPath == null) {
+                System.clearProperty(Configuration.CONFIG_PATH_PROPERTY);
+            } else {
+                System.setProperty(Configuration.CONFIG_PATH_PROPERTY, oldPath);
+            }
+            Files.deleteIfExists(file);
+        }
+        NettyServerConfig first = configuration.createNettyServerConfig(8080);
+        NettyServerConfig second = configuration.createNettyServerConfig(8081);
+        first.setServerSelectorThreads(1);
+        assertFalse(second.isServerNettyWorkerGroupEnable());
+        assertEquals(5, second.getServerSelectorThreads());
+        assertEquals(37, second.getServerChannelMaxIdleTimeSeconds());
+        assertEquals(8080, first.getListenPort());
+        assertEquals(8081, second.getListenPort());
+
+        configuration.loadNettyServerConfig("{\"serverNettyWorkerGroupEnable\":true}");
+        assertTrue(configuration.createNettyServerConfig(8080).isServerNettyWorkerGroupEnable());
     }
 }

@@ -110,8 +110,7 @@ public class RemotingProtocolServer implements StartAndShutdown, RemotingProxyOu
         this.changeInvisibleTimeActivity = new ChangeInvisibleTimeActivity(pipeline, messagingProcessor);
 
         ProxyConfig config = ConfigurationManager.getProxyConfig();
-        NettyServerConfig defaultServerConfig = new NettyServerConfig();
-        defaultServerConfig.setListenPort(config.getRemotingListenPort());
+        NettyServerConfig defaultServerConfig = ConfigurationManager.createNettyServerConfig(config.getRemotingListenPort());
         TlsSystemConfig.tlsTestModeEnable = config.isTlsTestModeEnable();
         System.setProperty(TlsSystemConfig.TLS_TEST_MODE_ENABLE, Boolean.toString(config.isTlsTestModeEnable()));
         TlsSystemConfig.tlsServerCertPath = config.getTlsCertPath();
