@@ -24,10 +24,13 @@ import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.broker.offset.ConsumerOffsetManager;
 import org.apache.rocketmq.broker.out.BrokerOuterAPI;
 import org.apache.rocketmq.broker.subscription.SubscriptionGroupManager;
+import org.apache.rocketmq.broker.topic.LmqTopicConfigManager;
 import org.apache.rocketmq.broker.topic.TopicConfigManager;
 import org.apache.rocketmq.broker.topic.TopicQueueMappingManager;
 import org.apache.rocketmq.common.BrokerConfig;
+import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
+import org.apache.rocketmq.common.lite.LiteUtil;
 import org.apache.rocketmq.remoting.exception.RemotingCommandException;
 import org.apache.rocketmq.remoting.netty.NettyClientConfig;
 import org.apache.rocketmq.remoting.netty.NettyServerConfig;
@@ -331,6 +334,33 @@ public class ConsumerManageProcessorTest {
         item.setStartOffset(startOffset);
         item.setLogicOffset(logicOffset);
         return item;
+    }
+
+    @Test
+    public void testUpdateConsumerOffset_LiteTopicRejectsNonZeroQueue() throws Exception {
+        String lmqTopic = LiteUtil.toLmqName("parent", "channel");
+        LmqTopicConfigManager lmqTopicConfigManager = new LmqTopicConfigManager(brokerController);
+        when(brokerController.getTopicConfigManager()).thenReturn(lmqTopicConfigManager);
+
+        RemotingCommand response = consumerManageProcessor.processRequest(handlerContext,
+            buildUpdateConsumerOffsetRequest(group, lmqTopic, 1, 0));
+        assertThat(response).isNotNull();
+        assertThat(response.getCode()).isEqualTo(ResponseCode.INVALID_PARAMETER);
+    }
+
+    @Test
+    public void testUpdateConsumerOffset_OrdinaryTopicWithLmqPrefixAcceptsNonZeroQueue() throws Exception {
+        String ordinaryTopic = MixAll.LMQ_PREFIX + "ordinary";
+        TopicConfig topicConfig = new TopicConfig(ordinaryTopic);
+        topicConfig.setReadQueueNums(2);
+        topicConfig.setWriteQueueNums(2);
+        brokerController.getTopicConfigManager().getTopicConfigTable().put(ordinaryTopic, topicConfig);
+
+        RemotingCommand response = consumerManageProcessor.processRequest(handlerContext,
+            buildUpdateConsumerOffsetRequest(group, ordinaryTopic, 1, 17));
+
+        assertThat(response.getCode()).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(brokerController.getConsumerOffsetManager().queryOffset(group, ordinaryTopic, 1)).isEqualTo(17L);
     }
 
     private RemotingCommand buildUpdateConsumerOffsetRequest(String group, String topic, int queueId, long offset) {
