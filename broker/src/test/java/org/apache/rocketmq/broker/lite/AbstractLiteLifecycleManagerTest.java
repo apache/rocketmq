@@ -30,7 +30,7 @@ import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.config.v1.RocksDBConsumerOffsetManager;
 import org.apache.rocketmq.broker.metrics.BrokerMetricsManager;
 import org.apache.rocketmq.broker.metrics.LiteConsumerLagCalculator;
-import org.apache.rocketmq.broker.pop.orderly.ConsumerOrderInfoManager;
+import org.apache.rocketmq.broker.offset.MemoryConsumerOrderInfoManager;
 import org.apache.rocketmq.broker.processor.PopLiteMessageProcessor;
 import org.apache.rocketmq.broker.subscription.SubscriptionGroupManager;
 import org.apache.rocketmq.broker.topic.TopicConfigManager;
@@ -81,7 +81,7 @@ public class AbstractLiteLifecycleManagerTest {
     @Mock
     private PopLiteMessageProcessor popLiteMessageProcessor;
     @Mock
-    private ConsumerOrderInfoManager consumerOrderInfoManager;
+    private MemoryConsumerOrderInfoManager consumerOrderInfoManager;
     @Mock
     private LiteSubscriptionRegistry liteSubscriptionRegistry;
     @Mock

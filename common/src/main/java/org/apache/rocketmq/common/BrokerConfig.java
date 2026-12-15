@@ -606,6 +606,10 @@ public class BrokerConfig extends BrokerIdentity {
 
     private int liteLagLatencyTopK = 50;
 
+    // Reclaim the lite OrderInfo right after the whole batch is acknowledged and its consume offset
+    // is committed, instead of waiting for the 24h autoClean. Disabling keeps the baseline behavior.
+    private boolean liteOrderInfoReclaimEnable = true;
+
     // HashedWheelTimer config for pop order lock manager
     private long popOrderLockTimerTickMs = 100;
     private int popOrderLockTimerTicksPerWheel = 512;
@@ -2577,6 +2581,14 @@ public class BrokerConfig extends BrokerIdentity {
 
     public void setLiteLagLatencyTopK(int liteLagLatencyTopK) {
         this.liteLagLatencyTopK = liteLagLatencyTopK;
+    }
+
+    public boolean isLiteOrderInfoReclaimEnable() {
+        return liteOrderInfoReclaimEnable;
+    }
+
+    public void setLiteOrderInfoReclaimEnable(boolean liteOrderInfoReclaimEnable) {
+        this.liteOrderInfoReclaimEnable = liteOrderInfoReclaimEnable;
     }
 
     public long getPopOrderLockTimerTickMs() {
