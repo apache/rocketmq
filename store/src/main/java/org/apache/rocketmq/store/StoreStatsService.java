@@ -54,6 +54,9 @@ public class StoreStatsService extends ServiceThread {
 
     private final LongAdder putMessageFailedTimes = new LongAdder();
 
+    // Broker totals must survive topic deletion so that consecutive TPS samples remain comparable.
+    private final LongAdder putMessageTimesTotal = new LongAdder();
+    private final LongAdder putMessageSizeTotal = new LongAdder();
     private final ConcurrentMap<String, LongAdder> putMessageTopicTimesTotal =
         new ConcurrentHashMap<>(128);
     private final ConcurrentMap<String, LongAdder> putMessageTopicSizeTotal =
@@ -254,10 +257,11 @@ public class StoreStatsService extends ServiceThread {
         sb.append("\tputMessageEntireTimeMax: " + this.putMessageEntireTimeMax + "\r\n");
         sb.append("\tputMessageTimesTotal: " + totalTimes + "\r\n");
         sb.append("\tgetPutMessageFailedTimes: " + this.getPutMessageFailedTimes() + "\r\n");
-        sb.append("\tputMessageSizeTotal: " + this.getPutMessageSizeTotal() + "\r\n");
+        long totalSize = getPutMessageSizeTotal();
+        sb.append("\tputMessageSizeTotal: " + totalSize + "\r\n");
         sb.append("\tputMessageDistributeTime: " + this.getPutMessageDistributeTimeStringInfo(totalTimes)
             + "\r\n");
-        sb.append("\tputMessageAverageSize: " + (this.getPutMessageSizeTotal() / totalTimes.doubleValue())
+        sb.append("\tputMessageAverageSize: " + (totalSize / totalTimes.doubleValue())
             + "\r\n");
         sb.append("\tdispatchMaxBuffer: " + this.dispatchMaxBuffer + "\r\n");
         sb.append("\tgetMessageEntireTimeMax: " + this.getMessageEntireTimeMax + "\r\n");
@@ -270,11 +274,7 @@ public class StoreStatsService extends ServiceThread {
     }
 
     public long getPutMessageTimesTotal() {
-        Map<String, LongAdder> map = putMessageTopicTimesTotal;
-        return map.values()
-                .parallelStream()
-                .mapToLong(LongAdder::longValue)
-                .sum();
+        return putMessageTimesTotal.sum();
     }
 
     private String getFormatRuntime() {
@@ -294,11 +294,7 @@ public class StoreStatsService extends ServiceThread {
     }
 
     public long getPutMessageSizeTotal() {
-        Map<String, LongAdder> map = putMessageTopicSizeTotal;
-        return map.values()
-                .parallelStream()
-                .mapToLong(LongAdder::longValue)
-                .sum();
+        return putMessageSizeTotal.sum();
     }
 
     private String getPutMessageDistributeTimeStringInfo(Long total) {
@@ -507,11 +503,12 @@ public class StoreStatsService extends ServiceThread {
         result.put("putMessageEntireTimeMax", String.valueOf(this.putMessageEntireTimeMax));
         result.put("putMessageTimesTotal", String.valueOf(totalTimes));
         result.put("putMessageFailedTimes", String.valueOf(this.putMessageFailedTimes));
-        result.put("putMessageSizeTotal", String.valueOf(this.getPutMessageSizeTotal()));
+        long totalSize = getPutMessageSizeTotal();
+        result.put("putMessageSizeTotal", String.valueOf(totalSize));
         result.put("putMessageDistributeTime",
             String.valueOf(this.getPutMessageDistributeTimeStringInfo(totalTimes)));
         result.put("putMessageAverageSize",
-            String.valueOf(this.getPutMessageSizeTotal() / totalTimes.doubleValue()));
+            String.valueOf(totalSize / totalTimes.doubleValue()));
         result.put("dispatchMaxBuffer", String.valueOf(this.dispatchMaxBuffer));
         result.put("getMessageEntireTimeMax", String.valueOf(this.getMessageEntireTimeMax));
         result.put("putTps", this.getPutTps());
@@ -631,7 +628,7 @@ public class StoreStatsService extends ServiceThread {
     public LongAdder getSinglePutMessageTopicSizeTotal(String topic) {
         LongAdder rs = putMessageTopicSizeTotal.get(topic);
         if (null == rs) {
-            rs = new LongAdder();
+            rs = new TopicPutCounter(putMessageSizeTotal);
             LongAdder previous = putMessageTopicSizeTotal.putIfAbsent(topic, rs);
             if (previous != null) {
                 rs = previous;
@@ -643,7 +640,7 @@ public class StoreStatsService extends ServiceThread {
     public LongAdder getSinglePutMessageTopicTimesTotal(String topic) {
         LongAdder rs = putMessageTopicTimesTotal.get(topic);
         if (null == rs) {
-            rs = new LongAdder();
+            rs = new TopicPutCounter(putMessageTimesTotal);
             LongAdder previous = putMessageTopicTimesTotal.putIfAbsent(topic, rs);
             if (previous != null) {
                 rs = previous;
@@ -652,12 +649,33 @@ public class StoreStatsService extends ServiceThread {
         return rs;
     }
 
+    void onTopicDeleted(String topic) {
+        putMessageTopicTimesTotal.remove(topic);
+        putMessageTopicSizeTotal.remove(topic);
+    }
+
     public Map<String, LongAdder> getPutMessageTopicTimesTotal() {
         return putMessageTopicTimesTotal;
     }
 
     public Map<String, LongAdder> getPutMessageTopicSizeTotal() {
         return putMessageTopicSizeTotal;
+    }
+
+    // Writers may still hold a counter after it has been removed from the topic map.
+    private static final class TopicPutCounter extends LongAdder {
+        private static final long serialVersionUID = 1L;
+        private final LongAdder total;
+
+        TopicPutCounter(LongAdder total) {
+            this.total = total;
+        }
+
+        @Override
+        public void add(long value) {
+            super.add(value);
+            total.add(value);
+        }
     }
 
     static class CallSnapshot {
