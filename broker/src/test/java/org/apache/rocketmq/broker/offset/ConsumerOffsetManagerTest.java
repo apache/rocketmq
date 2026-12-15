@@ -20,6 +20,11 @@ package org.apache.rocketmq.broker.offset;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.common.BrokerConfig;
@@ -36,6 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class ConsumerOffsetManagerTest {
 
     private static final String KEY = "FooBar@FooBarGroup";
+
+    private static final long TIMEOUT_SECONDS = 10;
 
     private BrokerController brokerController;
 
@@ -165,5 +172,76 @@ public class ConsumerOffsetManagerTest {
 
         Map<Integer, Long> unfilteredMinOffsets = manager.queryMinOffsetInAllGroup("TopicA", "");
         assertThat(unfilteredMinOffsets).containsEntry(0, 5L).containsEntry(1, 5L);
+    }
+
+    @Test
+    public void testConcurrentFirstCommitsPreserveAllQueuesDuringJsonRoundTrip() throws Exception {
+        Mockito.when(brokerController.getBrokerConfig()).thenReturn(new BrokerConfig());
+        String topic = "ConcurrentTopic";
+        String group = "ConcurrentGroup";
+        String key = topic + TOPIC_GROUP_SEPARATOR + group;
+        FirstReadBarrierMap offsetTable = new FirstReadBarrierMap(key);
+        consumerOffsetManager.setOffsetTable(offsetTable);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> firstCommit = executor.submit(
+                () -> consumerOffsetManager.commitOffset("ClientA", group, topic, 0, 100L));
+            Future<?> secondCommit = executor.submit(
+                () -> consumerOffsetManager.commitOffset("ClientB", group, topic, 1, 200L));
+
+            firstCommit.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            secondCommit.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            offsetTable.releaseReaders();
+            executor.shutdownNow();
+            Assert.assertTrue(executor.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        }
+
+        assertOffsets(offsetTable.get(key));
+
+        ConsumerOffsetManager decodedManager = new ConsumerOffsetManager(brokerController);
+        decodedManager.decode(consumerOffsetManager.encode());
+        assertOffsets(decodedManager.getOffsetTable().get(key));
+    }
+
+    private static void assertOffsets(ConcurrentMap<Integer, Long> offsets) {
+        Assert.assertNotNull(offsets);
+        Assert.assertEquals(2, offsets.size());
+        Assert.assertEquals(Long.valueOf(100L), offsets.get(0));
+        Assert.assertEquals(Long.valueOf(200L), offsets.get(1));
+    }
+
+    private static class FirstReadBarrierMap
+        extends ConcurrentHashMap<String, ConcurrentMap<Integer, Long>> {
+        private final String targetKey;
+        private final AtomicInteger targetReads = new AtomicInteger();
+        private final CountDownLatch firstReads = new CountDownLatch(2);
+
+        FirstReadBarrierMap(String targetKey) {
+            this.targetKey = targetKey;
+        }
+
+        @Override
+        public ConcurrentMap<Integer, Long> get(Object key) {
+            ConcurrentMap<Integer, Long> storedValue = super.get(key);
+            if (targetKey.equals(key) && targetReads.getAndIncrement() < 2) {
+                firstReads.countDown();
+                try {
+                    Assert.assertTrue("Timed out waiting for both initial reads",
+                        firstReads.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(e);
+                }
+            }
+            return storedValue;
+        }
+
+        void releaseReaders() {
+            while (firstReads.getCount() > 0) {
+                firstReads.countDown();
+            }
+        }
     }
 }
