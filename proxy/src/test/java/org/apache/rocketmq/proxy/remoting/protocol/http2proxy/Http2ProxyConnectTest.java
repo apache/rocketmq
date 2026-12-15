@@ -18,16 +18,26 @@
 package org.apache.rocketmq.proxy.remoting.protocol.http2proxy;
 
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.buffer.ByteBuf;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
+import io.netty.handler.codec.FixedLengthFrameDecoder;
+import io.netty.handler.codec.haproxy.HAProxyMessageDecoder;
+import io.netty.handler.ssl.SslContext;
+import io.netty.handler.ssl.SslContextBuilder;
+import io.netty.handler.ssl.SslHandler;
 import java.io.DataInputStream;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.remoting.protocol.ProtocolNegotiationHandler;
@@ -124,6 +134,42 @@ public class Http2ProxyConnectTest {
                 input.readUnsignedShort(); // record length
                 assertEquals(1, input.readUnsignedByte()); // ClientHello
             }
+        }
+    }
+
+    @Test
+    public void sendsCloseNotifyWhenFrontendClosesAfterForwarding() throws Exception {
+        SslContext context;
+        try (InputStream cert = getClass().getResourceAsStream("/certs/server.pem");
+             InputStream key = getClass().getResourceAsStream("/certs/server.key")) {
+            context = SslContextBuilder.forServer(cert, key).build();
+        }
+        CompletableFuture<SslHandler> backend = new CompletableFuture<>();
+        Channel listener = new ServerBootstrap().group(group).channel(NioServerSocketChannel.class)
+            .childHandler(new ChannelInitializer<Channel>() {
+                @Override
+                protected void initChannel(Channel ch) {
+                    SslHandler tls = context.newHandler(ch.alloc());
+                    ch.pipeline().addLast(new HAProxyMessageDecoder(), tls, new FixedLengthFrameDecoder(PREFACE.length),
+                        new SimpleChannelInboundHandler<ByteBuf>() {
+                            @Override
+                            protected void channelRead0(ChannelHandlerContext ctx, ByteBuf msg) {
+                                backend.complete(tls);
+                            }
+                        });
+                }
+            }).bind("127.0.0.1", 0).sync().channel();
+        try {
+            int port = ((InetSocketAddress) listener.localAddress()).getPort();
+            SslHandler tls;
+            try (Socket client = connectThroughProxy(port, TlsMode.PERMISSIVE)) {
+                client.getOutputStream().write(PREFACE);
+                tls = backend.get(5, TimeUnit.SECONDS);
+            }
+            // A forced TCP close also produces EOF. Require an actual TLS close_notify from the proxy.
+            tls.sslCloseFuture().get(5, TimeUnit.SECONDS);
+        } finally {
+            listener.close().sync();
         }
     }
 

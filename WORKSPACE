@@ -111,7 +111,7 @@ maven_install(
         "org.rocksdb:rocksdbjni:8.4.4",
         "com.alipay.sofa:jraft-core:1.3.14",
         "com.alipay.sofa:hessian:3.3.6",
-        "io.netty:netty-tcnative-boringssl-static:2.0.48.Final",
+        "io.netty:netty-tcnative-boringssl-static:2.0.74.Final",
         "org.mockito:mockito-junit-jupiter:4.11.0",
         "org.junit.jupiter:junit-jupiter-api:5.9.1",
         "org.slf4j:slf4j-api:2.0.3",
