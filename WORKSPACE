@@ -36,6 +36,7 @@ load("@rules_jvm_external//:setup.bzl", "rules_jvm_external_setup")
 rules_jvm_external_setup()
 
 load("@rules_jvm_external//:defs.bzl", "maven_install")
+load("@rules_jvm_external//:specs.bzl", "maven")
 
 maven_install(
     artifacts = [
@@ -111,11 +112,21 @@ maven_install(
         "org.rocksdb:rocksdbjni:8.4.4",
         "com.alipay.sofa:jraft-core:1.3.14",
         "com.alipay.sofa:hessian:3.3.6",
-        "io.netty:netty-tcnative-boringssl-static:2.0.74.Final",
         "org.mockito:mockito-junit-jupiter:4.11.0",
         "org.junit.jupiter:junit-jupiter-api:5.9.1",
         "org.slf4j:slf4j-api:2.0.3",
         "org.javassist:javassist:3.20.0-GA",
+    ] + [
+        # Each native jar shares a POM that depends on all classifiers. Exclude
+        # those edges to avoid cycles while retaining netty-tcnative-classes.
+        maven.artifact(
+            group = "io.netty",
+            artifact = "netty-tcnative-boringssl-static",
+            version = "2.0.74.Final",
+            classifier = platform,
+            exclusions = ["io.netty:netty-tcnative-boringssl-static"],
+        )
+        for platform in ["linux-x86_64", "linux-aarch_64", "osx-x86_64", "osx-aarch_64", "windows-x86_64"]
     ],
     excluded_artifacts = ["org.apache.rocketmq:rocketmq-remoting"],
     fetch_sources = False,
