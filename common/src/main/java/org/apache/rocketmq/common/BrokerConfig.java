@@ -228,6 +228,7 @@ public class BrokerConfig extends BrokerIdentity {
     private int popPollingMapExpireTimeSeconds = 60 * 10;
     // 20w cost 200M heap memory.
     private long maxPopPollingSize = 100000;
+    private long popPollingTimeoutJitterMillis = 1000;
     private int reviveQueueNum = 8;
     private long reviveInterval = 1000;
     private long reviveMaxSlow = 3;
@@ -696,6 +697,14 @@ public class BrokerConfig extends BrokerIdentity {
 
     public void setPopPollingSize(int popPollingSize) {
         this.popPollingSize = popPollingSize;
+    }
+
+    public long getPopPollingTimeoutJitterMillis() {
+        return popPollingTimeoutJitterMillis;
+    }
+
+    public void setPopPollingTimeoutJitterMillis(long popPollingTimeoutJitterMillis) {
+        this.popPollingTimeoutJitterMillis = popPollingTimeoutJitterMillis;
     }
 
     public boolean isEnablePopBufferMerge() {
