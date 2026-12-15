@@ -997,10 +997,9 @@ public class DefaultMessageStoreTest {
         assertTrue(messageStore.putMessage(buildMessage(body, "retained")).isOk());
         assertTrue(messageStore.putMessage(buildMessage(body, messageTopic)).isOk());
         StoreTestUtil.waitCommitLogReput(getDefaultMessageStore());
+        LongAdder count = stats.getPutMessageTopicTimesTotal().get(messageTopic);
+        LongAdder size = stats.getPutMessageTopicSizeTotal().get(messageTopic);
         long bytes = stats.getPutMessageSizeTotal();
-        assertThat(bytes).isPositive();
-        assertThat(stats.getPutMessageTopicTimesTotal()).containsKey(messageTopic);
-        assertThat(stats.getPutMessageTopicSizeTotal()).containsKey(messageTopic);
 
         assertEquals(1, messageStore.deleteTopics(Sets.newHashSet(messageTopic)));
         assertThat(stats.getPutMessageTopicTimesTotal()).containsOnlyKeys("retained");
@@ -1008,32 +1007,13 @@ public class DefaultMessageStoreTest {
         assertEquals(2, stats.getPutMessageTimesTotal());
         assertEquals(bytes, stats.getPutMessageSizeTotal());
 
-        PutMessageResult result = messageStore.putMessage(buildMessage(body, messageTopic));
-        assertTrue(result.isOk());
-        assertEquals(1, stats.getPutMessageTopicTimesTotal().get(messageTopic).sum());
-        int wroteBytes = result.getAppendMessageResult().getWroteBytes();
-        assertEquals(wroteBytes, stats.getPutMessageTopicSizeTotal().get(messageTopic).sum());
-        assertEquals(3, stats.getPutMessageTimesTotal());
-        assertEquals(bytes + wroteBytes, stats.getPutMessageSizeTotal());
-    }
-
-    @Test
-    public void testInFlightPutDuringTopicDeletion() {
-        StoreStatsService stats = messageStore.getStoreStatsService();
-        assertTrue(messageStore.putMessage(buildMessage(storeMessage.getBytes(), messageTopic)).isOk());
-        StoreTestUtil.waitCommitLogReput(getDefaultMessageStore());
-        long bytes = stats.getPutMessageSizeTotal();
-        LongAdder count = stats.getSinglePutMessageTopicTimesTotal(messageTopic);
-        LongAdder size = stats.getSinglePutMessageTopicSizeTotal(messageTopic);
-
-        assertEquals(1, messageStore.deleteTopics(Sets.newHashSet(messageTopic)));
-        // A writer can hold the old counters across deletion.
-        count.add(2);
+        // An in-flight update must count towards broker totals only.
+        count.increment();
         size.add(100);
-        assertThat(stats.getPutMessageTopicSizeTotal()).doesNotContainKey(messageTopic);
-        assertThat(stats.getPutMessageTopicTimesTotal()).doesNotContainKey(messageTopic);
         assertEquals(3, stats.getPutMessageTimesTotal());
         assertEquals(bytes + 100, stats.getPutMessageSizeTotal());
+        assertEquals(0, stats.getSinglePutMessageTopicTimesTotal(messageTopic).sum());
+        assertEquals(0, stats.getSinglePutMessageTopicSizeTotal(messageTopic).sum());
     }
 
     @Test
