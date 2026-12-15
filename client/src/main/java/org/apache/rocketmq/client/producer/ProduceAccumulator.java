@@ -53,15 +53,15 @@ public class ProduceAccumulator {
     // holdMs normal value
     private int holdMs = 10;
     private final Logger log = LoggerFactory.getLogger(DefaultMQProducer.class);
-    private final GuardForAsyncSendService guardThreadForAsyncSend;
+    private GuardForAsyncSendService guardThreadForAsyncSend;
     private final Map<AggregateKey, MessageAccumulation> syncSendBatchs = new ConcurrentHashMap<AggregateKey, MessageAccumulation>();
     private final Map<AggregateKey, MessageAccumulation> asyncSendBatchs = new ConcurrentHashMap<AggregateKey, MessageAccumulation>();
     private final AtomicLong currentlyHoldSize = new AtomicLong(0);
     private final String instanceName;
+    private int startedProducers;
 
     public ProduceAccumulator(String instanceName) {
         this.instanceName = instanceName;
-        this.guardThreadForAsyncSend = new GuardForAsyncSendService(this.instanceName);
     }
 
     /**
@@ -95,6 +95,15 @@ public class ProduceAccumulator {
             log.info(this.getServiceName() + " service end");
         }
 
+        void stopGuard() {
+            // A callback on the guard thread can shut down its producer. Let the run loop exit without joining itself.
+            if (Thread.currentThread() == thread) {
+                makeStop();
+            } else {
+                super.shutdown();
+            }
+        }
+
         private void doWork() throws InterruptedException {
             for (MessageAccumulation v : asyncSendBatchs.values()) {
                 if (v.readyToSend()) {
@@ -105,12 +114,25 @@ public class ProduceAccumulator {
         }
     }
 
-    void start() {
-        guardThreadForAsyncSend.start();
+    synchronized void start() {
+        if (startedProducers == 0) {
+            guardThreadForAsyncSend = new GuardForAsyncSendService(instanceName);
+            guardThreadForAsyncSend.start();
+        }
+        startedProducers++;
     }
 
     void shutdown() {
-        guardThreadForAsyncSend.shutdown();
+        GuardForAsyncSendService guard;
+        synchronized (this) {
+            if (startedProducers == 0 || --startedProducers > 0) {
+                return;
+            }
+            guard = guardThreadForAsyncSend;
+            guardThreadForAsyncSend = null;
+        }
+        // A new owner may start another guard while this one finishes an in-flight callback.
+        guard.stopGuard();
     }
 
     int getBatchMaxDelayMs() {
@@ -181,11 +203,11 @@ public class ProduceAccumulator {
      */
     private MessageAccumulation addToBatch(Map<AggregateKey, MessageAccumulation> batches, boolean asyncSend,
         Message msg, MessageQueue mq, SendCallback sendCallback, DefaultMQProducer defaultMQProducer) {
-        AggregateKey aggregateKey = new AggregateKey(msg, mq);
+        AggregateKey aggregateKey = new AggregateKey(msg, mq, defaultMQProducer);
         while (true) {
             MessageAccumulation batch = batches.get(aggregateKey);
             if (batch == null) {
-                MessageAccumulation created = new MessageAccumulation(aggregateKey, batches, asyncSend, defaultMQProducer);
+                MessageAccumulation created = new MessageAccumulation(aggregateKey, batches, asyncSend);
                 batch = batches.putIfAbsent(aggregateKey, created);
                 if (batch == null) {
                     batch = created;
@@ -239,8 +261,10 @@ public class ProduceAccumulator {
         private final MessageQueue mq;
         private final boolean waitStoreMsgOK;
         private final String tag;
+        private final DefaultMQProducer producer;
 
-        AggregateKey(Message message, MessageQueue mq) {
+        AggregateKey(Message message, MessageQueue mq, DefaultMQProducer producer) {
+            this.producer = producer;
             this.topic = message.getTopic();
             this.mq = mq;
             this.waitStoreMsgOK = message.isWaitStoreMsgOK();
@@ -254,12 +278,13 @@ public class ProduceAccumulator {
             if (o == null || getClass() != o.getClass())
                 return false;
             AggregateKey key = (AggregateKey) o;
-            return waitStoreMsgOK == key.waitStoreMsgOK && topic.equals(key.topic) && Objects.equals(mq, key.mq) && Objects.equals(tag, key.tag);
+            return producer == key.producer && waitStoreMsgOK == key.waitStoreMsgOK && topic.equals(key.topic)
+                && Objects.equals(mq, key.mq) && Objects.equals(tag, key.tag);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(topic, mq, waitStoreMsgOK, tag);
+            return 31 * Objects.hash(topic, mq, waitStoreMsgOK, tag) + System.identityHashCode(producer);
         }
     }
 
@@ -281,7 +306,6 @@ public class ProduceAccumulator {
         private final AggregateKey aggregateKey;
         private final Map<AggregateKey, MessageAccumulation> batches;
         private final boolean asyncSend;
-        private final DefaultMQProducer defaultMQProducer;
         private final long createTime = System.currentTimeMillis();
         private final CompletableFuture<SendResult> sent = new CompletableFuture<>();
         // guarded by this; frozen once closed
@@ -292,11 +316,10 @@ public class ProduceAccumulator {
         private boolean closed;
 
         MessageAccumulation(AggregateKey aggregateKey, Map<AggregateKey, MessageAccumulation> batches,
-            boolean asyncSend, DefaultMQProducer defaultMQProducer) {
+            boolean asyncSend) {
             this.aggregateKey = aggregateKey;
             this.batches = batches;
             this.asyncSend = asyncSend;
-            this.defaultMQProducer = defaultMQProducer;
             this.sent.whenComplete(this::complete);
         }
 
@@ -343,6 +366,7 @@ public class ProduceAccumulator {
                 batches.remove(aggregateKey, this);
             }
             try {
+                DefaultMQProducer defaultMQProducer = aggregateKey.producer;
                 if (defaultMQProducer == null) {
                     throw new IllegalArgumentException("defaultMQProducer is null, can not send message");
                 }
