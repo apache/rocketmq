@@ -21,6 +21,8 @@ import java.net.ServerSocket;
 import java.net.SocketAddress;
 import java.nio.channels.SocketChannel;
 import org.apache.rocketmq.remoting.netty.NettySystemConfig;
+import org.apache.rocketmq.remoting.protocol.RequestCode;
+import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -103,5 +105,15 @@ public class RemotingHelperTest {
         // Host bits of the CIDR must be ignored: 192.168.1.5/24 behaves like 192.168.1.0/24.
         assertThat(RemotingHelper.ipInCIDR("192.168.1.200", "192.168.1.5/24")).isTrue();
         assertThat(RemotingHelper.ipInCIDR("192.168.2.200", "192.168.1.5/24")).isFalse();
+    }
+
+    @Test
+    public void testRequestCodeDesc() {
+        assertThat(RemotingHelper.getRequestCodeDesc(RequestCode.UPDATE_AND_CREATE_TOPIC)).isEqualTo("update_and_create_topic");
+    }
+
+    @Test
+    public void testResponseCodeDesc() {
+        assertThat(RemotingHelper.getResponseCodeDesc(ResponseCode.NO_PERMISSION)).isEqualTo("no_permission");
     }
 }
