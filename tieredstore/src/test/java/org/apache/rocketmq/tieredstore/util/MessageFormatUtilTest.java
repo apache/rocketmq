@@ -24,6 +24,8 @@ import java.util.List;
 import java.util.Map;
 import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageDecoder;
+import org.apache.rocketmq.common.message.MessageExt;
+import org.apache.rocketmq.common.sysflag.MessageSysFlag;
 import org.apache.rocketmq.tieredstore.common.SelectBufferResult;
 import org.junit.Assert;
 import org.junit.Test;
@@ -134,6 +136,51 @@ public class MessageFormatUtilTest {
             ByteBuffer.allocate(MessageFormatUtil.MSG_ID_LENGTH), address, 7);
         String offsetId = MessageFormatUtil.getOffsetId(buffer);
         Assert.assertEquals(excepted, offsetId);
+    }
+
+    private static ByteBuffer buildMessageBuffer(InetSocketAddress bornHost, InetSocketAddress storeHost,
+        long storeTimestamp, long commitLogOffset) throws Exception {
+        MessageExt messageExt = new MessageExt();
+        messageExt.setTopic("TopicTest");
+        messageExt.setBody("body".getBytes(StandardCharsets.UTF_8));
+        messageExt.setBornTimestamp(storeTimestamp - 1000L);
+        messageExt.setBornHost(bornHost);
+        messageExt.setStoreTimestamp(storeTimestamp);
+        messageExt.setStoreHost(storeHost);
+        messageExt.setCommitLogOffset(commitLogOffset);
+        messageExt.putUserProperty("UserKey", "UserValue0");
+        int sysFlag = 0;
+        if (bornHost.getAddress().getAddress().length == 16) {
+            sysFlag |= MessageSysFlag.BORNHOST_V6_FLAG;
+        }
+        if (storeHost.getAddress().getAddress().length == 16) {
+            sysFlag |= MessageSysFlag.STOREHOSTADDRESS_V6_FLAG;
+        }
+        messageExt.setSysFlag(sysFlag);
+        return ByteBuffer.wrap(MessageDecoder.encode(messageExt, false));
+    }
+
+    @Test
+    public void getStoreTimeStampAndOffsetIdWithIPv6HostTest() throws Exception {
+        long storeTimestamp = 1700000000123L;
+        long commitLogOffset = 4096L;
+        InetSocketAddress ipv4Host = new InetSocketAddress("127.0.0.1", 10911);
+        InetSocketAddress ipv6Host = new InetSocketAddress("fe80::1234:5678:9abc:def0", 10911);
+
+        InetSocketAddress[][] cases = new InetSocketAddress[][] {
+            {ipv4Host, ipv4Host},
+            {ipv6Host, ipv4Host},
+            {ipv4Host, ipv6Host},
+            {ipv6Host, ipv6Host}
+        };
+        for (InetSocketAddress[] hosts : cases) {
+            ByteBuffer buffer = buildMessageBuffer(hosts[0], hosts[1], storeTimestamp, commitLogOffset);
+            Assert.assertEquals(storeTimestamp, MessageFormatUtil.getStoreTimeStamp(buffer));
+            Assert.assertEquals(MessageDecoder.createMessageId(hosts[1], commitLogOffset),
+                MessageFormatUtil.getOffsetId(buffer));
+            Assert.assertEquals("UserValue0", MessageFormatUtil.getProperties(buffer).get("UserKey"));
+            Assert.assertEquals(0, buffer.position());
+        }
     }
 
     @Test
