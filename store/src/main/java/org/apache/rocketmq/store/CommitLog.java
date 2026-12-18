@@ -800,7 +800,7 @@ public class CommitLog implements Swappable {
             long lastValidMsgPhyOffset;
             long lastConfirmValidMsgPhyOffset;
 
-            if (defaultMessageStore.getMessageStoreConfig().isEnableAcceleratedRecovery()) {
+            if (canUseAcceleratedRecovery()) {
                 mappedFileOffset = dispatchFromPhyOffset - mappedFile.getFileFromOffset();
                 // Protective measures, falling back to non-accelerated mode, which is extremely unlikely to occur
                 if (mappedFileOffset < 0) {
@@ -931,6 +931,26 @@ public class CommitLog implements Swappable {
 
     protected void onCommitLogAppend(MessageExtBrokerInner msg, AppendMessageResult result, MappedFile commitLogFile) {
         this.getMessageStore().onCommitLogAppend(msg, result, commitLogFile);
+    }
+
+    /**
+     * Accelerated recovery replays the commit log starting at the dispatch offset recorded by the dispatch stores.
+     * When messageIndexSafe is enabled the message index may only be trusted up to the index checkpoint, so the
+     * recovery scan can select a commit log file that is older than the dispatch offset, and that file has to be
+     * replayed from its beginning to rebuild the index. Starting at the dispatch offset would either read past the
+     * end of the selected mapped file or leave part of the index unbuilt, so acceleration is not used in that case.
+     */
+    private boolean canUseAcceleratedRecovery() {
+        MessageStoreConfig config = this.defaultMessageStore.getMessageStoreConfig();
+        if (!config.isEnableAcceleratedRecovery()) {
+            return false;
+        }
+        if (config.isMessageIndexEnable() && config.isMessageIndexSafe()) {
+            log.info("Skip accelerated recovery because messageIndexSafe is enabled, "
+                + "the selected commit log file will be replayed from the beginning");
+            return false;
+        }
+        return true;
     }
 
     private boolean isMappedFileMatchedRecover(final MappedFile mappedFile,
