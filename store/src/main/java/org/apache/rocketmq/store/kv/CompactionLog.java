@@ -704,54 +704,109 @@ public class CompactionLog {
         putEndMessage(compacting.getLog());
     }
 
+    /**
+     * Replaces the live log and consume queue files of {@code current} with the compacted files from
+     * {@code newLog}, while preserving any files appended or rolled by concurrent writers during
+     * compaction preparation.
+     *
+     * <p>Preparation (renaming replaced files and moving finished compacted files to the parent
+     * directories) is intentionally completed before acquiring the locks. The short critical section
+     * then acquires {@code putMessageLock} followed by {@code readMessageLock} to snapshot the final
+     * live files and publish the log and consume queue lists together. Replaced files are destroyed
+     * only after both locks are released so disk I/O never blocks writers or readers.
+     *
+     * @param mappedFileList files to be replaced in the live log
+     * @param current current live topic-partition log
+     * @param newLog temporary log holding the compacted output
+     */
     protected void replaceFiles(List<MappedFile> mappedFileList, TopicPartitionLog current,
         TopicPartitionLog newLog) {
 
         MappedFileQueue dest = current.getLog();
         MappedFileQueue src = newLog.getLog();
+        SparseConsumeQueue currentCq = current.getCQ();
+        SparseConsumeQueue newCq = newLog.getCQ();
+        MappedFileQueue currentCqQueue = currentCq.getMappedFileQueue();
+        MappedFileQueue newCqQueue = newCq.getMappedFileQueue();
 
         long beginTime = System.nanoTime();
-//        List<String> fileNameToReplace = mappedFileList.stream()
-//            .map(m -> m.getFile().getName())
-//            .collect(Collectors.toList());
+        // Snapshot the input because callers may pass the live mapped file list itself.
+        List<MappedFile> filesToReplace = Lists.newArrayList(mappedFileList);
 
         List<String> fileNameToReplace = dest.getMappedFiles().stream()
-            .filter(mappedFileList::contains)
+            .filter(filesToReplace::contains)
             .map(mf -> mf.getFile().getName())
             .collect(Collectors.toList());
+        List<MappedFile> cqFilesToReplace = currentCqQueue.getMappedFiles().stream()
+            .filter(m -> fileNameToReplace.contains(m.getFile().getName()))
+            .collect(Collectors.toList());
 
-        mappedFileList.forEach(MappedFile::renameToDelete);
+        // File-system operations are performed outside the locks.
+        filesToReplace.forEach(MappedFile::renameToDelete);
+        cqFilesToReplace.forEach(MappedFile::renameToDelete);
+        moveFilesToParent(src, "log");
+        moveFilesToParent(newCqQueue, "consume queue");
 
-        src.getMappedFiles().forEach(mappedFile -> {
-            try {
-                mappedFile.flush(0);
-                mappedFile.moveToParent();
-            } catch (IOException e) {
-                log.error("move file {} to parent directory exception: ", mappedFile.getFileName());
-            }
-        });
-
-        dest.getMappedFiles().stream()
-            .filter(m -> !mappedFileList.contains(m))
-            .forEach(m -> src.getMappedFiles().add(m));
-
-        readMessageLock.lock();
+        List<MappedFile> filesToDestroy = Lists.newArrayList();
+        putMessageLock.lock();
         try {
-            mappedFileList.forEach(mappedFile -> mappedFile.destroy(1000));
+            readMessageLock.lock();
+            try {
+                // Writers are excluded here, so all files appended or rolled during compaction
+                // preparation are visible in the live lists and must be kept.
+                List<MappedFile> finalLogFiles = Lists.newArrayList(src.getMappedFiles());
+                for (MappedFile liveFile : dest.getMappedFiles()) {
+                    if (filesToReplace.contains(liveFile)) {
+                        filesToDestroy.add(liveFile);
+                    } else {
+                        finalLogFiles.add(liveFile);
+                    }
+                }
 
-            dest.getMappedFiles().clear();
-            dest.getMappedFiles().addAll(src.getMappedFiles());
-            src.getMappedFiles().clear();
+                List<MappedFile> finalCqFiles = Lists.newArrayList(newCqQueue.getMappedFiles());
+                for (MappedFile liveFile : currentCqQueue.getMappedFiles()) {
+                    if (cqFilesToReplace.contains(liveFile)) {
+                        filesToDestroy.add(liveFile);
+                    } else {
+                        finalCqFiles.add(liveFile);
+                    }
+                }
 
-            replaceCqFiles(getCQ(), newLog.getCQ(), fileNameToReplace);
+                // Publish both live lists inside the same critical section so writers and readers
+                // never observe an empty log or consume queue in between clear() and addAll().
+                dest.getMappedFiles().clear();
+                dest.getMappedFiles().addAll(finalLogFiles);
+                src.getMappedFiles().clear();
 
-            log.info("replace file elapsed {} milliseconds",
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - beginTime));
+                currentCqQueue.getMappedFiles().clear();
+                currentCqQueue.getMappedFiles().addAll(finalCqFiles);
+                newCqQueue.getMappedFiles().clear();
+
+                currentCq.refresh();
+            } finally {
+                readMessageLock.unlock();
+            }
         } finally {
-            readMessageLock.unlock();
+            putMessageLock.unlock();
         }
+
+        // Destroy replaced files after releasing the locks to avoid holding the put lock during I/O.
+        filesToDestroy.forEach(mappedFile -> mappedFile.destroy(1000));
+        log.info("replace file elapsed {} milliseconds",
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - beginTime));
     }
 
+    /**
+     * Replaces the live consume queue files of {@code currentBcq} with the compacted files from
+     * {@code compactionBcq} while preserving files created by concurrent writers.
+     *
+     * <p>This is an independent entry point that acquires {@code putMessageLock} followed by
+     * {@code readMessageLock} itself; callers must not invoke it while already holding either lock.
+     *
+     * @param currentBcq current live consume queue
+     * @param compactionBcq temporary consume queue holding the compacted output
+     * @param fileNameToReplace names of the log files being replaced
+     */
     protected void replaceCqFiles(SparseConsumeQueue currentBcq, SparseConsumeQueue compactionBcq,
         List<String> fileNameToReplace) {
         long beginTime = System.nanoTime();
@@ -762,28 +817,48 @@ public class CompactionLog {
             fileNameToReplace.contains(m.getFile().getName())).collect(Collectors.toList());
 
         fileListToDelete.forEach(MappedFile::renameToDelete);
-        compactMq.getMappedFiles().forEach(mappedFile -> {
+        moveFilesToParent(compactMq, "consume queue");
+
+        List<MappedFile> filesToDestroy = Lists.newArrayList();
+        putMessageLock.lock();
+        try {
+            readMessageLock.lock();
+            try {
+                List<MappedFile> finalFiles = Lists.newArrayList(compactMq.getMappedFiles());
+                for (MappedFile liveFile : currentMq.getMappedFiles()) {
+                    if (fileListToDelete.contains(liveFile)) {
+                        filesToDestroy.add(liveFile);
+                    } else {
+                        finalFiles.add(liveFile);
+                    }
+                }
+
+                currentMq.getMappedFiles().clear();
+                currentMq.getMappedFiles().addAll(finalFiles);
+                compactMq.getMappedFiles().clear();
+                currentBcq.refresh();
+            } finally {
+                readMessageLock.unlock();
+            }
+        } finally {
+            putMessageLock.unlock();
+        }
+
+        filesToDestroy.forEach(mappedFile -> mappedFile.destroy(1000));
+        log.info("replace consume queue file elapsed {} millsecs.",
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - beginTime));
+    }
+
+    private void moveFilesToParent(MappedFileQueue queue, String fileType) {
+        queue.getMappedFiles().forEach(mappedFile -> {
             try {
                 mappedFile.flush(0);
                 mappedFile.moveToParent();
             } catch (IOException e) {
-                log.error("move consume queue file {} to parent directory exception: ", mappedFile.getFileName(), e);
+                log.error("move {} file {} to parent directory exception: ", fileType,
+                    mappedFile.getFileName(), e);
             }
         });
-
-        currentMq.getMappedFiles().stream()
-            .filter(m -> !fileListToDelete.contains(m))
-            .forEach(m -> compactMq.getMappedFiles().add(m));
-
-        fileListToDelete.forEach(mappedFile -> mappedFile.destroy(1000));
-
-        currentMq.getMappedFiles().clear();
-        currentMq.getMappedFiles().addAll(compactMq.getMappedFiles());
-        compactMq.getMappedFiles().clear();
-
-        currentBcq.refresh();
-        log.info("replace consume queue file elapsed {} millsecs.",
-            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - beginTime));
     }
 
     public MappedFileQueue getLog() {
