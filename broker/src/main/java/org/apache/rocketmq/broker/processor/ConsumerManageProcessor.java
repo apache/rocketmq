@@ -22,6 +22,7 @@ import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.broker.offset.ConsumerOffsetManager;
 import org.apache.rocketmq.common.constant.LoggerName;
+import org.apache.rocketmq.common.lite.LiteUtil;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.remoting.common.RemotingHelper;
@@ -181,6 +182,13 @@ public class ConsumerManageProcessor implements NettyRequestProcessor {
         if (offset == null) {
             response.setCode(ResponseCode.INVALID_PARAMETER);
             response.setRemark("Offset is null, topic is " + topic);
+            return response;
+        }
+
+        // A LiteTopic offset only lives on queue 0, reject it here instead of failing in the offset manager.
+        if (LiteUtil.isLiteTopicQueue(topic) && queueId != 0) {
+            response.setCode(ResponseCode.INVALID_PARAMETER);
+            response.setRemark("LiteTopic offset only lives on queue 0, queueId is " + queueId);
             return response;
         }
 

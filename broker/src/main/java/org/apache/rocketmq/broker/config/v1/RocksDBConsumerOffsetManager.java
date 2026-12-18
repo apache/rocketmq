@@ -35,7 +35,6 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.BrokerPathConfigHelper;
 import org.apache.rocketmq.broker.offset.ConsumerOffsetManager;
-import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.ThreadFactoryImpl;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.constant.LoggerName;
@@ -149,7 +148,7 @@ public class RocksDBConsumerOffsetManager extends ConsumerOffsetManager {
         String topicAtGroup = new String(key, DataConverter.CHARSET_UTF8);
         RocksDBOffsetSerializeWrapper wrapper = JSON.parseObject(body, RocksDBOffsetSerializeWrapper.class);
 
-        this.offsetTable.put(topicAtGroup, wrapper.getOffsetTable());
+        this.offsetTable.put(topicAtGroup, inlineQueueOffsets(topicAtGroup, wrapper.getOffsetTable()));
         log.info("load exist local offset, {}, {}", topicAtGroup, wrapper.getOffsetTable());
     }
 
@@ -202,7 +201,7 @@ public class RocksDBConsumerOffsetManager extends ConsumerOffsetManager {
     @Override
     public void commitOffset(String clientHost, String group, String topic, int queueId, long offset) {
         String key = topic + TOPIC_GROUP_SEPARATOR + group;
-        if (updateOffsetInMemory(clientHost, key, topic, queueId, offset)) {
+        if (updateOffsetInMemory(clientHost, key, queueId, offset)) {
             registerIncrementalWrite(key);
         }
         updateDataVersionByStep();
@@ -211,7 +210,7 @@ public class RocksDBConsumerOffsetManager extends ConsumerOffsetManager {
     @Override
     public void assignResetOffset(String topic, String group, int queueId, long offset) {
         super.assignResetOffset(topic, group, queueId, offset);
-        if (StringUtils.isNotEmpty(topic) && StringUtils.isNotEmpty(group) && queueId >= 0 && offset >= 0) {
+        if (isValidResetOffset(topic, group, queueId, offset)) {
             registerIncrementalWrite(topic + TOPIC_GROUP_SEPARATOR + group);
         }
     }
@@ -221,7 +220,7 @@ public class RocksDBConsumerOffsetManager extends ConsumerOffsetManager {
         ConcurrentMap<Integer, Long> offsets = this.offsetTable.get(topic + TOPIC_GROUP_SEPARATOR + srcGroup);
         if (offsets != null) {
             String key = topic + TOPIC_GROUP_SEPARATOR + destGroup;
-            this.offsetTable.put(key, new ConcurrentHashMap<>(offsets));
+            this.offsetTable.put(key, inlineQueueOffsets(key, new ConcurrentHashMap<>(offsets)));
             registerIncrementalWrite(key);
         }
     }
@@ -232,10 +231,10 @@ public class RocksDBConsumerOffsetManager extends ConsumerOffsetManager {
         }
     }
 
-    private boolean updateOffsetInMemory(String clientHost, String key, String topic, int queueId, long offset) {
+    private boolean updateOffsetInMemory(String clientHost, String key, int queueId, long offset) {
         ConcurrentMap<Integer, Long> map = this.offsetTable.get(key);
         if (null == map) {
-            ConcurrentMap<Integer, Long> newMap = MixAll.isLmq(topic) ? new ConcurrentHashMap<>(1, 1.0F) : new ConcurrentHashMap<>();
+            ConcurrentMap<Integer, Long> newMap = newQueueOffsets(key);
             newMap.put(queueId, offset);
             map = this.offsetTable.putIfAbsent(key, newMap);
             if (map == null) {

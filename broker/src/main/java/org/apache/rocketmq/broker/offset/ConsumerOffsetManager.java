@@ -35,6 +35,7 @@ import org.apache.rocketmq.common.ConfigManager;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.constant.LoggerName;
+import org.apache.rocketmq.common.lite.LiteUtil;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.remoting.protocol.DataVersion;
@@ -206,7 +207,7 @@ public class ConsumerOffsetManager extends ConfigManager {
     private void commitOffset(final String clientHost, final String key, final int queueId, final long offset) {
         ConcurrentMap<Integer, Long> map = this.offsetTable.get(key);
         if (null == map) {
-            map = new ConcurrentHashMap<>(2);
+            map = newQueueOffsets(key);
             map.put(queueId, offset);
             this.offsetTable.put(key, map);
         } else {
@@ -319,10 +320,69 @@ public class ConsumerOffsetManager extends ConfigManager {
 
     public void setOffsetTable(ConcurrentMap<String, ConcurrentMap<Integer, Long>> offsetTable) {
         this.offsetTable = offsetTable;
+        inlineOffsetTable();
     }
 
     public ConcurrentMap<String, ConcurrentMap<Integer, Long>> getPullOffsetTable() {
         return pullOffsetTable;
+    }
+
+    /**
+     * Creates the queue-offset container of one topic@group key. LiteTopic keys get the inlined
+     * single-queue container, every other key keeps a ConcurrentHashMap.
+     */
+    protected static ConcurrentMap<Integer, Long> newQueueOffsets(String topicAtGroup) {
+        return isLiteTopicKey(topicAtGroup) ? new SingleQueueOffsetMap() : new ConcurrentHashMap<>(2);
+    }
+
+    /**
+     * Replaces the queue-offset container of a LiteTopic key with the inlined single-queue container
+     * when the key only holds queue 0, and returns any other container as is.
+     *
+     * <p>An offset the inlined layout cannot represent keeps the original container instead of
+     * failing the load; writes still fail fast.
+     */
+    protected static ConcurrentMap<Integer, Long> inlineQueueOffsets(String topicAtGroup,
+        ConcurrentMap<Integer, Long> offsets) {
+        if (offsets == null || offsets instanceof SingleQueueOffsetMap
+            || !isLiteTopicKey(topicAtGroup) || !isQueueZeroOnly(offsets)) {
+            return offsets;
+        }
+        try {
+            return new SingleQueueOffsetMap(offsets);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            LOG.warn("Keep the queue-offset container of {} as is, it holds an offset the inlined layout "
+                + "cannot represent: {}", topicAtGroup, e.getMessage());
+            return offsets;
+        }
+    }
+
+    /**
+     * Inlines every LiteTopic container currently held by the offset table.
+     */
+    public void inlineOffsetTable() {
+        this.offsetTable.replaceAll((topicAtGroup, offsets) -> inlineQueueOffsets(topicAtGroup, offsets));
+    }
+
+    /**
+     * Merges externally supplied offsets into the offset table, inlining the LiteTopic containers on
+     * the way in.
+     */
+    public void mergeOffsetTable(Map<String, ? extends ConcurrentMap<Integer, Long>> source) {
+        if (source == null) {
+            return;
+        }
+        source.forEach((topicAtGroup, offsets) ->
+            this.offsetTable.put(topicAtGroup, inlineQueueOffsets(topicAtGroup, offsets)));
+    }
+
+    private static boolean isLiteTopicKey(String topicAtGroup) {
+        return LiteUtil.isLiteTopicQueue(topicAtGroup)
+            && topicAtGroup.lastIndexOf(TOPIC_GROUP_SEPARATOR) > 0;
+    }
+
+    private static boolean isQueueZeroOnly(Map<Integer, Long> offsets) {
+        return offsets.isEmpty() || offsets.size() == 1 && offsets.containsKey(0);
     }
 
     public Map<Integer, Long> queryMinOffsetInAllGroup(final String topic, final String filterGroups) {
@@ -363,7 +423,8 @@ public class ConsumerOffsetManager extends ConfigManager {
     public void cloneOffset(final String srcGroup, final String destGroup, final String topic) {
         ConcurrentMap<Integer, Long> offsets = this.offsetTable.get(topic + TOPIC_GROUP_SEPARATOR + srcGroup);
         if (offsets != null) {
-            this.offsetTable.put(topic + TOPIC_GROUP_SEPARATOR + destGroup, new ConcurrentHashMap<>(offsets));
+            String destKey = topic + TOPIC_GROUP_SEPARATOR + destGroup;
+            this.offsetTable.put(destKey, inlineQueueOffsets(destKey, new ConcurrentHashMap<>(offsets)));
         }
     }
 
@@ -426,8 +487,13 @@ public class ConsumerOffsetManager extends ConfigManager {
             "offsetTable={}, resetOffsetTable={}, pullOffsetTable={}", group, clearOffset, clearReset, clearPull);
     }
 
+    protected static boolean isValidResetOffset(String topic, String group, int queueId, long offset) {
+        return !Strings.isNullOrEmpty(topic) && !Strings.isNullOrEmpty(group) && queueId >= 0 && offset >= 0
+            && (queueId == 0 || !LiteUtil.isLiteTopicQueue(topic));
+    }
+
     public void assignResetOffset(String topic, String group, int queueId, long offset) {
-        if (Strings.isNullOrEmpty(topic) || Strings.isNullOrEmpty(group) || queueId < 0 || offset < 0) {
+        if (!isValidResetOffset(topic, group, queueId, offset)) {
             LOG.warn("Illegal arguments when assigning reset offset. Topic={}, group={}, queueId={}, offset={}",
                 topic, group, queueId, offset);
             return;
@@ -441,7 +507,7 @@ public class ConsumerOffsetManager extends ConfigManager {
         // 1, currentOffsetMap might be null if there is no previous records;
         // 2, Our overriding here may get overridden by the client instantly in concurrent cases; But it still makes
         // sense in cases like clients are offline.
-        offsetTable.computeIfAbsent(key, k -> Maps.newConcurrentMap()).put(queueId, offset);
+        offsetTable.computeIfAbsent(key, k -> newQueueOffsets(key)).put(queueId, offset);
     }
 
     public boolean hasOffsetReset(String topic, String group, int queueId) {
