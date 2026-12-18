@@ -268,15 +268,18 @@ public class MappedFileQueue implements Swappable {
     }
 
     public boolean doLoad(List<File> files) {
-        // ascending order
-        files.sort(Comparator.comparing(File::getName));
+        // Older stores can contain offsets written with different locale-specific digits.
+        files = new ArrayList<>(files);
+        files.removeIf(File::isDirectory);
+        try {
+            files.sort(Comparator.comparingLong(file -> Long.parseLong(file.getName())));
+        } catch (NumberFormatException e) {
+            log.error("Invalid mapped file name in {}", storePath, e);
+            return false;
+        }
 
         for (int i = 0; i < files.size(); i++) {
             File file = files.get(i);
-            if (file.isDirectory()) {
-                continue;
-            }
-
             if (file.length() == 0 && i == files.size() - 1) {
                 boolean ok = file.delete();
                 log.warn("{} size is 0, auto delete. is_ok: {}", file, ok);
