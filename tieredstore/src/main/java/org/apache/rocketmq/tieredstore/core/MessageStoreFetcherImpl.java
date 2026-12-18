@@ -193,6 +193,12 @@ public class MessageStoreFetcherImpl implements MessageStoreFetcher {
         return fetcherCache;
     }
 
+    @Override
+    public void invalidateTopic(String topic) {
+        String prefix = topic + "@";
+        fetcherCache.asMap().keySet().removeIf(key -> key.startsWith(prefix));
+    }
+
     protected void putMessageToCache(FlatMessageFile flatFile, long offset, SelectBufferResult result) {
         MessageQueue mq = flatFile.getMessageQueue();
         this.fetcherCache.put(String.format(CACHE_KEY_FORMAT, mq.getTopic(), mq.getQueueId(), offset), result);
@@ -266,6 +272,11 @@ public class MessageStoreFetcherImpl implements MessageStoreFetcher {
                     log.warn("MessageFetcher prefetch message then put to cache failed, result={}, " +
                             "topic={}, queue={}, queue offset={}, batch size={}",
                         result.getStatus(), mq.getTopic(), mq.getQueueId(), queueOffset, batchSize);
+                    return -1L;
+                }
+                if (flatFileStore.getFlatFile(mq) != flatFile) {
+                    log.info("MessageFetcher prefetch result discarded, topic was deleted or recreated, " +
+                            "topic={}, queue={}, queue offset={}", mq.getTopic(), mq.getQueueId(), queueOffset);
                     return -1L;
                 }
                 List<Long> offsetList = result.getMessageQueueOffset();

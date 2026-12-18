@@ -535,6 +535,7 @@ public class TieredMessageStore extends AbstractPluginMessageStore {
             metadataStore.iterateQueue(topic, queueMetadata -> {
                 flatFileStore.destroyFile(queueMetadata.getQueue());
             });
+            fetcher.invalidateTopic(topic);
             metadataStore.deleteTopic(topic);
             log.info("TieredMessageStore#deleteTopics, delete topic success, topic={}", topic);
         }
