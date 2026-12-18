@@ -17,6 +17,7 @@
 package org.apache.rocketmq.tieredstore.common;
 
 import java.util.Arrays;
+import java.util.Locale;
 
 public enum FileSegmentType {
 
@@ -34,6 +35,10 @@ public enum FileSegmentType {
 
     public int getCode() {
         return code;
+    }
+
+    public String getLowerCaseName() {
+        return name().toLowerCase(Locale.ROOT);
     }
 
     public static FileSegmentType valueOf(int fileType) {
