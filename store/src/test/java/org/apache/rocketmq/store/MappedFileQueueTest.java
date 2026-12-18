@@ -69,6 +69,42 @@ public class MappedFileQueueTest {
     }
 
     @Test
+    public void testLoadDeletesTrailingEmptyFileWithNonNumericName() throws IOException {
+        File dir = new File(storePath, "emptyTail");
+        Files.createDirectories(dir.toPath());
+        Files.write(new File(dir, UtilAll.offset2FileName(0)).toPath(), new byte[1024]);
+        File empty = new File(dir, "zzz.tmp");
+        Files.createFile(empty.toPath());
+
+        MappedFileQueue queue = new MappedFileQueue(dir.getPath(), 1024, null);
+        try {
+            assertThat(queue.load()).isTrue();
+            assertThat(queue.getMappedFiles()).hasSize(1);
+            assertThat(empty).doesNotExist();
+        } finally {
+            queue.destroy();
+        }
+    }
+
+    @Test
+    public void testLoadRejectsEmptyFileBetweenSegments() throws IOException {
+        File dir = new File(storePath, "emptyMiddle");
+        Files.createDirectories(dir.toPath());
+        Files.write(new File(dir, UtilAll.offset2FileName(0)).toPath(), new byte[1024]);
+        File empty = new File(dir, UtilAll.offset2FileName(1024));
+        Files.createFile(empty.toPath());
+        Files.write(new File(dir, UtilAll.offset2FileName(2048)).toPath(), new byte[1024]);
+
+        MappedFileQueue queue = new MappedFileQueue(dir.getPath(), 1024, null);
+        try {
+            assertThat(queue.load()).isFalse();
+            assertThat(empty).exists();
+        } finally {
+            queue.destroy();
+        }
+    }
+
+    @Test
     public void testGetLastMappedFile() {
         final String fixedMsg = "0123456789abcdef";
 

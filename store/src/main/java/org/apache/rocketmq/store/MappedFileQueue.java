@@ -22,10 +22,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.ListIterator;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
 import org.apache.rocketmq.common.BoundaryType;
@@ -269,18 +272,28 @@ public class MappedFileQueue implements Swappable {
 
     public boolean doLoad(List<File> files) {
         // Older stores can contain offsets written with different locale-specific digits.
-        files = new ArrayList<>(files);
-        files.removeIf(File::isDirectory);
-        try {
-            files.sort(Comparator.comparingLong(file -> Long.parseLong(file.getName())));
-        } catch (NumberFormatException e) {
-            log.error("Invalid mapped file name in {}", storePath, e);
-            return false;
+        Map<File, Long> offsets = new HashMap<>();
+        List<File> sortedFiles = new ArrayList<>(files.size());
+        for (File file : files) {
+            if (file.isDirectory()) {
+                continue;
+            }
+            try {
+                offsets.put(file, Long.parseLong(file.getName()));
+            } catch (NumberFormatException e) {
+                // The old loader deleted a trailing empty file before parsing its name.
+                if (file.length() != 0 || !file.equals(Collections.max(files, Comparator.comparing(File::getName)))) {
+                    log.error("Invalid mapped file name: {}", file, e);
+                    return false;
+                }
+            }
+            sortedFiles.add(file);
         }
+        sortedFiles.sort(Comparator.comparing(offsets::get, Comparator.nullsLast(Comparator.naturalOrder())));
 
-        for (int i = 0; i < files.size(); i++) {
-            File file = files.get(i);
-            if (file.length() == 0 && i == files.size() - 1) {
+        for (int i = 0; i < sortedFiles.size(); i++) {
+            File file = sortedFiles.get(i);
+            if (file.length() == 0 && i == sortedFiles.size() - 1) {
                 boolean ok = file.delete();
                 log.warn("{} size is 0, auto delete. is_ok: {}", file, ok);
                 continue;
