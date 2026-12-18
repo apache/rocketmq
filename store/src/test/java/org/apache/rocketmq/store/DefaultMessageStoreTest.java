@@ -61,6 +61,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
@@ -987,6 +988,43 @@ public class DefaultMessageStoreTest {
         assertTrue(putMessageResult.getPutMessageStatus() == PutMessageStatus.MESSAGE_ILLEGAL);
 
         messageStoreConfig.setMaxMessageSize(originMaxMessageSize);
+    }
+
+    @Test
+    public void testDeleteTopicReleasesPutStatsAndPreservesTotals() {
+        StoreStatsService stats = messageStore.getStoreStatsService();
+        byte[] body = storeMessage.getBytes();
+        assertTrue(messageStore.putMessage(buildMessage(body, "retained")).isOk());
+        assertTrue(messageStore.putMessage(buildMessage(body, messageTopic)).isOk());
+        StoreTestUtil.waitCommitLogReput(getDefaultMessageStore());
+        LongAdder count = stats.getPutMessageTopicTimesTotal().get(messageTopic);
+        LongAdder size = stats.getPutMessageTopicSizeTotal().get(messageTopic);
+        long bytes = stats.getPutMessageSizeTotal();
+
+        assertEquals(1, messageStore.deleteTopics(Sets.newHashSet(messageTopic)));
+        assertThat(stats.getPutMessageTopicTimesTotal()).containsOnlyKeys("retained");
+        assertThat(stats.getPutMessageTopicSizeTotal()).containsOnlyKeys("retained");
+        assertEquals(2, stats.getPutMessageTimesTotal());
+        assertEquals(bytes, stats.getPutMessageSizeTotal());
+
+        // An in-flight update must count towards broker totals only.
+        count.increment();
+        size.add(100);
+        assertEquals(3, stats.getPutMessageTimesTotal());
+        assertEquals(bytes + 100, stats.getPutMessageSizeTotal());
+        assertEquals(0, stats.getSinglePutMessageTopicTimesTotal(messageTopic).sum());
+        assertEquals(0, stats.getSinglePutMessageTopicSizeTotal(messageTopic).sum());
+    }
+
+    @Test
+    public void testKeepTopicPutStatsWhenAutoDeleteDisabled() {
+        getDefaultMessageStore().getBrokerConfig().setAutoDeleteUnusedStats(false);
+        assertTrue(messageStore.putMessage(buildMessage(storeMessage.getBytes(), messageTopic)).isOk());
+        StoreTestUtil.waitCommitLogReput(getDefaultMessageStore());
+        assertEquals(1, messageStore.deleteTopics(Sets.newHashSet(messageTopic)));
+        StoreStatsService stats = messageStore.getStoreStatsService();
+        assertThat(stats.getPutMessageTopicTimesTotal()).containsKey(messageTopic);
+        assertThat(stats.getPutMessageTopicSizeTotal()).containsKey(messageTopic);
     }
 
     @Test
