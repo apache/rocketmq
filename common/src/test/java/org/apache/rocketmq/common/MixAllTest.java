@@ -22,6 +22,8 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.net.InetAddress;
 import java.util.List;
+import java.util.Locale;
+import java.util.Properties;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.Test;
 
@@ -122,6 +124,26 @@ public class MixAllTest {
 
             adjusted = MixAll.adjustConfigForPlatform(null);
             assertThat(adjusted).isNull();
+        }
+    }
+
+    @Test
+    public void testProperties2ObjectWithTurkishDefaultLocale() {
+        Locale originalLocale = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+
+            Properties properties = new Properties();
+            properties.setProperty("isolateLogEnable", "true");
+            properties.setProperty("initPopOffsetByCheckMsgInMem", "false");
+
+            BrokerConfig brokerConfig = new BrokerConfig();
+            MixAll.properties2Object(properties, brokerConfig);
+
+            assertThat(brokerConfig.isIsolateLogEnable()).isTrue();
+            assertThat(brokerConfig.isInitPopOffsetByCheckMsgInMem()).isFalse();
+        } finally {
+            Locale.setDefault(originalLocale);
         }
     }
 }
