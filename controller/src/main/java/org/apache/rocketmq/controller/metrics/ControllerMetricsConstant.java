@@ -17,6 +17,7 @@
 
 package org.apache.rocketmq.controller.metrics;
 
+import java.util.Locale;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
 
 public class ControllerMetricsConstant {
@@ -113,7 +114,7 @@ public class ControllerMetricsConstant {
         TIMEOUT;
 
         public String getLowerCaseName() {
-            return this.name().toLowerCase();
+            return this.name().toLowerCase(Locale.ROOT);
         }
     }
 
@@ -121,7 +122,7 @@ public class ControllerMetricsConstant {
         APPEND;
 
         public String getLowerCaseName() {
-            return this.name().toLowerCase();
+            return this.name().toLowerCase(Locale.ROOT);
         }
     }
 
@@ -131,7 +132,7 @@ public class ControllerMetricsConstant {
         TIMEOUT;
 
         public String getLowerCaseName() {
-            return this.name().toLowerCase();
+            return this.name().toLowerCase(Locale.ROOT);
         }
     }
 
@@ -141,7 +142,7 @@ public class ControllerMetricsConstant {
         NO_MASTER_ELECTED;
 
         public String getLowerCaseName() {
-            return this.name().toLowerCase();
+            return this.name().toLowerCase(Locale.ROOT);
         }
     }
 
