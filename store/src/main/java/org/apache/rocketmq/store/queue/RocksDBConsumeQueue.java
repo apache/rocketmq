@@ -233,40 +233,48 @@ public class RocksDBConsumeQueue implements ConsumeQueueInterface {
      */
     @Override
     public long estimateMessageCount(long from, long to, MessageFilter filter) {
-
-        Pair<CqUnit, Long> fromUnit = getCqUnitAndStoreTime(from);
-        if (fromUnit == null || from >= to) {
+        to = Math.min(to, getMaxOffsetInQueue());
+        if (from >= to || getCqUnitAndStoreTime(from) == null) {
             return -1L;
         }
 
-        if (to > getMaxOffsetInQueue()) {
-            to = getMaxOffsetInQueue();
+        int sampleLimit = (int) Math.min(to - from, messageStoreConfig.getMaxConsumeQueueScan());
+        int matchLimit = messageStoreConfig.getSampleCountThreshold();
+        int batchSize = Math.min(sampleLimit, matchLimit);
+        if (batchSize <= 0) {
+            return -1L;
         }
 
         int sampleCount = 0;
-        int sampleTotal = Math.min((int) (to - from), messageStoreConfig.getMaxConsumeQueueScan());
-
         int matchCount = 0;
-        int matchTotal = messageStoreConfig.getSampleCountThreshold();
-
+        ReferredIterator<CqUnit> iterator = null;
         try {
-            ReferredIterator<CqUnit> iterator = this.iterateFrom(from, matchTotal);
-            while (iterator != null && iterator.hasNext() && sampleCount++ < sampleTotal) {
+            iterator = iterateFrom(from, batchSize);
+            while (iterator != null && sampleCount < sampleLimit && iterator.hasNext()) {
                 CqUnit cqUnit = iterator.next();
-                if (filter.isMatchedByConsumeQueue(
-                    cqUnit.getTagsCode(), cqUnit.getCqExtUnit())) {
-                    if (++matchCount > matchTotal) {
-                        sampleTotal = sampleCount;
-                        break;
-                    }
+                if (cqUnit == null) {
+                    return -1L;
+                }
+                sampleCount++;
+                if (filter.isMatchedByConsumeQueue(cqUnit.getTagsCode(), cqUnit.getCqExtUnit())
+                    && ++matchCount > matchLimit) {
+                    break;
                 }
             }
         } catch (Throwable t) {
             log.error("EstimateLag error, from={}, to={}", from, to, t);
+            return -1L;
+        } finally {
+            if (iterator != null) {
+                iterator.release();
+            }
         }
 
-        long result = sampleTotal == 0 ? 0 :
-            (long) ((to - from) * (matchCount / (sampleTotal * 1.0)));
+        if (sampleCount == 0) {
+            return -1L;
+        }
+        // A non-reusable iterator may exhaust its batch before reaching the scan limit.
+        long result = (long) ((double) (to - from) * matchCount / sampleCount);
 
         if (log.isTraceEnabled()) {
             log.trace("EstimateLag, topic={}, queueId={}, offset={}-{}, total={}, hit rate={}/{}({}%), result={}",
@@ -312,7 +320,7 @@ public class RocksDBConsumeQueue implements ConsumeQueueInterface {
         long minCqOffset = getMinOffsetInQueue();
         long maxCqOffset = getMaxOffsetInQueue();
         if (startIndex >= minCqOffset && startIndex < maxCqOffset) {
-            int num = Math.min((int)(maxCqOffset - startIndex), count);
+            int num = (int) Math.min(maxCqOffset - startIndex, count);
             return iterateFrom0(startIndex, num, maxCqOffset);
         }
         return null;
