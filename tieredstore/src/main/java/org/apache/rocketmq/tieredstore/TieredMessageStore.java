@@ -33,6 +33,7 @@ import java.util.function.Supplier;
 import org.apache.rocketmq.common.BoundaryType;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.Pair;
+import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageQueue;
 import org.apache.rocketmq.common.topic.TopicValidator;
 import org.apache.rocketmq.store.GetMessageResult;
@@ -433,6 +434,19 @@ public class TieredMessageStore extends AbstractPluginMessageStore {
     @Override
     public CompletableFuture<QueryMessageResult> queryMessageAsync(String topic, String key,
         int maxNum, long begin, long end) {
+        return queryMessageAsync(topic, key, maxNum, begin, end,
+            () -> next.queryMessage(topic, key, maxNum, begin, end), null);
+    }
+
+    @Override
+    public CompletableFuture<QueryMessageResult> queryMessageAsync(String topic, String key, int maxNum, long begin,
+        long end, String indexType, String lastKey) {
+        return queryMessageAsync(topic, key, maxNum, begin, end,
+            () -> next.queryMessage(topic, key, maxNum, begin, end, indexType, lastKey), indexType);
+    }
+
+    private CompletableFuture<QueryMessageResult> queryMessageAsync(String topic, String key, int maxNum, long begin,
+        long end, Supplier<QueryMessageResult> nextQuerySupplier, String indexType) {
         long earliestTimeInNextStore = next.getEarliestMessageTime();
         if (earliestTimeInNextStore <= 0) {
             log.warn("TieredMessageStore#queryMessageAsync, get earliest message time in next store failed, earliestTime={}", earliestTimeInNextStore);
@@ -440,12 +454,13 @@ public class TieredMessageStore extends AbstractPluginMessageStore {
         boolean isForce = storeConfig.getTieredStorageLevel() == MessageStoreConfig.TieredStorageLevel.FORCE;
         QueryMessageResult result = end < earliestTimeInNextStore || isForce ?
             new QueryMessageResult() :
-            next.queryMessage(topic, key, maxNum, begin, end);
+            nextQuerySupplier.get();
         int resultSize = result.getMessageBufferList().size();
         if (resultSize < maxNum && begin < earliestTimeInNextStore || isForce) {
             Stopwatch stopwatch = Stopwatch.createStarted();
+            long queryEnd = isForce ? end : Math.min(end, earliestTimeInNextStore);
             try {
-                return fetcher.queryMessageAsync(topic, key, maxNum - resultSize, begin, isForce ? end : earliestTimeInNextStore)
+                return fetcher.queryMessageAsync(topic, key, maxNum - resultSize, begin, queryEnd)
                     .thenApply(tieredStoreResult -> {
                         Attributes latencyAttributes = TieredStoreMetricsManager.newAttributesBuilder()
                             .put(TieredStoreMetricsConstant.LABEL_OPERATION, TieredStoreMetricsConstant.OPERATION_API_QUERY_MESSAGE)
@@ -453,44 +468,22 @@ public class TieredMessageStore extends AbstractPluginMessageStore {
                             .build();
                         TieredStoreMetricsManager.apiLatency.record(stopwatch.elapsed(TimeUnit.MILLISECONDS), latencyAttributes);
                         for (SelectMappedBufferResult msg : tieredStoreResult.getMessageMapedList()) {
+                            long storeTimestamp = msg.getByteBuffer().getLong(
+                                MessageDecoder.MESSAGE_STORE_TIMESTAMP_POSITION);
+                            if (storeTimestamp > queryEnd) {
+                                msg.release();
+                                continue;
+                            }
                             result.addMessage(msg);
                         }
                         return result;
                     });
             } catch (Exception e) {
-                log.error("TieredMessageStore#queryMessageAsync, query message in tiered store failed, topic={}, key={}", topic, key, e);
-                return CompletableFuture.completedFuture(result);
-            }
-        }
-        return CompletableFuture.completedFuture(result);
-    }
-
-    @Override
-    public CompletableFuture<QueryMessageResult> queryMessageAsync(String topic, String key, int maxNum, long begin, long end, String indexType, String lastKey) {
-        long earliestTimeInNextStore = next.getEarliestMessageTime();
-        if (earliestTimeInNextStore <= 0) {
-            log.warn("TieredMessageStore#queryMessageAsync, get earliest message time in next store failed, earliestTime={}", earliestTimeInNextStore);
-        }
-        boolean isForce = storeConfig.getTieredStorageLevel() == MessageStoreConfig.TieredStorageLevel.FORCE;
-        QueryMessageResult result = end < earliestTimeInNextStore || isForce ? new QueryMessageResult() : next.queryMessage(topic, key, maxNum, begin, end, indexType, lastKey);
-        int resultSize = result.getMessageBufferList().size();
-        if (resultSize < maxNum && begin < earliestTimeInNextStore || isForce) {
-            Stopwatch stopwatch = Stopwatch.createStarted();
-            try {
-                return fetcher.queryMessageAsync(topic, key, maxNum - resultSize, begin, isForce ? end : earliestTimeInNextStore)
-                    .thenApply(tieredStoreResult -> {
-                        Attributes latencyAttributes = TieredStoreMetricsManager.newAttributesBuilder()
-                            .put(TieredStoreMetricsConstant.LABEL_OPERATION, TieredStoreMetricsConstant.OPERATION_API_QUERY_MESSAGE)
-                            .put(TieredStoreMetricsConstant.LABEL_TOPIC, topic)
-                            .build();
-                        TieredStoreMetricsManager.apiLatency.record(stopwatch.elapsed(TimeUnit.MILLISECONDS), latencyAttributes);
-                        for (SelectMappedBufferResult msg : tieredStoreResult.getMessageMapedList()) {
-                            result.addMessage(msg);
-                        }
-                        return result;
-                    });
-            } catch (Exception e) {
-                log.error("TieredMessageStore#queryMessageAsync, query message in tiered store failed, topic={}, key={}, indexType={}", topic, key, indexType, e);
+                if (indexType == null) {
+                    log.error("TieredMessageStore#queryMessageAsync, query message in tiered store failed, topic={}, key={}", topic, key, e);
+                } else {
+                    log.error("TieredMessageStore#queryMessageAsync, query message in tiered store failed, topic={}, key={}, indexType={}", topic, key, indexType, e);
+                }
                 return CompletableFuture.completedFuture(result);
             }
         }
