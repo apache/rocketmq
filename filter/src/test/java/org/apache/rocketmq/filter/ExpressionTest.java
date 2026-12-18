@@ -30,6 +30,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class ExpressionTest {
 
@@ -898,6 +899,43 @@ public class ExpressionTest {
             KeyValue.c("abc", "2")
         );
         eval(expression, context, Boolean.FALSE);
+    }
+
+    @Test
+    public void testEvaluate_numberStringAgainstLiteralOfOtherType() throws Exception {
+        Object[][] cases = {
+            // expression, value of a, expected
+            {"a > 5", "6.5", true}, {"a > 5", "4.5", false},
+            {"a >= 5", "5.0", true}, {"a >= 5", "4.99", false},
+            {"a < 5", "4.5", true}, {"a < 5", "5.5", false},
+            {"a <= 5", "5.0", true}, {"a <= 5", "5.01", false},
+            {"a = 5", "5.0", true}, {"a = 5", "5.5", false},
+            {"a <> 5", "5.5", true}, {"a <> 5", "5.0", false},
+            {"a BETWEEN 1 AND 10", "5.5", true}, {"a BETWEEN 1 AND 10", "10.5", false},
+            {"a NOT BETWEEN 1 AND 10", "10.5", true}, {"a NOT BETWEEN 1 AND 10", "5.5", false},
+            {"5 < a", "6.5", true}, {"5 > a", "6.5", false}, {"5 = a", "5.0", true},
+            {"a > 5", "3000000000", true}, {"a >= 0", "1733900000000", true},
+            {"a > 5", "99999999999999999999", true}, {"a < 5", "-99999999999999999999", true},
+            {"a > 3000000000", "3000000000.5", true}, {"a > 3000000000", "2999999999.5", false},
+            {"a > 5", " 6 ", true}, {"a = 6", " 6 ", true},
+            // unchanged: a value of the literal's type, and decimal literals
+            {"a > 5", "6", true}, {"a > 5", "4", false},
+            {"a > 5.0", "6.5", true}, {"a > 5.0", "3000000000", true}, {"a = 5.0", "5", true}
+        };
+        for (Object[] c : cases) {
+            Object actual = genExp((String) c[0]).evaluate(genContext(KeyValue.c("a", c[1])));
+            assertThat(actual).as("%s with a='%s'", c[0], c[1]).isEqualTo(c[2]);
+        }
+    }
+
+    @Test
+    public void testEvaluate_nonNumberStringAgainstNumberLiteralStillFails() {
+        for (String exp : new String[] {"a > 5", "a = 5", "a > 5.0"}) {
+            assertThatThrownBy(() -> genExp(exp).evaluate(genContext(KeyValue.c("a", "abc"))))
+                .as(exp)
+                .isInstanceOf(RuntimeException.class)
+                .hasCauseInstanceOf(NumberFormatException.class);
+        }
     }
 
     protected void eval(Expression expression, EvaluationContext context, Boolean result) throws Exception {
