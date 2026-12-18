@@ -521,6 +521,15 @@ public class MessageStoreConfig {
 
     private int rocksdbMaxSizeAmplificationPercent = 25;
 
+    // Read when the consume queue DB opens. Universal compaction counts sorted runs across levels.
+    private int rocksdbCQLevel0FileNumCompactionTrigger = 2;
+
+    // Limits parallel work within one automatic compaction of the CQ DB, including the offset CF.
+    private int rocksdbCQMaxSubcompactions = 8;
+
+    // Use partitioned indexes and filters for new consume queue SSTs.
+    private boolean rocksdbCQPartitionFilters = false;
+
     private long popRocksdbBlockCacheSize = 256 * SizeUnit.MB;
 
     private long popRocksdbWriteBufferSize = 32 * SizeUnit.MB;
@@ -557,6 +566,36 @@ public class MessageStoreConfig {
 
     public void setRocksdbMaxSizeAmplificationPercent(int rocksdbMaxSizeAmplificationPercent) {
         this.rocksdbMaxSizeAmplificationPercent = rocksdbMaxSizeAmplificationPercent;
+    }
+
+    public int getRocksdbCQLevel0FileNumCompactionTrigger() {
+        return rocksdbCQLevel0FileNumCompactionTrigger;
+    }
+
+    public void setRocksdbCQLevel0FileNumCompactionTrigger(int trigger) {
+        // Leave room before the existing write slowdown threshold of eight sorted runs.
+        if (trigger >= 2 && trigger < 8) {
+            this.rocksdbCQLevel0FileNumCompactionTrigger = trigger;
+        }
+    }
+
+    public int getRocksdbCQMaxSubcompactions() {
+        return rocksdbCQMaxSubcompactions;
+    }
+
+    public void setRocksdbCQMaxSubcompactions(int maxSubcompactions) {
+        // Allow reducing parallelism up to the existing limit of eight.
+        if (maxSubcompactions >= 1 && maxSubcompactions <= 8) {
+            this.rocksdbCQMaxSubcompactions = maxSubcompactions;
+        }
+    }
+
+    public boolean isRocksdbCQPartitionFilters() {
+        return rocksdbCQPartitionFilters;
+    }
+
+    public void setRocksdbCQPartitionFilters(boolean partitionFilters) {
+        this.rocksdbCQPartitionFilters = partitionFilters;
     }
 
     public long getPopRocksdbBlockCacheSize() {
