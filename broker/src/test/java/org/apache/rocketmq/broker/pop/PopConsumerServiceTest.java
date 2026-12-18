@@ -20,6 +20,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -282,6 +283,42 @@ public class PopConsumerServiceTest {
         future = CompletableFuture.completedFuture(context);
         Assert.assertEquals(0L, consumerService.getMessageAsync(future, clientHost, groupId, topicId, queueId,
             10, null, PopConsumerRecord.RetryType.NORMAL_TOPIC).join().getRestCount());
+    }
+
+    @Test
+    public void getMessageFromTopicAsyncQueueRotationTest() {
+        long count = (long) Integer.MAX_VALUE + 1;
+        assertQueueOrder(count, true, 1, 0);
+        assertQueueOrder(count + 1, true, 0, 1);
+        assertQueueOrder(Integer.MAX_VALUE, false, 1, 2, 0);
+        assertQueueOrder(1L << 32, true, 0, 2, 1);
+        assertQueueOrder(Long.MAX_VALUE - 2, false, 2, 0, 1);
+    }
+
+    @Test
+    public void getMessageFromTopicAsyncInitialOrderTest() {
+        assertQueueOrder(0L, true, 2, 1, 0);
+        assertQueueOrder(0L, false, 0, 1, 2);
+        assertQueueOrder(0L, false);
+    }
+
+    private void assertQueueOrder(long requestCount, boolean priorityOrderAsc, Integer... expected) {
+        brokerController.getBrokerConfig().setPriorityOrderAsc(priorityOrderAsc);
+        TopicConfig config = new TopicConfig(topicId);
+        config.setReadQueueNums(expected.length);
+        Mockito.when(brokerController.getTopicConfigManager().selectTopicConfig(topicId)).thenReturn(config);
+
+        PopConsumerService service = Mockito.spy(consumerService);
+        CompletableFuture<PopConsumerContext> future = CompletableFuture.completedFuture(null);
+        Mockito.doReturn(future).when(service).getMessageAsync(
+            any(), anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), any());
+        service.getMessageFromTopicAsync(future, clientHost, groupId, topicId, requestCount, 10, null,
+            PopConsumerRecord.RetryType.NORMAL_TOPIC).join();
+
+        ArgumentCaptor<Integer> queues = ArgumentCaptor.forClass(Integer.class);
+        Mockito.verify(service, Mockito.times(expected.length)).getMessageAsync(
+            any(), anyString(), anyString(), anyString(), queues.capture(), anyInt(), any(), any());
+        Assert.assertEquals(Arrays.asList(expected), queues.getAllValues());
     }
 
     @Test
