@@ -345,7 +345,7 @@ public class PopConsumerService extends ServiceThread {
         for (int i = 0; i < topicConfig.getReadQueueNums(); i++) {
             long index = (brokerController.getBrokerConfig().isPriorityOrderAsc() ?
                 topicConfig.getReadQueueNums() - 1 - i : i) + requestCount;
-            int current = (int) index % topicConfig.getReadQueueNums();
+            int current = (int) (index % topicConfig.getReadQueueNums());
             future = this.getMessageAsync(future, clientHost, groupId,
                 topicId, current, batchSize, filter, retryType);
         }
