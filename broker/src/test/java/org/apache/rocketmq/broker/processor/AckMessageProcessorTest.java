@@ -408,8 +408,13 @@ public class AckMessageProcessorTest {
         requestHeader.setLiteTopic(liteTopic);
         requestHeader.setQueueId(0);
         requestHeader.setOffset(0L);
-        requestHeader.setExtraInfo(ExtraInfoUtil.buildExtraInfo(0, System.currentTimeMillis(), 60000L,
+        long popTime = System.currentTimeMillis();
+        requestHeader.setExtraInfo(ExtraInfoUtil.buildExtraInfo(0, popTime, 60000L,
             KeyBuilder.POP_ORDER_REVIVE_QUEUE, topic, "brokerName", 0));
+        // Establish the lease this ack belongs to, so the ack takes the normal fully acknowledged path.
+        brokerController.getPopLiteMessageProcessor().getConsumerOrderInfoManager()
+            .update("attempt", false, lmqName, group, 0, popTime, 60000L, Collections.singletonList(0L),
+                new StringBuilder());
         RemotingCommand response = RemotingCommand.createResponseCommand(null);
 
         ackMessageProcessor.ackLite(requestHeader, null, response, channel);

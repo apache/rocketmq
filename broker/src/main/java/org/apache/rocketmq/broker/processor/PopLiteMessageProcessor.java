@@ -29,7 +29,6 @@ import org.apache.rocketmq.broker.longpolling.PopLiteLongPollingService;
 import org.apache.rocketmq.broker.metrics.LiteConsumerLagCalculator;
 import org.apache.rocketmq.broker.offset.MemoryConsumerOrderInfoManager;
 import org.apache.rocketmq.broker.pop.PopConsumerLockService;
-import org.apache.rocketmq.broker.pop.orderly.ConsumerOrderInfoManager;
 import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.Pair;
@@ -680,7 +679,7 @@ public class PopLiteMessageProcessor implements NettyRequestProcessor {
         return lockService;
     }
 
-    public ConsumerOrderInfoManager getConsumerOrderInfoManager() {
+    public MemoryConsumerOrderInfoManager getConsumerOrderInfoManager() {
         return consumerOrderInfoManager;
     }
 

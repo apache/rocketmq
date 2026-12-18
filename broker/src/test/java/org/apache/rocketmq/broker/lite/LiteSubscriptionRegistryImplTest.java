@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.client.net.Broker2Client;
 import org.apache.rocketmq.broker.offset.ConsumerOffsetManager;
-import org.apache.rocketmq.broker.pop.orderly.QueueLevelConsumerManager;
+import org.apache.rocketmq.broker.offset.MemoryConsumerOrderInfoManager;
 import org.apache.rocketmq.broker.processor.PopLiteMessageProcessor;
 import org.apache.rocketmq.broker.subscription.SubscriptionGroupManager;
 import org.apache.rocketmq.common.BrokerConfig;
@@ -64,7 +64,7 @@ public class LiteSubscriptionRegistryImplTest {
     private BrokerConfig mockBrokerConfig;
     private ConsumerOffsetManager mockConsumerOffsetManager;
     private PopLiteMessageProcessor mockPopLiteMessageProcessor;
-    private QueueLevelConsumerManager mockConsumerOrderInfoManager;
+    private MemoryConsumerOrderInfoManager mockConsumerOrderInfoManager;
     private Broker2Client mockBroker2Client;
     private LiteCtlListener mockListener;
 
@@ -76,7 +76,7 @@ public class LiteSubscriptionRegistryImplTest {
         mockBrokerConfig = mock(BrokerConfig.class);
         mockConsumerOffsetManager = mock(ConsumerOffsetManager.class);
         mockPopLiteMessageProcessor = mock(PopLiteMessageProcessor.class);
-        mockConsumerOrderInfoManager = mock(QueueLevelConsumerManager.class);
+        mockConsumerOrderInfoManager = mock(MemoryConsumerOrderInfoManager.class);
         mockBroker2Client = mock(Broker2Client.class);
 
         when(mockBrokerController.getSubscriptionGroupManager()).thenReturn(mockSubscriptionGroupManager);
