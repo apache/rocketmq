@@ -20,7 +20,9 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.transaction.AbstractTransactionalMessageCheckListener;
 import org.apache.rocketmq.broker.transaction.OperationResult;
@@ -58,7 +60,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -171,6 +175,33 @@ public class TransactionalMessageServiceImplTest {
         assertThat(res).isTrue();
         verify(bridge, timeout(3000)).writeOp(any(Integer.class), any(Message.class));
         queueTransactionMsgService.close();
+    }
+
+    @Test
+    public void testBatchSendOpMessageUsesMonotonicClock() throws InterruptedException {
+        AtomicLong nanoClock = new AtomicLong(TimeUnit.SECONDS.toNanos(100));
+        TransactionalMessageServiceImpl service = new TransactionalMessageServiceImpl(bridge, nanoClock::get);
+        try {
+            brokerController.getBrokerConfig().setTransactionOpBatchInterval(3000);
+            brokerController.getBrokerConfig().setTransactionOpMsgMaxSize(4096);
+            when(bridge.writeOp(anyInt(), any(Message.class))).thenReturn(true);
+
+            assertThat(service.deletePrepareMessage(createMessageBrokerInner())).isTrue();
+
+            // Before the batching interval expires, queued op records are held and the next wake-up is bounded by the interval.
+            nanoClock.addAndGet(TimeUnit.SECONDS.toNanos(1));
+            long wakeup = service.batchSendOpMessage();
+            verify(bridge, never()).writeOp(anyInt(), any(Message.class));
+            assertThat(wakeup - nanoClock.get()).isLessThanOrEqualTo(TimeUnit.SECONDS.toNanos(3));
+
+            // Once the monotonic interval elapses, records are flushed and the next wake-up keeps the normal cadence.
+            nanoClock.addAndGet(TimeUnit.SECONDS.toNanos(2));
+            long nextWakeup = service.batchSendOpMessage();
+            verify(bridge, times(1)).writeOp(anyInt(), any(Message.class));
+            assertThat(nextWakeup - nanoClock.get()).isEqualTo(TimeUnit.SECONDS.toNanos(3));
+        } finally {
+            service.close();
+        }
     }
 
     @Test
