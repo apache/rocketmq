@@ -49,6 +49,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 public class RouteInfoManagerNewTest {
     private RouteInfoManager routeInfoManager;
@@ -594,12 +596,71 @@ public class RouteInfoManagerNewTest {
 
     @Test
     public void onChannelDestroyByBrokerInfo() {
-        registerBroker(BrokerBasicInfo.defaultBroker(), mock(Channel.class), null, "TestTopic", "TestTopic1");
+        Channel channel = mock(Channel.class);
+        registerBroker(BrokerBasicInfo.defaultBroker(), channel, null, "TestTopic", "TestTopic1");
         BrokerAddrInfo brokerAddrInfo = new BrokerAddrInfo(DEFAULT_CLUSTER, DEFAULT_ADDR);
-        routeInfoManager.onChannelDestroy(brokerAddrInfo);
+        routeInfoManager.onChannelDestroy(brokerAddrInfo, channel);
         await().atMost(Duration.ofSeconds(5)).until(() -> routeInfoManager.blockedUnRegisterRequests() == 0);
         assertThat(routeInfoManager.pickupTopicRouteData("TestTopic")).isNull();
         assertThat(routeInfoManager.pickupTopicRouteData("TestTopic1")).isNull();
+    }
+
+    @Test
+    public void queuedChannelDestroyKeepsReRegisteredBroker() {
+        restartWithPausedUnregistration();
+        Channel oldChannel = mock(Channel.class);
+        registerBroker(BrokerBasicInfo.defaultBroker(), oldChannel, null, "TestTopic");
+
+        // The old channel is destroyed, but the broker registers again before the queued request runs
+        routeInfoManager.onChannelDestroy(oldChannel);
+        registerBroker(BrokerBasicInfo.defaultBroker(), mock(Channel.class), null, "TestTopic");
+        resumeUnregistrationAndAwait();
+
+        assertThat(routeInfoManager.pickupTopicRouteData("TestTopic")).isNotNull();
+        assertThat(routeInfoManager.queryBrokerTopicConfig(DEFAULT_CLUSTER, DEFAULT_ADDR)).isNotNull();
+    }
+
+    @Test
+    public void scanNotActiveBrokerKeepsBrokerReRegisteredDuringScan() {
+        restartWithPausedUnregistration();
+        Channel expiredChannel = mock(Channel.class);
+        registerExpiredBroker(BrokerBasicInfo.defaultBroker(), expiredChannel, "TestTopic");
+
+        // The broker registers again after the scan found it expired, but before the request is submitted
+        when(expiredChannel.close()).thenAnswer(invocation -> {
+            registerBroker(BrokerBasicInfo.defaultBroker(), mock(Channel.class), null, "TestTopic");
+            return null;
+        });
+        routeInfoManager.scanNotActiveBroker();
+        verify(expiredChannel).close();
+        resumeUnregistrationAndAwait();
+
+        assertThat(routeInfoManager.pickupTopicRouteData("TestTopic")).isNotNull();
+        assertThat(routeInfoManager.queryBrokerTopicConfig(DEFAULT_CLUSTER, DEFAULT_ADDR)).isNotNull();
+    }
+
+    @Test
+    public void scanNotActiveBrokerRemovesExpiredBroker() {
+        restartWithPausedUnregistration();
+        registerExpiredBroker(BrokerBasicInfo.defaultBroker(), mock(Channel.class), "TestTopic");
+
+        routeInfoManager.scanNotActiveBroker();
+        resumeUnregistrationAndAwait();
+
+        assertThat(routeInfoManager.pickupTopicRouteData("TestTopic")).isNull();
+        assertThat(routeInfoManager.queryBrokerTopicConfig(DEFAULT_CLUSTER, DEFAULT_ADDR)).isNull();
+    }
+
+    @Test
+    public void explicitUnregisterIgnoresChannel() {
+        restartWithPausedUnregistration();
+        registerBroker(BrokerBasicInfo.defaultBroker(), mock(Channel.class), null, "TestTopic");
+
+        routeInfoManager.submitUnRegisterBrokerRequest(BrokerBasicInfo.defaultBroker().unRegisterRequest());
+        registerBroker(BrokerBasicInfo.defaultBroker(), mock(Channel.class), null, "TestTopic");
+        resumeUnregistrationAndAwait();
+
+        assertThat(routeInfoManager.pickupTopicRouteData("TestTopic")).isNull();
     }
 
     @Test
@@ -722,6 +783,38 @@ public class RouteInfoManagerNewTest {
         assertThat(routeInfoManager.pickupTopicRouteData("TestTopic1")).isNull();
 
 
+    }
+
+    /**
+     * Replaces the manager with one whose unregistration thread is not running, so requests stay queued.
+     */
+    private void restartWithPausedUnregistration() {
+        routeInfoManager.shutdown();
+        routeInfoManager = new RouteInfoManager(config, null);
+    }
+
+    /**
+     * Starts the unregistration thread and waits until every request queued so far has been executed. All of them
+     * are drained into one batch, so they are done once the marker broker, unregistered last, is gone.
+     */
+    private void resumeUnregistrationAndAwait() {
+        BrokerBasicInfo marker = BrokerBasicInfo.defaultBroker().name("MarkerBroker").addr(DEFAULT_ADDR_PREFIX + 30911);
+        registerBrokerWithNormalTopic(marker, "MarkerTopic");
+        routeInfoManager.submitUnRegisterBrokerRequest(marker.unRegisterRequest());
+        routeInfoManager.start();
+        await().atMost(Duration.ofSeconds(5)).until(() -> routeInfoManager.pickupTopicRouteData("MarkerTopic") == null);
+    }
+
+    private void registerExpiredBroker(BrokerBasicInfo brokerInfo, Channel channel, String topic) {
+        TopicConfigSerializeWrapper topicConfigSerializeWrapper = new TopicConfigSerializeWrapper();
+        topicConfigSerializeWrapper.setDataVersion(brokerInfo.dataVersion);
+        topicConfigSerializeWrapper.getTopicConfigTable().put("baseTopic", new TopicConfig("baseTopic"));
+        topicConfigSerializeWrapper.getTopicConfigTable().put(topic, new TopicConfig(topic));
+
+        // A negative heartbeat timeout makes the registration expired from the start
+        routeInfoManager.registerBroker(brokerInfo.clusterName, brokerInfo.brokerAddr, brokerInfo.brokerName,
+            brokerInfo.brokerId, brokerInfo.haAddr, "", -1L, brokerInfo.enableActingMaster,
+            topicConfigSerializeWrapper, new ArrayList<>(), channel);
     }
 
     private RegisterBrokerResult registerBrokerWithNormalTopic(BrokerBasicInfo brokerInfo, String... topics) {
