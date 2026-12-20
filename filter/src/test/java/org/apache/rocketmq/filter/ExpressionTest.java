@@ -929,6 +929,16 @@ public class ExpressionTest {
     }
 
     @Test
+    public void testEvaluate_numberStringInOrGivesTheSameResultInEitherOrder() throws Exception {
+        // the comparison used to throw, so the result depended on which operand OR evaluated first
+        for (String exp : new String[] {"a > 5 OR route = 'express'", "route = 'express' OR a > 5"}) {
+            Object actual = genExp(exp).evaluate(
+                genContext(KeyValue.c("a", "4.5"), KeyValue.c("route", "express")));
+            assertThat(actual).as(exp).isEqualTo(true);
+        }
+    }
+
+    @Test
     public void testEvaluate_nonNumberStringAgainstNumberLiteralStillFails() {
         for (String exp : new String[] {"a > 5", "a = 5", "a > 5.0"}) {
             assertThatThrownBy(() -> genExp(exp).evaluate(genContext(KeyValue.c("a", "abc"))))
