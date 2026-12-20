@@ -535,6 +535,36 @@ public class ExpressionTest {
     }
 
     @Test
+    public void testEvaluate_longMinValue() throws Exception {
+        EvaluationContext[] contexts = {
+            genContext(KeyValue.c("a", String.valueOf(Long.MIN_VALUE))),
+            genContext(KeyValue.c("a", String.valueOf(Long.MIN_VALUE + 1))),
+            genContext(KeyValue.c("a", "0"))
+        };
+        Object[][] cases = {
+            // expression, expected for a = Long.MIN_VALUE, a = Long.MIN_VALUE + 1 and a = 0
+            {"a = -9223372036854775808", true, false, false},
+            {"a <> -9223372036854775808", false, true, true},
+            {"a >= -9223372036854775808", true, true, true},
+            {"a > -9223372036854775808", false, true, true},
+            {"a <= -9223372036854775808", true, false, false},
+            {"a < -9223372036854775807", true, false, false},
+            {"a >= -9223372036854775807", false, true, true},
+            {"a <= 9223372036854775807", true, true, true},
+            {"a between -9223372036854775808 and -9223372036854775807", true, true, false},
+            {"a not between -9223372036854775808 and -9223372036854775807", false, false, true}
+        };
+        for (Object[] c : cases) {
+            Expression expression = genExp((String) c[0]);
+            for (int i = 0; i < contexts.length; i++) {
+                assertThat(expression.evaluate(contexts[i]))
+                    .as(c[0] + " with a=" + contexts[i].get("a"))
+                    .isEqualTo(c[i + 1]);
+            }
+        }
+    }
+
+    @Test
     public void testEvaluate_twoVariable() throws Exception {
         Expression expression = genExp("a > b");
 

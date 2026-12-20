@@ -17,6 +17,7 @@
 
 package org.apache.rocketmq.filter.expression;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 /**
@@ -457,6 +458,7 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
      * Only Numeric expressions can be used in >, >=, < or <= expressions.s
      */
     public static void checkLessThanOperand(Expression expr) {
+        checkLongRange(expr);
         if (expr instanceof ConstantExpression) {
             Object value = ((ConstantExpression) expr).getValue();
             if (value instanceof Number) {
@@ -476,11 +478,22 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
      * not be NULL TRUE or FALSE litterals.
      */
     public static void checkEqualOperand(Expression expr) {
+        checkLongRange(expr);
         if (expr instanceof ConstantExpression) {
             Object value = ((ConstantExpression) expr).getValue();
             if (value == null) {
                 throw new RuntimeException("'" + expr + "' cannot be compared.");
             }
+        }
+    }
+
+    /**
+     * The magnitude of Long.MIN_VALUE is the only decimal constant kept as BigDecimal, it is valid only after a minus
+     * sign, see ConstantExpression#createFromDecimal.
+     */
+    private static void checkLongRange(Expression expr) {
+        if (expr instanceof ConstantExpression && ((ConstantExpression) expr).getValue() instanceof BigDecimal) {
+            throw new RuntimeException("Value '" + expr + "' is out of the range of long.");
         }
     }
 

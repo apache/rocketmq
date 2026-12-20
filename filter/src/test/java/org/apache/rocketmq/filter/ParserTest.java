@@ -25,6 +25,7 @@ import org.junit.Test;
 import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class ParserTest {
 
@@ -78,6 +79,34 @@ public class ParserTest {
 
             assertThat(Boolean.TRUE).isFalse();
         } catch (Exception e) {
+        }
+    }
+
+    @Test
+    public void testParse_longMinValue() throws MQFilterException {
+        for (String expr : Arrays.asList(
+            "a >= -9223372036854775808",
+            "a = -9223372036854775808",
+            "a > -9223372036854775808L",
+            "a between -9223372036854775808 and 0",
+            "a not between -9223372036854775808 and 0"
+        )) {
+            assertThat(SelectorParser.parse(expr)).as(expr).isNotNull();
+        }
+    }
+
+    @Test
+    public void testParse_longOverFlow() {
+        for (String expr : Arrays.asList(
+            "a >= -9223372036854775809",
+            "a <= 9223372036854775808",
+            "a <= +9223372036854775808",
+            "a = 9223372036854775808",
+            "a <> 9223372036854775808L",
+            "a between 0 and 9223372036854775808",
+            "a not between 0 and 9223372036854775808"
+        )) {
+            assertThatThrownBy(() -> SelectorParser.parse(expr), expr).isInstanceOf(MQFilterException.class);
         }
     }
 
