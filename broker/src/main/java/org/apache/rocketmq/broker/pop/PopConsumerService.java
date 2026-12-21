@@ -795,7 +795,7 @@ public class PopConsumerService extends ServiceThread {
                     ck.setBrokerName(brokerConfig.getBrokerName());
                     ck.addDiff(0);
                     ck.setRePutTimes(String.valueOf(record.getAttemptTimes()));
-                    int reviveQueueId = (int) record.getOffset() % brokerConfig.getReviveQueueNum();
+                    int reviveQueueId = (int) (record.getOffset() % brokerConfig.getReviveQueueNum());
                     MessageExtBrokerInner ckMsg =
                         brokerController.getPopMessageProcessor().buildCkMsg(ck, reviveQueueId);
                     brokerController.getMessageStore().asyncPutMessage(ckMsg).join();
