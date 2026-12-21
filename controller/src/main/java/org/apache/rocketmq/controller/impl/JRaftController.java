@@ -174,6 +174,10 @@ public class JRaftController implements Controller {
     @Override
     public CompletableFuture<RemotingCommand> alterSyncStateSet(AlterSyncStateSetRequestHeader request,
         SyncStateSet syncStateSet) {
+        // Broker liveness is evaluated by comparing heartbeat timestamps, which come from the leader's clock,
+        // with invokeTime. Stamp invokeTime with the same clock instead of trusting the requester's clock;
+        // it is written into the raft log, so every replica still evaluates the same value.
+        request.setInvokeTime(System.currentTimeMillis());
         final RemotingCommand requestCommand = RemotingCommand.createRequestCommand(RequestCode.CONTROLLER_ALTER_SYNC_STATE_SET, request);
         requestCommand.setBody(syncStateSet.encode());
         return applyToJRaft(requestCommand);
@@ -181,6 +185,7 @@ public class JRaftController implements Controller {
 
     @Override
     public CompletableFuture<RemotingCommand> electMaster(ElectMasterRequestHeader request) {
+        request.setInvokeTime(System.currentTimeMillis());
         final RemotingCommand requestCommand = RemotingCommand.createRequestCommand(RequestCode.CONTROLLER_ELECT_MASTER, request);
         return applyToJRaft(requestCommand);
     }
@@ -199,6 +204,7 @@ public class JRaftController implements Controller {
 
     @Override
     public CompletableFuture<RemotingCommand> registerBroker(RegisterBrokerToControllerRequestHeader request) {
+        request.setInvokeTime(System.currentTimeMillis());
         final RemotingCommand requestCommand = RemotingCommand.createRequestCommand(RequestCode.CONTROLLER_REGISTER_BROKER, request);
         return applyToJRaft(requestCommand);
     }
@@ -218,6 +224,7 @@ public class JRaftController implements Controller {
 
     @Override
     public CompletableFuture<RemotingCommand> cleanBrokerData(CleanControllerBrokerDataRequestHeader requestHeader) {
+        requestHeader.setInvokeTime(System.currentTimeMillis());
         final RemotingCommand requestCommand = RemotingCommand.createRequestCommand(RequestCode.CLEAN_BROKER_DATA, requestHeader);
         return applyToJRaft(requestCommand);
     }

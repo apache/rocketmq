@@ -9,6 +9,19 @@ RocketMQ Proxy supports two deployment modes: `Local` and `Cluster`.
 The configuration file applies to both `Cluster` and `Local` mode, whose default path is
 distribution/conf/rmq-proxy.json.
 
+The Remoting listener reads `NettyServerConfig` properties from the top level of this
+file at startup. Use `remotingListenPort` to select the port. It takes precedence
+over `listenPort`. Omitted Netty properties keep their Remoting server defaults.
+For example, the following settings select four I/O threads and a two-minute idle timeout.
+
+```json
+{
+  "remotingListenPort": 8080,
+  "serverSelectorThreads": 4,
+  "serverChannelMaxIdleTimeSeconds": 120
+}
+```
+
 ## `Cluster` Mode
 
 * Set configuration field `nameSrvAddr`.

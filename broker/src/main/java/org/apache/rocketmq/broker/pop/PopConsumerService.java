@@ -205,7 +205,7 @@ public class PopConsumerService extends ServiceThread {
         return context;
     }
 
-    public long getPopOffset(String groupId, String topicId, int queueId, int initMode, boolean fifo) {
+    public long getPopOffset(String groupId, String topicId, int queueId, int initMode, Long initTime, boolean fifo) {
 
         // For FIFO messages, the pull offset is not used.
         // This preserves compatibility when switching from pull consumer to pop consumer.
@@ -216,7 +216,7 @@ public class PopConsumerService extends ServiceThread {
         if (offset < 0L) {
             try {
                 offset = this.brokerController.getPopMessageProcessor()
-                    .getInitOffset(topicId, groupId, queueId, initMode, true);
+                    .getInitOffset(topicId, groupId, queueId, initMode, true, initTime);
                 log.info("PopConsumerService init offset, groupId={}, topicId={}, queueId={}, init={}, offset={}",
                     groupId, topicId, queueId, ConsumeInitMode.MIN == initMode ? "min" : "max", offset);
             } catch (ConsumeQueueException e) {
@@ -327,7 +327,7 @@ public class PopConsumerService extends ServiceThread {
                 result.addRestCount(this.getPendingFilterCount(groupId, topicId, queueId));
                 return CompletableFuture.completedFuture(result);
             } else {
-                final long consumeOffset = this.getPopOffset(groupId, topicId, queueId, result.getInitMode(), result.isFifo());
+                final long consumeOffset = this.getPopOffset(groupId, topicId, queueId, result.getInitMode(), result.getInitTime(), result.isFifo());
                 return getMessageAsync(clientHost, groupId, topicId, queueId, consumeOffset, remain, filter)
                     .thenApply(getMessageResult -> handleGetMessageResult(
                         result, getMessageResult, topicId, queueId, retryType, consumeOffset));
@@ -345,7 +345,7 @@ public class PopConsumerService extends ServiceThread {
         for (int i = 0; i < topicConfig.getReadQueueNums(); i++) {
             long index = (brokerController.getBrokerConfig().isPriorityOrderAsc() ?
                 topicConfig.getReadQueueNums() - 1 - i : i) + requestCount;
-            int current = (int) index % topicConfig.getReadQueueNums();
+            int current = (int) (index % topicConfig.getReadQueueNums());
             future = this.getMessageAsync(future, clientHost, groupId,
                 topicId, current, batchSize, filter, retryType);
         }
@@ -354,10 +354,11 @@ public class PopConsumerService extends ServiceThread {
 
     public CompletableFuture<PopConsumerContext> popAsync(String clientHost, long popTime, long invisibleTime,
         String groupId, String topicId, int queueId, int batchSize, boolean fifo, String attemptId, int initMode,
-        MessageFilter filter) {
+        Long initTime, MessageFilter filter) {
 
         PopConsumerContext popConsumerContext =
             new PopConsumerContext(clientHost, popTime, invisibleTime, groupId, fifo, initMode, attemptId);
+        popConsumerContext.setInitTime(initTime);
 
         TopicConfig topicConfig = brokerController.getTopicConfigManager().selectTopicConfig(topicId);
         if (topicConfig == null || !this.tryLockForPop(groupId, topicId, fifo, attemptId)) {
@@ -794,7 +795,7 @@ public class PopConsumerService extends ServiceThread {
                     ck.setBrokerName(brokerConfig.getBrokerName());
                     ck.addDiff(0);
                     ck.setRePutTimes(String.valueOf(record.getAttemptTimes()));
-                    int reviveQueueId = (int) record.getOffset() % brokerConfig.getReviveQueueNum();
+                    int reviveQueueId = (int) (record.getOffset() % brokerConfig.getReviveQueueNum());
                     MessageExtBrokerInner ckMsg =
                         brokerController.getPopMessageProcessor().buildCkMsg(ck, reviveQueueId);
                     brokerController.getMessageStore().asyncPutMessage(ckMsg).join();

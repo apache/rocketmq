@@ -36,10 +36,14 @@ public class SyncStateInfo implements Serializable {
     private Long masterBrokerId;
 
     public SyncStateInfo(String clusterName, String brokerName) {
+        this(clusterName, brokerName, 0, 0);
+    }
+
+    public SyncStateInfo(String clusterName, String brokerName, int masterEpoch, int syncStateSetEpoch) {
         this.clusterName = clusterName;
         this.brokerName = brokerName;
-        this.masterEpoch = new AtomicInteger(0);
-        this.syncStateSetEpoch = new AtomicInteger(0);
+        this.masterEpoch = new AtomicInteger(masterEpoch);
+        this.syncStateSetEpoch = new AtomicInteger(syncStateSetEpoch);
         this.syncStateSet = Collections.emptySet();
     }
 
@@ -51,10 +55,6 @@ public class SyncStateInfo implements Serializable {
     public void updateSyncStateSetInfo(Set<Long> newSyncStateSet) {
         this.syncStateSet = new HashSet<>(newSyncStateSet);
         this.syncStateSetEpoch.incrementAndGet();
-    }
-
-    public boolean isFirstTimeForElect() {
-        return this.masterEpoch.get() == 0;
     }
 
     public boolean isMasterExist() {

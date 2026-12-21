@@ -41,6 +41,7 @@ import org.apache.rocketmq.remoting.protocol.heartbeat.MessageModel;
 import org.apache.rocketmq.remoting.protocol.heartbeat.SubscriptionData;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,6 +56,8 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
     protected ConsumerManager consumerManager;
     protected final Map<String /* group @ channelId as longText */, RemoteChannel> remoteChannelMap = new ConcurrentHashMap<>();
     protected String localProxyId;
+    private volatile HeartbeatSendHandler beforeSend;
+    private volatile HeartbeatReceiveHandler beforeProcess;
 
     public HeartbeatSyncer(TopicRouteService topicRouteService, AdminService adminService,
                            ConsumerManager consumerManager, MQClientAPIFactory mqClientAPIFactory, RPCHook rpcHook) {
@@ -91,6 +94,37 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
 
             }
         });
+    }
+
+    public void setHeartbeatSyncerDataHandlers(HeartbeatSendHandler beforeSend,
+        HeartbeatReceiveHandler beforeProcess) {
+        this.beforeSend = beforeSend;
+        this.beforeProcess = beforeProcess;
+    }
+
+    private void prepareHeartbeatData(HeartbeatSyncerData data, Channel channel) {
+        HeartbeatSendHandler handler = this.beforeSend;
+        if (handler != null) {
+            try {
+                // Update extensions from a copy only after the callback succeeds.
+                Map<String, String> extInfo = data.getExtInfo() == null ? new HashMap<>() : new HashMap<>(data.getExtInfo());
+                handler.accept(data.getGroup(), extInfo, channel);
+                data.setExtInfo(extInfo.isEmpty() ? null : extInfo);
+            } catch (Exception e) {
+                log.warn("Prepare heartbeat extension failed, group:{}", data.getGroup(), e);
+            }
+        }
+    }
+
+    private void processHeartbeatData(HeartbeatSyncerData data, Channel channel) {
+        HeartbeatReceiveHandler handler = this.beforeProcess;
+        if (handler != null) {
+            try {
+                handler.accept(data.getGroup(), data.getExtInfo(), channel);
+            } catch (Exception e) {
+                log.warn("Process heartbeat extension failed, group:{}", data.getGroup(), e);
+            }
+        }
     }
 
     @Override
@@ -141,6 +175,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
                         remoteChannel.encode()
                     );
                     data.setSubscriptionDataSet(subList);
+                    prepareHeartbeatData(data, clientChannelInfo.getChannel());
 
                     log.debug("sync register heart beat. topic:{}, data:{}", this.getBroadcastTopicName(), data);
                     this.sendSystemMessage(data);
@@ -179,6 +214,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
                         remoteChannel.encode()
                     );
 
+                    prepareHeartbeatData(data, clientChannelInfo.getChannel());
                     log.debug("sync unregister heart beat. topic:{}, data:{}", this.getBroadcastTopicName(), data);
                     this.sendSystemMessage(data);
                 } catch (Throwable t) {
@@ -214,6 +250,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
                     channel = remoteChannelMap.getOrDefault(key, decodedChannel);
                 }
                 channel.setExtendAttribute(decodedChannel.getChannelExtendAttribute());
+                processHeartbeatData(data, channel);
                 ClientChannelInfo clientChannelInfo = new ClientChannelInfo(
                     channel,
                     data.getClientId(),
@@ -254,5 +291,16 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
 
     private static String buildKey(String group, Channel channel) {
         return group + "@" + channel.id().asLongText();
+    }
+
+    @FunctionalInterface
+    public interface HeartbeatSendHandler {
+        void accept(String group, Map<String, String> extInfo, Channel channel);
+    }
+
+    @FunctionalInterface
+    public interface HeartbeatReceiveHandler {
+        // Keep core heartbeat fields inaccessible while allowing connection metadata to be attached.
+        void accept(String group, Map<String, String> extInfo, Channel channel);
     }
 }

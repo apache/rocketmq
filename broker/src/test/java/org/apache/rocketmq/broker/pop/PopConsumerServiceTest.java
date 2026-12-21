@@ -20,8 +20,11 @@ import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -285,6 +288,42 @@ public class PopConsumerServiceTest {
     }
 
     @Test
+    public void getMessageFromTopicAsyncQueueRotationTest() {
+        long count = (long) Integer.MAX_VALUE + 1;
+        assertQueueOrder(count, true, 1, 0);
+        assertQueueOrder(count + 1, true, 0, 1);
+        assertQueueOrder(Integer.MAX_VALUE, false, 1, 2, 0);
+        assertQueueOrder(1L << 32, true, 0, 2, 1);
+        assertQueueOrder(Long.MAX_VALUE - 2, false, 2, 0, 1);
+    }
+
+    @Test
+    public void getMessageFromTopicAsyncInitialOrderTest() {
+        assertQueueOrder(0L, true, 2, 1, 0);
+        assertQueueOrder(0L, false, 0, 1, 2);
+        assertQueueOrder(0L, false);
+    }
+
+    private void assertQueueOrder(long requestCount, boolean priorityOrderAsc, Integer... expected) {
+        brokerController.getBrokerConfig().setPriorityOrderAsc(priorityOrderAsc);
+        TopicConfig config = new TopicConfig(topicId);
+        config.setReadQueueNums(expected.length);
+        Mockito.when(brokerController.getTopicConfigManager().selectTopicConfig(topicId)).thenReturn(config);
+
+        PopConsumerService service = Mockito.spy(consumerService);
+        CompletableFuture<PopConsumerContext> future = CompletableFuture.completedFuture(null);
+        Mockito.doReturn(future).when(service).getMessageAsync(
+            any(), anyString(), anyString(), anyString(), anyInt(), anyInt(), any(), any());
+        service.getMessageFromTopicAsync(future, clientHost, groupId, topicId, requestCount, 10, null,
+            PopConsumerRecord.RetryType.NORMAL_TOPIC).join();
+
+        ArgumentCaptor<Integer> queues = ArgumentCaptor.forClass(Integer.class);
+        Mockito.verify(service, Mockito.times(expected.length)).getMessageAsync(
+            any(), anyString(), anyString(), anyString(), queues.capture(), anyInt(), any(), any());
+        Assert.assertEquals(Arrays.asList(expected), queues.getAllValues());
+    }
+
+    @Test
     public void popAsyncTest() {
         PopConsumerService consumerServiceSpy = Mockito.spy(consumerService);
         TopicConfigManager topicConfigManager = Mockito.mock(TopicConfigManager.class);
@@ -327,7 +366,7 @@ public class PopConsumerServiceTest {
 
         // pop broker
         consumerServiceSpy.popAsync(clientHost, System.currentTimeMillis(),
-            20000, groupId, topicId, -1, 10, false, attemptId, ConsumeInitMode.MIN, null).join();
+            20000, groupId, topicId, -1, 10, false, attemptId, ConsumeInitMode.MIN, null, null).join();
     }
 
     @Test
@@ -460,15 +499,24 @@ public class PopConsumerServiceTest {
     @Test
     public void transferToFsStoreTest() {
         Assert.assertNotNull(consumerService.getServiceName());
-        List<PopConsumerRecord> consumerRecordList = IntStream.range(0, 3)
-            .mapToObj(i -> {
+        brokerController.getBrokerConfig().setReviveQueueNum(5);
+        Map<Long, Integer> expectedQueues = new LinkedHashMap<>();
+        expectedQueues.put(0L, 0);
+        expectedQueues.put((long) Integer.MAX_VALUE, 2);
+        expectedQueues.put(1L << 31, 3);
+        expectedQueues.put((1L << 31) + 1, 4);
+        expectedQueues.put(1L << 32, 1);
+        expectedQueues.put(Long.MAX_VALUE, 2);
+
+        List<PopConsumerRecord> consumerRecordList = expectedQueues.keySet().stream()
+            .map(offset -> {
                 PopConsumerRecord temp = new PopConsumerRecord();
                 temp.setPopTime(0);
                 temp.setInvisibleTime(20 * 1000);
                 temp.setTopicId("topic");
                 temp.setGroupId("group");
                 temp.setQueueId(2);
-                temp.setOffset(i);
+                temp.setOffset(offset);
                 return temp;
             })
             .collect(Collectors.toList());
@@ -481,9 +529,16 @@ public class PopConsumerServiceTest {
                 new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK))));
 
         consumerService.getPopConsumerStore().start();
-        consumerService.getPopConsumerStore().writeRecords(consumerRecordList);
-        consumerService.transferToFsStore();
-        consumerService.getPopConsumerStore().shutdown();
+        try {
+            consumerService.getPopConsumerStore().writeRecords(consumerRecordList);
+            consumerService.transferToFsStore();
+        } finally {
+            consumerService.getPopConsumerStore().shutdown();
+        }
+
+        expectedQueues.forEach((offset, reviveQueueId) ->
+            Mockito.verify(brokerController.getPopMessageProcessor()).buildCkMsg(
+                Mockito.argThat(ck -> ck.getStartOffset() == offset), Mockito.eq(reviveQueueId)));
     }
 
     @Test

@@ -41,9 +41,13 @@ public class BrokerReplicaInfo implements Serializable {
     private final Map<Long/*brokerId*/, Pair<String/*ipAddress*/, String/*registerCheckCode*/>> brokerIdInfo;
 
     public BrokerReplicaInfo(String clusterName, String brokerName) {
+        this(clusterName, brokerName, MixAll.FIRST_BROKER_CONTROLLER_ID);
+    }
+
+    public BrokerReplicaInfo(String clusterName, String brokerName, long nextAssignBrokerId) {
         this.clusterName = clusterName;
         this.brokerName = brokerName;
-        this.nextAssignBrokerId = new AtomicLong(MixAll.FIRST_BROKER_CONTROLLER_ID);
+        this.nextAssignBrokerId = new AtomicLong(nextAssignBrokerId);
         this.brokerIdInfo = new ConcurrentHashMap<>();
     }
 

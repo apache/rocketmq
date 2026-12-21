@@ -80,6 +80,12 @@ public class ReplicasInfoManager {
     protected final ControllerConfig controllerConfig;
     private final Map<String/* brokerName */, BrokerReplicaInfo> replicaInfoTable;
     private final Map<String/* brokerName */, SyncStateInfo> syncStateSetInfoTable;
+    /**
+     * Counters of broker-sets whose metadata has been cleaned. Brokers keep their brokerId in local metadata and only
+     * accept a strictly larger master epoch, so a broker-set registered again under the same name must continue
+     * from these values instead of starting over.
+     */
+    private final Map<String/* brokerName */, CleanedBrokerSet> cleanedBrokerSetTable;
 
     protected static byte[] hessianSerialize(Object object) throws IOException {
         try (ByteArrayOutputStream bout = new ByteArrayOutputStream()) {
@@ -105,6 +111,7 @@ public class ReplicasInfoManager {
         this.controllerConfig = config;
         this.replicaInfoTable = new ConcurrentHashMap<String, BrokerReplicaInfo>();
         this.syncStateSetInfoTable = new ConcurrentHashMap<String, SyncStateInfo>();
+        this.cleanedBrokerSetTable = new ConcurrentHashMap<String, CleanedBrokerSet>();
     }
 
     public ControllerResult<AlterSyncStateSetResponseHeader> alterSyncStateSet(
@@ -209,7 +216,7 @@ public class ReplicasInfoManager {
         Set<Long> allReplicaBrokers = controllerConfig.isEnableElectUncleanMaster() ? brokerReplicaInfo.getAllBroker() : null;
         Long newMaster = null;
 
-        if (syncStateInfo.isFirstTimeForElect()) {
+        if (isFirstTimeForElect(brokerName, syncStateInfo)) {
             // If never have a master in this broker set, in other words, it is the first time to elect a master
             // elect it as the first master
             newMaster = brokerId;
@@ -295,7 +302,7 @@ public class ReplicasInfoManager {
         final GetNextBrokerIdResponseHeader response = result.getResponse();
         if (brokerReplicaInfo == null) {
             // means that none of brokers in this broker-set are registered
-            response.setNextBrokerId(MixAll.FIRST_BROKER_CONTROLLER_ID);
+            response.setNextBrokerId(firstBrokerId(brokerName));
         } else {
             response.setNextBrokerId(brokerReplicaInfo.getNextAssignBrokerId());
         }
@@ -314,7 +321,7 @@ public class ReplicasInfoManager {
         // broker-set unregistered
         if (brokerReplicaInfo == null) {
             // first brokerId
-            if (brokerId == MixAll.FIRST_BROKER_CONTROLLER_ID) {
+            if (brokerId == firstBrokerId(brokerName)) {
                 result.addEvent(event);
             } else {
                 result.setCodeAndRemark(ResponseCode.CONTROLLER_BROKER_ID_INVALID, String.format("Broker-set: %s hasn't been registered in controller, but broker try to apply brokerId: %d", brokerName, brokerId));
@@ -530,10 +537,13 @@ public class ReplicasInfoManager {
             // First time to register in this broker set
             // Initialize the replicaInfo about this broker set
             final String clusterName = event.getClusterName();
-            final BrokerReplicaInfo brokerReplicaInfo = new BrokerReplicaInfo(clusterName, brokerName);
+            final CleanedBrokerSet cleaned = this.cleanedBrokerSetTable.get(brokerName);
+            final BrokerReplicaInfo brokerReplicaInfo = cleaned == null ? new BrokerReplicaInfo(clusterName, brokerName)
+                : new BrokerReplicaInfo(clusterName, brokerName, cleaned.nextAssignBrokerId);
             brokerReplicaInfo.addBroker(event.getNewBrokerId(), event.getBrokerAddress(), event.getRegisterCheckCode());
             this.replicaInfoTable.put(brokerName, brokerReplicaInfo);
-            final SyncStateInfo syncStateInfo = new SyncStateInfo(clusterName, brokerName);
+            final SyncStateInfo syncStateInfo = cleaned == null ? new SyncStateInfo(clusterName, brokerName)
+                : new SyncStateInfo(clusterName, brokerName, cleaned.masterEpoch, cleaned.syncStateSetEpoch);
             // Initialize an empty syncStateInfo for this broker set
             this.syncStateSetInfoTable.put(brokerName, syncStateInfo);
         }
@@ -577,8 +587,7 @@ public class ReplicasInfoManager {
         final Set<Long> brokerIdSetToClean = event.getBrokerIdSetToClean();
 
         if (null == brokerIdSetToClean || brokerIdSetToClean.isEmpty()) {
-            this.replicaInfoTable.remove(brokerName);
-            this.syncStateSetInfoTable.remove(brokerName);
+            rememberCleanedBrokerSet(brokerName, this.replicaInfoTable.remove(brokerName), this.syncStateSetInfoTable.remove(brokerName));
             return;
         }
         if (!isContainsBroker(brokerName)) {
@@ -590,12 +599,45 @@ public class ReplicasInfoManager {
             brokerReplicaInfo.removeBrokerId(brokerId);
             syncStateInfo.removeFromSyncState(brokerId);
         }
+        // A removed broker must not stay as master; bump the master epoch so that it is fenced.
+        if (syncStateInfo.isMasterExist() && brokerIdSetToClean.contains(syncStateInfo.getMasterBrokerId())) {
+            syncStateInfo.updateMasterInfo(null);
+        }
         if (brokerReplicaInfo.getBrokerIdTable().isEmpty()) {
-            this.replicaInfoTable.remove(brokerName);
+            rememberCleanedBrokerSet(brokerName, this.replicaInfoTable.remove(brokerName), null);
         }
         if (syncStateInfo.getSyncStateSet().isEmpty()) {
-            this.syncStateSetInfoTable.remove(brokerName);
+            rememberCleanedBrokerSet(brokerName, brokerReplicaInfo, this.syncStateSetInfoTable.remove(brokerName));
         }
+    }
+
+    private void rememberCleanedBrokerSet(final String brokerName, final BrokerReplicaInfo brokerReplicaInfo,
+        final SyncStateInfo syncStateInfo) {
+        final CleanedBrokerSet previous = this.cleanedBrokerSetTable.get(brokerName);
+        int masterEpoch = previous == null ? 0 : previous.masterEpoch;
+        int syncStateSetEpoch = previous == null ? 0 : previous.syncStateSetEpoch;
+        long nextAssignBrokerId = previous == null ? MixAll.FIRST_BROKER_CONTROLLER_ID : previous.nextAssignBrokerId;
+        if (syncStateInfo != null) {
+            masterEpoch = Math.max(masterEpoch, syncStateInfo.getMasterEpoch());
+            syncStateSetEpoch = Math.max(syncStateSetEpoch, syncStateInfo.getSyncStateSetEpoch());
+        }
+        if (brokerReplicaInfo != null) {
+            nextAssignBrokerId = Math.max(nextAssignBrokerId, brokerReplicaInfo.getNextAssignBrokerId());
+        }
+        this.cleanedBrokerSetTable.put(brokerName, new CleanedBrokerSet(masterEpoch, syncStateSetEpoch, nextAssignBrokerId));
+    }
+
+    private long firstBrokerId(final String brokerName) {
+        final CleanedBrokerSet cleaned = this.cleanedBrokerSetTable.get(brokerName);
+        return cleaned == null ? MixAll.FIRST_BROKER_CONTROLLER_ID : cleaned.nextAssignBrokerId;
+    }
+
+    /**
+     * A broker-set has never had a master since it was (re)created, i.e. its master epoch is still the initial one.
+     */
+    private boolean isFirstTimeForElect(final String brokerName, final SyncStateInfo syncStateInfo) {
+        final CleanedBrokerSet cleaned = this.cleanedBrokerSetTable.get(brokerName);
+        return syncStateInfo.getMasterEpoch() == (cleaned == null ? 0 : cleaned.masterEpoch);
     }
 
     /**
@@ -618,6 +660,15 @@ public class ReplicasInfoManager {
         return memory[index] << 24 | (memory[index + 1] & 0xFF) << 16 | (memory[index + 2] & 0xFF) << 8 | memory[index + 3] & 0xFF;
     }
 
+    protected void putLong(ByteArrayOutputStream outputStream, long value) {
+        putInt(outputStream, (int) (value >>> 32));
+        putInt(outputStream, (int) value);
+    }
+
+    protected long getLong(byte[] memory, int index) {
+        return (long) getInt(memory, index) << 32 | getInt(memory, index + 4) & 0xFFFFFFFFL;
+    }
+
     public byte[] serialize() throws Throwable {
         try (ByteArrayOutputStream outputStream = new ByteArrayOutputStream()) {
             putInt(outputStream, this.replicaInfoTable.size());
@@ -638,6 +689,16 @@ public class ReplicasInfoManager {
                 putInt(outputStream, syncStateInfo.length);
                 outputStream.write(syncStateInfo);
             }
+            // Appended after the two tables so that snapshots without this section can still be read
+            putInt(outputStream, this.cleanedBrokerSetTable.size());
+            for (Map.Entry<String, CleanedBrokerSet> entry : cleanedBrokerSetTable.entrySet()) {
+                final byte[] brokerName = entry.getKey().getBytes(StandardCharsets.UTF_8);
+                putInt(outputStream, brokerName.length);
+                outputStream.write(brokerName);
+                putInt(outputStream, entry.getValue().masterEpoch);
+                putInt(outputStream, entry.getValue().syncStateSetEpoch);
+                putLong(outputStream, entry.getValue().nextAssignBrokerId);
+            }
             return outputStream.toByteArray();
         } catch (Throwable e) {
             LOGGER.error("serialize replicaInfoTable or syncStateSetInfoTable error", e);
@@ -649,6 +710,7 @@ public class ReplicasInfoManager {
         int index = 0;
         this.replicaInfoTable.clear();
         this.syncStateSetInfoTable.clear();
+        this.cleanedBrokerSetTable.clear();
 
         try {
             int replicaInfoTableSize = getInt(data, index);
@@ -681,9 +743,38 @@ public class ReplicasInfoManager {
                 index += syncStateInfoLength;
                 this.syncStateSetInfoTable.put(brokerName, syncStateInfo);
             }
+            if (index < data.length) {
+                int cleanedBrokerSetTableSize = getInt(data, index);
+                index += 4;
+                for (int i = 0; i < cleanedBrokerSetTableSize; i++) {
+                    int brokerNameLength = getInt(data, index);
+                    index += 4;
+                    String brokerName = new String(data, index, brokerNameLength, StandardCharsets.UTF_8);
+                    index += brokerNameLength;
+                    int masterEpoch = getInt(data, index);
+                    index += 4;
+                    int syncStateSetEpoch = getInt(data, index);
+                    index += 4;
+                    long nextAssignBrokerId = getLong(data, index);
+                    index += 8;
+                    this.cleanedBrokerSetTable.put(brokerName, new CleanedBrokerSet(masterEpoch, syncStateSetEpoch, nextAssignBrokerId));
+                }
+            }
         } catch (Throwable e) {
             LOGGER.error("deserialize replicaInfoTable or syncStateSetInfoTable error", e);
             throw e;
+        }
+    }
+
+    private static final class CleanedBrokerSet {
+        private final int masterEpoch;
+        private final int syncStateSetEpoch;
+        private final long nextAssignBrokerId;
+
+        private CleanedBrokerSet(int masterEpoch, int syncStateSetEpoch, long nextAssignBrokerId) {
+            this.masterEpoch = masterEpoch;
+            this.syncStateSetEpoch = syncStateSetEpoch;
+            this.nextAssignBrokerId = nextAssignBrokerId;
         }
     }
 }

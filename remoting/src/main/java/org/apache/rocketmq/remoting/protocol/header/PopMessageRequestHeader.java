@@ -19,6 +19,7 @@ package org.apache.rocketmq.remoting.protocol.header;
 import com.google.common.base.MoreObjects;
 import org.apache.rocketmq.common.action.Action;
 import org.apache.rocketmq.common.action.RocketMQAction;
+import org.apache.rocketmq.common.constant.ConsumeInitMode;
 import org.apache.rocketmq.common.resource.ResourceType;
 import org.apache.rocketmq.common.resource.RocketMQResource;
 import org.apache.rocketmq.remoting.annotation.CFNotNull;
@@ -46,6 +47,7 @@ public class PopMessageRequestHeader extends TopicQueueRequestHeader {
     private long bornTime;
     @CFNotNull
     private int initMode;
+    private Long initTime;
 
     private String expType;
     private String exp;
@@ -62,6 +64,9 @@ public class PopMessageRequestHeader extends TopicQueueRequestHeader {
 
     @Override
     public void checkFields() throws RemotingCommandException {
+        if (ConsumeInitMode.TIMESTAMP == initMode && null == initTime) {
+            throw new RemotingCommandException("initTime is required when initMode is TIMESTAMP");
+        }
     }
 
     public void setInitMode(int initMode) {
@@ -70,6 +75,14 @@ public class PopMessageRequestHeader extends TopicQueueRequestHeader {
 
     public int getInitMode() {
         return initMode;
+    }
+
+    public Long getInitTime() {
+        return initTime;
+    }
+
+    public void setInitTime(Long initTime) {
+        this.initTime = initTime;
     }
 
     public long getInvisibleTime() {
@@ -183,6 +196,7 @@ public class PopMessageRequestHeader extends TopicQueueRequestHeader {
             .add("pollTime", pollTime)
             .add("bornTime", bornTime)
             .add("initMode", initMode)
+            .add("initTime", initTime)
             .add("expType", expType)
             .add("exp", exp)
             .add("order", order)

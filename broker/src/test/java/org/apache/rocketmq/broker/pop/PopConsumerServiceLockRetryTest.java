@@ -118,7 +118,7 @@ public class PopConsumerServiceLockRetryTest {
         stubEmptyStore();
 
         PopConsumerContext result = consumerService.popAsync("127.0.0.1", System.currentTimeMillis(),
-            INVISIBLE_TIME, GROUP_ID, TOPIC_ID, 0, 32, true, ATTEMPT_ID, ConsumeInitMode.MIN, null).join();
+            INVISIBLE_TIME, GROUP_ID, TOPIC_ID, 0, 32, true, ATTEMPT_ID, ConsumeInitMode.MIN, null, null).join();
 
         assertNotNull(result);
         Mockito.verify(consumerLockService, Mockito.times(51)).tryLock(Mockito.anyString(), Mockito.anyString());
@@ -135,7 +135,7 @@ public class PopConsumerServiceLockRetryTest {
             .thenReturn(false);
 
         PopConsumerContext result = consumerService.popAsync("127.0.0.1", System.currentTimeMillis(),
-            INVISIBLE_TIME, GROUP_ID, TOPIC_ID, 0, 32, true, ATTEMPT_ID, ConsumeInitMode.MIN, null).join();
+            INVISIBLE_TIME, GROUP_ID, TOPIC_ID, 0, 32, true, ATTEMPT_ID, ConsumeInitMode.MIN, null, null).join();
 
         assertNotNull(result);
         assertEquals(0, result.getMessageCount());
@@ -148,7 +148,7 @@ public class PopConsumerServiceLockRetryTest {
             .thenReturn(false);
 
         PopConsumerContext result = consumerService.popAsync("127.0.0.1", System.currentTimeMillis(),
-            INVISIBLE_TIME, GROUP_ID, TOPIC_ID, 0, 32, false, null, ConsumeInitMode.MIN, null).join();
+            INVISIBLE_TIME, GROUP_ID, TOPIC_ID, 0, 32, false, null, ConsumeInitMode.MIN, null, null).join();
 
         assertNotNull(result);
         assertEquals(0, result.getMessageCount());
