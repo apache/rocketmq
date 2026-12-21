@@ -321,7 +321,7 @@ public class AckMessageProcessorLiteReclaimTest {
         assertThat(offset()).isEqualTo(1L);
         QueueLevelConsumerManager.OrderInfo batch = lease();
         assertThat(batch).isNotNull();
-        assertThat(batch.isAllAck()).isTrue();
+        assertThat(batch.getCommitOffsetBit()).isEqualTo(3L);
         verify(liteEventDispatcher, never()).dispatch(GROUP, LMQ, 0, 2L, -1L);
         verify(liteEventDispatcher, timeout(5_000)).dispatch(GROUP, LMQ, 0, -1L, -1L);
 

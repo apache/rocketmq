@@ -70,6 +70,23 @@ public class QueueLevelConsumerManagerCheckBlockTest {
     }
 
     @Test
+    public void updateStillMergesRedeliveryCountAfterAtomicChange() {
+        QueueLevelConsumerManager manager = new QueueLevelConsumerManager();
+        long popTime = System.currentTimeMillis();
+        manager.update("attempt-" + popTime, false, TOPIC, GROUP, 0, popTime, 60_000,
+            Collections.singletonList(5L), new StringBuilder());
+        manager.update("attempt-" + (popTime + 1), false, TOPIC, GROUP, 0, popTime + 1, 60_000,
+            Collections.singletonList(5L), new StringBuilder());
+        assertThat(manager.getTable().get(TOPIC + "@" + GROUP).get(0).getOffsetConsumedCount())
+            .containsEntry(5L, 1);
+        // Same attemptId re-entry keeps the previous count map semantics.
+        manager.update("attempt-" + (popTime + 1), false, TOPIC, GROUP, 0, popTime + 2, 60_000,
+            Collections.singletonList(5L), new StringBuilder());
+        assertThat(manager.getTable().get(TOPIC + "@" + GROUP).get(0).getOffsetConsumedCount())
+            .containsEntry(5L, 1);
+    }
+
+    @Test
     public void concurrentCheckAndUpdateNeverLoseLease() throws Exception {
         QueueLevelConsumerManager manager = new QueueLevelConsumerManager();
         int threads = 8;

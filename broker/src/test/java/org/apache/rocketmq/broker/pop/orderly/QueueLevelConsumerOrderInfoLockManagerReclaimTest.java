@@ -82,7 +82,7 @@ public class QueueLevelConsumerOrderInfoLockManagerReclaimTest {
         completeBatch();
 
         verify(dispatcher, timeout(5_000)).dispatch(GROUP, TOPIC, 0, -1L, -1L);
-        assertThat(lease().isAllAck()).isTrue();
+        assertThat(lease().getCommitOffsetBit()).isEqualTo(1L);
     }
 
     private long completeBatch() {
@@ -90,7 +90,7 @@ public class QueueLevelConsumerOrderInfoLockManagerReclaimTest {
         pop(popTime, 0L);
         assertThat(manager.getConsumerOrderInfoLockManager().getTimeoutMap()).hasSize(1);
         assertThat(manager.commitAndNext(TOPIC, GROUP, 0, 0L, popTime)).isEqualTo(1L);
-        assertThat(lease().isAllAck()).isTrue();
+        assertThat(lease().getCommitOffsetBit()).isEqualTo(1L);
         return popTime;
     }
 
@@ -102,7 +102,8 @@ public class QueueLevelConsumerOrderInfoLockManagerReclaimTest {
 
         // Partial ack: the batch still blocks, so its notify must survive.
         manager.commitAndNext(TOPIC, GROUP, 0, 0L, popTime);
-        assertThat(lease().isAllAck()).isFalse();
+        // Only the first of the two slots is acknowledged, so the batch is not complete.
+        assertThat(lease().getCommitOffsetBit()).isEqualTo(1L);
         assertThat(manager.getConsumerOrderInfoLockManager().getTimeoutMap()).hasSize(1);
     }
 
