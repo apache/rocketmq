@@ -900,6 +900,27 @@ public class ExpressionTest {
         eval(expression, context, Boolean.FALSE);
     }
 
+    @Test
+    public void testEvaluate_mixedNumericTypeComparison() throws Exception {
+        // Double vs Float (left is Double constant, right is Float property)
+        eval(genExp("2.5 > a"), genContext(KeyValue.c("a", 1.5f)), Boolean.TRUE);
+        eval(genExp("1.5 = a"), genContext(KeyValue.c("a", 1.5f)), Boolean.TRUE);
+        eval(genExp("1.0 > a"), genContext(KeyValue.c("a", 1.5f)), Boolean.FALSE);
+
+        // Wider numeric types vs Byte / Short on the right-hand side
+        eval(genExp("10 < a"), genContext(KeyValue.c("a", (byte) 1)), Boolean.FALSE);
+        eval(genExp("10 < a"), genContext(KeyValue.c("a", (short) 1)), Boolean.FALSE);
+        eval(genExp("5 = a"), genContext(KeyValue.c("a", (byte) 5)), Boolean.TRUE);
+        eval(genExp("5 = a"), genContext(KeyValue.c("a", (short) 5)), Boolean.TRUE);
+        eval(genExp("2.0 > a"), genContext(KeyValue.c("a", (byte) 1)), Boolean.TRUE);
+        eval(genExp("2.0 > a"), genContext(KeyValue.c("a", (short) 1)), Boolean.TRUE);
+        eval(genExp("3000000000 > a"), genContext(KeyValue.c("a", (byte) 1)), Boolean.TRUE);
+        eval(genExp("3000000000 > a"), genContext(KeyValue.c("a", (short) 1)), Boolean.TRUE);
+        eval(genExp("a = b"), genContext(KeyValue.c("a", (short) 5), KeyValue.c("b", (byte) 5)), Boolean.TRUE);
+        eval(genExp("a > b"), genContext(KeyValue.c("a", 2.5f), KeyValue.c("b", (byte) 1)), Boolean.TRUE);
+        eval(genExp("a > b"), genContext(KeyValue.c("a", 2.5f), KeyValue.c("b", (short) 1)), Boolean.TRUE);
+    }
+
     protected void eval(Expression expression, EvaluationContext context, Boolean result) throws Exception {
         Object ret = expression.evaluate(context);
         if (ret == null || !(ret instanceof Boolean)) {
