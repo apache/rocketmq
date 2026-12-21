@@ -22,7 +22,9 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -497,15 +499,24 @@ public class PopConsumerServiceTest {
     @Test
     public void transferToFsStoreTest() {
         Assert.assertNotNull(consumerService.getServiceName());
-        List<PopConsumerRecord> consumerRecordList = IntStream.range(0, 3)
-            .mapToObj(i -> {
+        brokerController.getBrokerConfig().setReviveQueueNum(5);
+        Map<Long, Integer> expectedQueues = new LinkedHashMap<>();
+        expectedQueues.put(0L, 0);
+        expectedQueues.put((long) Integer.MAX_VALUE, 2);
+        expectedQueues.put(1L << 31, 3);
+        expectedQueues.put((1L << 31) + 1, 4);
+        expectedQueues.put(1L << 32, 1);
+        expectedQueues.put(Long.MAX_VALUE, 2);
+
+        List<PopConsumerRecord> consumerRecordList = expectedQueues.keySet().stream()
+            .map(offset -> {
                 PopConsumerRecord temp = new PopConsumerRecord();
                 temp.setPopTime(0);
                 temp.setInvisibleTime(20 * 1000);
                 temp.setTopicId("topic");
                 temp.setGroupId("group");
                 temp.setQueueId(2);
-                temp.setOffset(i);
+                temp.setOffset(offset);
                 return temp;
             })
             .collect(Collectors.toList());
@@ -518,9 +529,16 @@ public class PopConsumerServiceTest {
                 new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK))));
 
         consumerService.getPopConsumerStore().start();
-        consumerService.getPopConsumerStore().writeRecords(consumerRecordList);
-        consumerService.transferToFsStore();
-        consumerService.getPopConsumerStore().shutdown();
+        try {
+            consumerService.getPopConsumerStore().writeRecords(consumerRecordList);
+            consumerService.transferToFsStore();
+        } finally {
+            consumerService.getPopConsumerStore().shutdown();
+        }
+
+        expectedQueues.forEach((offset, reviveQueueId) ->
+            Mockito.verify(brokerController.getPopMessageProcessor()).buildCkMsg(
+                Mockito.argThat(ck -> ck.getStartOffset() == offset), Mockito.eq(reviveQueueId)));
     }
 
     @Test
