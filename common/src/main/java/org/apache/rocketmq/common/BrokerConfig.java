@@ -261,7 +261,7 @@ public class BrokerConfig extends BrokerIdentity {
     private boolean popConsumerKVServiceLog = false;
     private boolean popConsumerKVServiceInit = false;
     private boolean popConsumerKVServiceEnable = false;
-    // Per POP KV store. An entire batch ACK occupies one queue entry.
+    // Per POP KV store. Each ACK cache miss occupies one queue entry.
     private int popKVCommitQueueCapacity = DEFAULT_POP_KV_COMMIT_QUEUE_CAPACITY;
     private int popKVCommitCallbackThreads = DEFAULT_POP_KV_COMMIT_CALLBACK_THREADS;
     private int popReviveMaxReturnSizePerRead = 16 * 1024;

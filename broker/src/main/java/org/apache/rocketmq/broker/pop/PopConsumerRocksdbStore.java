@@ -22,7 +22,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.function.Supplier;
 import org.apache.rocketmq.broker.util.GroupCommitService;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.UtilAll;
@@ -145,14 +144,6 @@ public class PopConsumerRocksdbStore extends AbstractRocksDBStorage implements P
             return CompletableFuture.completedFuture(null);
         }
         return writer.submit(mutation(deletes, puts));
-    }
-
-    @Override
-    public CompletableFuture<Void> deleteRecordsAsync(Supplier<List<PopConsumerRecord>> prepareDeletes) {
-        return writer.submitPrepared(() -> {
-            List<PopConsumerRecord> deletes = prepareDeletes.get();
-            return deletes.isEmpty() ? null : mutation(deletes, Collections.emptyList());
-        });
     }
 
     private Mutation mutation(List<PopConsumerRecord> deletes, List<PopConsumerRecord> puts) {

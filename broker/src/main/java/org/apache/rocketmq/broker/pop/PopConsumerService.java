@@ -502,27 +502,22 @@ public class PopConsumerService extends ServiceThread {
     public CompletableFuture<Boolean> ackAsync(
         long popTime, long invisibleTime, String groupId, String topicId, int queueId, long offset) {
 
+        if (brokerConfig.isPopConsumerKVServiceLog()) {
+            log.info("PopConsumerService ack, time={}, invisible={}, groupId={}, topic={}, queueId={}, offset={}",
+                popTime, invisibleTime, groupId, topicId, queueId, offset);
+        }
+
         PopConsumerRecord record = new PopConsumerRecord(
             popTime, groupId, topicId, queueId, 0, invisibleTime, offset, null);
 
-        return ackAsync(Collections.singletonList(record));
-    }
-
-    public CompletableFuture<Boolean> ackAsync(List<PopConsumerRecord> records) {
-        if (brokerConfig.isPopConsumerKVServiceLog()) {
-            log.info("PopConsumerService ack, records={}", records);
-        }
         if (brokerConfig.isEnablePopBufferMerge() && popConsumerCache != null) {
-            if (records.size() > 1) {
-                // Reserve the whole batch before evicting any cache hits. Only misses need a write.
-                return popConsumerStore.deleteRecordsAsync(() -> popConsumerCache.deleteRecords(records))
-                    .thenApply(ignored -> true);
-            }
-            if (popConsumerCache.deleteRecords(records).isEmpty()) {
+            if (popConsumerCache.deleteRecords(Collections.singletonList(record)).isEmpty()) {
                 return CompletableFuture.completedFuture(true);
             }
         }
-        return popConsumerStore.updateRecordsAsync(records, Collections.emptyList()).thenApply(ignored -> true);
+
+        return popConsumerStore.updateRecordsAsync(Collections.singletonList(record), Collections.emptyList())
+            .thenApply(ignored -> true);
     }
 
     // refer ChangeInvisibleTimeProcessor.appendCheckPointThenAckOrigin

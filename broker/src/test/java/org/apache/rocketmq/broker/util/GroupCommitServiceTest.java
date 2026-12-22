@@ -31,42 +31,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class GroupCommitServiceTest {
     @Test(timeout = 10000)
-    public void preparationReleasesUnusedCapacityAndShutdownDrainsReservedWrites() throws Exception {
-        List<Integer> committed = new ArrayList<>();
-        GroupCommitService<Integer> service = new GroupCommitService<>("TestWriter", 1, 1, 1, committed::addAll);
-        CompletableFuture<Void> preparing = new CompletableFuture<>();
-        CompletableFuture<Integer> release = new CompletableFuture<>();
-        service.start();
-        try {
-            for (int i = 0; i < 3; i++) {
-                assertThat(service.submitPrepared(() -> null).isDone()).isTrue();
-                assertThatThrownBy(() -> service.submitPrepared(() -> {
-                    throw new IllegalStateException("prepare failed");
-                })).isInstanceOf(IllegalStateException.class);
-            }
-            CompletableFuture<Void> accepted = CompletableFuture.supplyAsync(() -> service.submitPrepared(() -> {
-                preparing.complete(null);
-                return release.join();
-            })).thenCompose(future -> future);
-            preparing.get(5, TimeUnit.SECONDS);
-            assertThatThrownBy(() -> service.submitPrepared(() -> {
-                throw new AssertionError("rejected requests must not prepare");
-            })).isInstanceOf(RejectedExecutionException.class);
-            CompletableFuture<Void> stopped = CompletableFuture.runAsync(service::shutdown);
-            while (!service.isStopped()) {
-                Thread.sleep(1);
-            }
-            release.complete(7);
-            stopped.get(5, TimeUnit.SECONDS);
-            accepted.get(5, TimeUnit.SECONDS);
-            assertThat(committed).containsExactly(7);
-        } finally {
-            release.complete(7);
-            service.shutdown();
-        }
-    }
-
-    @Test(timeout = 10000)
     public void slowCallbacksDoNotBlockWritesOrGetDroppedAtShutdown() throws Exception {
         CompletableFuture<Void> startWriting = new CompletableFuture<>();
         CompletableFuture<String> callbackThread = new CompletableFuture<>();
@@ -92,9 +56,7 @@ public class GroupCommitServiceTest {
             // The writer is free even though both callback slots are occupied.
             CompletableFuture.runAsync(() -> service.submitAndWait(3)).get(5, TimeUnit.SECONDS);
             assertThat(failed.isDone()).isFalse();
-            assertThatThrownBy(() -> service.submitPrepared(() -> {
-                throw new AssertionError("full callbacks must reject before preparation");
-            })).isInstanceOf(RejectedExecutionException.class)
+            assertThatThrownBy(() -> service.submit(4)).isInstanceOf(RejectedExecutionException.class)
                 .hasMessageContaining("callbacks");
             CompletableFuture<Void> stopped = CompletableFuture.runAsync(service::shutdown);
             while (!service.isStopped()) {

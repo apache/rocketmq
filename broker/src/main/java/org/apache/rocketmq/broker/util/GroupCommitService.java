@@ -27,7 +27,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import org.apache.rocketmq.common.ServiceThread;
 import org.apache.rocketmq.common.ThreadFactoryImpl;
 import org.apache.rocketmq.common.utils.ThreadUtils;
@@ -38,8 +37,6 @@ import org.apache.rocketmq.common.utils.ThreadUtils;
  */
 public class GroupCommitService<T> extends ServiceThread {
     private final ArrayBlockingQueue<Request<T>> queue;
-    private final int capacity;
-    private final Semaphore queueSlots;
     private final String name;
     private final int batchSize;
     private final Consumer<List<T>> commit;
@@ -56,9 +53,7 @@ public class GroupCommitService<T> extends ServiceThread {
         this.callbackCapacity = Math.addExact(capacity, batchSize);
         this.callbackSlots = new Semaphore(callbackCapacity);
         // Give waiting maintenance producers a turn even under sustained request traffic.
-        this.capacity = capacity;
-        this.queueSlots = new Semaphore(capacity, true);
-        this.queue = new ArrayBlockingQueue<>(capacity);
+        this.queue = new ArrayBlockingQueue<>(capacity, true);
         this.name = name;
         this.batchSize = batchSize;
         this.commit = commit;
@@ -74,23 +69,15 @@ public class GroupCommitService<T> extends ServiceThread {
      * Fail fast on admission. Once accepted, only the returned future reports commit failures.
      */
     public CompletableFuture<Void> submit(T value) {
-        return enqueue(() -> value, false);
-    }
-
-    /**
-     * Run preparation on the caller after reserving both slots. Returning null completes
-     * the request immediately without queuing a write. Preparation must not block.
-     */
-    public CompletableFuture<Void> submitPrepared(Supplier<T> prepare) {
-        return enqueue(prepare, false);
+        return enqueue(value, false);
     }
 
     /** Mandatory writes wait for space as well as for persistence. */
     public void submitAndWait(T value) {
-        enqueue(() -> value, true).join();
+        enqueue(value, true).join();
     }
 
-    private CompletableFuture<Void> enqueue(Supplier<T> prepare, boolean waitForSpace) {
+    private CompletableFuture<Void> enqueue(T value, boolean waitForSpace) {
         if (isStopped()) {
             throw new RejectedExecutionException(name + " is not running");
         }
@@ -99,38 +86,25 @@ public class GroupCommitService<T> extends ServiceThread {
         if (!waitForSpace && !callbackSlots.tryAcquire()) {
             throw new RejectedExecutionException(name + " callbacks are full");
         }
-        boolean reserved = false;
-        boolean queued = false;
+        Request<T> request = new Request<>(value, !waitForSpace);
         try {
             if (waitForSpace) {
-                queueSlots.acquireUninterruptibly();
-            } else if (!Uninterruptibles.tryAcquireUninterruptibly(queueSlots, 0L, TimeUnit.NANOSECONDS)) {
+                Uninterruptibles.putUninterruptibly(queue, request);
+            } else if (!queue.offer(request)) {
                 throw new RejectedExecutionException(name + " queue is full");
             }
-            reserved = true;
-            // The writer drains reservations as well as queued writes during shutdown.
-            if (isStopped()) {
+            // Shutdown can drain the queue while a producer is waiting for a slot.
+            if (isStopped() && queue.remove(request)) {
                 throw new RejectedExecutionException(name + " is stopping");
             }
-            T value = prepare.get();
-            if (value == null) {
-                return CompletableFuture.completedFuture(null);
+        } catch (RuntimeException e) {
+            if (request.async) {
+                callbackSlots.release();
             }
-            Request<T> request = new Request<>(value, !waitForSpace);
-            queue.add(request);
-            queued = true;
-            wakeup();
-            return request.future;
-        } finally {
-            if (!queued) {
-                if (reserved) {
-                    queueSlots.release();
-                }
-                if (!waitForSpace) {
-                    callbackSlots.release();
-                }
-            }
+            throw e;
         }
+        wakeup();
+        return request.future;
     }
 
     @Override
@@ -148,12 +122,11 @@ public class GroupCommitService<T> extends ServiceThread {
     private void drain(ExecutorService callbacks) {
         List<Request<T>> requests = new ArrayList<>(batchSize);
         List<T> values = new ArrayList<>(batchSize);
-        while (!isStopped() || queueSlots.availablePermits() < capacity) {
+        while (!isStopped() || !queue.isEmpty()) {
             if (queue.drainTo(requests, batchSize) == 0) {
                 waitForRunning(1000);
                 continue;
             }
-            queueSlots.release(requests.size());
             for (Request<T> request : requests) {
                 values.add(request.value);
             }

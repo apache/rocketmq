@@ -163,7 +163,7 @@ public class PopConsumerRocksdbStoreTest {
     }
 
     @Test(timeout = 15000)
-    public void oneSlotAdmitsTheWholeAckAndMandatoryWritesWaitForSpace() throws Exception {
+    public void fullQueueRejectsFurtherAcksAndChangesButMandatoryWritesWaitForSpace() throws Exception {
         String path = getRandomStorePath();
         CountDownLatch started = new CountDownLatch(1);
         CompletableFuture<Void> release = new CompletableFuture<>();
@@ -185,12 +185,9 @@ public class PopConsumerRocksdbStoreTest {
             }).collect(Collectors.toList());
             CompletableFuture<Void> initial = store.updateRecordsAsync(Collections.emptyList(), rows.subList(0, 4));
             Assert.assertTrue(started.await(5, TimeUnit.SECONDS));
-            CompletableFuture<Void> ack = store.deleteRecordsAsync(() -> rows.subList(0, 2));
-            Assert.assertThrows(RejectedExecutionException.class, () -> store.deleteRecordsAsync(() -> {
-                throw new AssertionError("must not evict cache entries on rejection");
-            }));
+            CompletableFuture<Void> ack = store.updateRecordsAsync(rows.subList(0, 1), Collections.emptyList());
             Assert.assertThrows(RejectedExecutionException.class,
-                () -> store.updateRecordsAsync(rows.subList(2, 4), Collections.emptyList()));
+                () -> store.updateRecordsAsync(rows.subList(1, 2), Collections.emptyList()));
             Assert.assertThrows(RejectedExecutionException.class,
                 () -> store.updateRecordsAsync(rows.subList(2, 3), rows.subList(4, 5)));
 
@@ -200,7 +197,7 @@ public class PopConsumerRocksdbStoreTest {
             Assert.assertThrows(TimeoutException.class, () -> delete.get(100, TimeUnit.MILLISECONDS));
             release.complete(null);
             CompletableFuture.allOf(initial, ack, put, delete).get(5, TimeUnit.SECONDS);
-            Assert.assertEquals(Arrays.asList(2L, 4L), store.scanExpiredRecords(0, Long.MAX_VALUE, 10)
+            Assert.assertEquals(Arrays.asList(1L, 2L, 4L), store.scanExpiredRecords(0, Long.MAX_VALUE, 10)
                 .stream().map(PopConsumerRecord::getOffset).collect(Collectors.toList()));
         } finally {
             release.complete(null);

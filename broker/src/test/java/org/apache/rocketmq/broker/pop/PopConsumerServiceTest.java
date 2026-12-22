@@ -68,8 +68,6 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
-import org.rocksdb.Statistics;
-import org.rocksdb.TickerType;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -384,7 +382,7 @@ public class PopConsumerServiceTest {
     }
 
     @Test
-    public void rejectedBatchKeepsCachedRecordsAndSingleCacheHitsBypassTheWriter() throws Exception {
+    public void cacheHitsSucceedEvenWhenTheWriterRejectsMisses() throws Exception {
         Assert.assertEquals(10_000, brokerController.getBrokerConfig().getPopKVCommitQueueCapacity());
         Assert.assertEquals(4, brokerController.getBrokerConfig().getPopKVCommitCallbackThreads());
         PopConsumerCache cache = (PopConsumerCache) FieldUtils.readField(consumerService, "popConsumerCache", true);
@@ -394,40 +392,11 @@ public class PopConsumerServiceTest {
         cache.writeRecords(Collections.singletonList(hit));
 
         // The writer has not been started and rejects submissions.
-        Assert.assertThrows(RejectedExecutionException.class, () -> consumerService.ackAsync(Arrays.asList(hit, miss)));
-        Assert.assertEquals(1, cache.getCacheSize());
-        Assert.assertTrue(consumerService.ackAsync(Collections.singletonList(hit)).join());
+        Assert.assertTrue(consumerService.ackAsync(hit.getPopTime(), hit.getInvisibleTime(),
+            groupId, topicId, queueId, hit.getOffset()).join());
+        Assert.assertThrows(RejectedExecutionException.class, () -> consumerService.ackAsync(
+            miss.getPopTime(), miss.getInvisibleTime(), groupId, topicId, queueId, miss.getOffset()));
         Assert.assertEquals(0, cache.getCacheSize());
-    }
-
-    @Test(timeout = 10000)
-    public void batchAckOnlyWritesCacheMisses() throws Exception {
-        PopConsumerCache cache = (PopConsumerCache) FieldUtils.readField(consumerService, "popConsumerCache", true);
-        PopConsumerRocksdbStore store = (PopConsumerRocksdbStore) consumerService.getPopConsumerStore();
-        Assert.assertTrue(store.start());
-        try {
-            PopConsumerRecord first = getConsumerTestRecord();
-            PopConsumerRecord second = getConsumerTestRecord();
-            second.setOffset(first.getOffset() + 1);
-            List<PopConsumerRecord> records = Arrays.asList(first, second);
-            cache.writeRecords(records);
-            Statistics statistics = store.getStatistics();
-            long before = statistics.getTickerCount(TickerType.NUMBER_KEYS_WRITTEN);
-            CompletableFuture<Boolean> cached = consumerService.ackAsync(records);
-            Assert.assertTrue(cached.isDone());
-            Assert.assertTrue(cached.join());
-            Assert.assertEquals(0, cache.getCacheSize());
-            Assert.assertEquals(before, statistics.getTickerCount(TickerType.NUMBER_KEYS_WRITTEN));
-
-            cache.writeRecords(Collections.singletonList(first));
-            store.writeRecords(Collections.singletonList(second));
-            Assert.assertTrue(consumerService.ackAsync(records).get(5, TimeUnit.SECONDS));
-            Assert.assertEquals(0, cache.getCacheSize());
-            Assert.assertEquals(before + 2, statistics.getTickerCount(TickerType.NUMBER_KEYS_WRITTEN));
-            Assert.assertTrue(store.scanExpiredRecords(0, Long.MAX_VALUE, 10).isEmpty());
-        } finally {
-            consumerService.shutdown();
-        }
     }
 
     @Test
