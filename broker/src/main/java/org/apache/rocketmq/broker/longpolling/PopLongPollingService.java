@@ -25,6 +25,8 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.concurrent.DelayQueue;
+import java.util.concurrent.Delayed;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -57,6 +59,8 @@ public class PopLongPollingService extends ServiceThread {
 
     private static final Logger POP_LOGGER =
         LoggerFactory.getLogger(LoggerName.ROCKETMQ_POP_LOGGER_NAME);
+    private static final long CLEAN_UNUSED_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
+    private static final int LARGE_POLLING_QUEUE_THRESHOLD = 100;
     private final BrokerController brokerController;
     private final NettyRequestProcessor processor;
     private final Cache<String, ConcurrentHashMap<String, Byte>> topicCidMap;
@@ -65,6 +69,8 @@ public class PopLongPollingService extends ServiceThread {
 
     private final AtomicLong totalPollingNum = new AtomicLong(0);
     private final boolean notifyLast;
+    private final DelayQueue<Expiration> expirationQueue = new DelayQueue<>();
+    private final boolean delayQueueEnable;
 
     public PopLongPollingService(BrokerController brokerController, NettyRequestProcessor processor,
         boolean notifyLast) {
@@ -81,6 +87,7 @@ public class PopLongPollingService extends ServiceThread {
             .expireAfterAccess(this.brokerController.getBrokerConfig().getPopPollingMapExpireTimeSeconds(), TimeUnit.SECONDS)
             .build();
         this.notifyLast = notifyLast;
+        this.delayQueueEnable = brokerController.getBrokerConfig().isPopPollingDelayQueueEnable();
     }
 
     @Override
@@ -93,6 +100,26 @@ public class PopLongPollingService extends ServiceThread {
 
     @Override
     public void run() {
+        if (delayQueueEnable) {
+            runDelayQueueExpiration();
+        } else {
+            runPeriodicScan();
+        }
+        // clean all;
+        try {
+            for (Map.Entry<String, ConcurrentSkipListSet<PopRequest>> entry : pollingMap.asMap().entrySet()) {
+                ConcurrentSkipListSet<PopRequest> popQ = entry.getValue();
+                PopRequest first;
+                while ((first = popQ.pollFirst()) != null) {
+                    wakeUp(first);
+                }
+            }
+            expirationQueue.clear();
+        } catch (Throwable e) {
+        }
+    }
+
+    private void runPeriodicScan() {
         int i = 0;
         while (!this.stopped) {
             try {
@@ -122,7 +149,7 @@ public class PopLongPollingService extends ServiceThread {
                             }
                         }
                         if (brokerController.getBrokerConfig().isEnablePopLog()) {
-                            POP_LOGGER.info("timeout , wakeUp polling : {}", first);
+                            POP_LOGGER.info("Request timeout, wakeup polling={}", first);
                         }
                         totalPollingNum.decrementAndGet();
                         wakeUp(first);
@@ -131,14 +158,15 @@ public class PopLongPollingService extends ServiceThread {
                     if (i >= 100) {
                         long tmpPollingNum = popQ.size();
                         tmpTotalPollingNum = tmpTotalPollingNum + tmpPollingNum;
-                        if (tmpPollingNum > 100) {
-                            POP_LOGGER.info("polling queue {} , size={} ", key, tmpPollingNum);
+                        if (tmpPollingNum > LARGE_POLLING_QUEUE_THRESHOLD
+                            && brokerController.getBrokerConfig().isEnablePopLog()) {
+                            POP_LOGGER.info("Large polling queue, Key={}, Size={}", key, tmpPollingNum);
                         }
                     }
                 }
 
                 if (i >= 100) {
-                    POP_LOGGER.info("pollingMapSize={},tmpTotalSize={},atomicTotalSize={},diffSize={}",
+                    POP_LOGGER.info("PollingMapSize={}, TmpTotalSize={}, AtomicTotalSize={}, DiffSize={}",
                         pollingMap.estimatedSize(), tmpTotalPollingNum, totalPollingNum.get(),
                         Math.abs(totalPollingNum.get() - tmpTotalPollingNum));
                     totalPollingNum.set(tmpTotalPollingNum);
@@ -146,24 +174,75 @@ public class PopLongPollingService extends ServiceThread {
                 }
 
                 // clean unused
-                if (lastCleanTime == 0 || System.currentTimeMillis() - lastCleanTime > 5 * 60 * 1000) {
+                if (lastCleanTime == 0 || System.currentTimeMillis() - lastCleanTime > CLEAN_UNUSED_INTERVAL_MS) {
                     cleanUnusedResource();
                 }
             } catch (Throwable e) {
                 POP_LOGGER.error("checkPolling error", e);
             }
         }
-        // clean all;
-        try {
-            for (Map.Entry<String, ConcurrentSkipListSet<PopRequest>> entry : pollingMap.asMap().entrySet()) {
-                ConcurrentSkipListSet<PopRequest> popQ = entry.getValue();
-                PopRequest first;
-                while ((first = popQ.pollFirst()) != null) {
-                    wakeUp(first);
+    }
+
+    private void runDelayQueueExpiration() {
+        long lastReconcileTime = System.currentTimeMillis();
+        while (!this.stopped) {
+            try {
+                // Park until the earliest deadline; the 2s bound is only a housekeeping heartbeat.
+                Expiration expiration = expirationQueue.poll(2, TimeUnit.SECONDS);
+                while (expiration != null) {
+                    expire(expiration);
+                    expiration = expirationQueue.poll();
                 }
+                long now = System.currentTimeMillis();
+                if (now - lastReconcileTime >= TimeUnit.SECONDS.toMillis(2)) {
+                    reconcilePollingNum();
+                    lastReconcileTime = now;
+                }
+                if (lastCleanTime == 0 || now - lastCleanTime > CLEAN_UNUSED_INTERVAL_MS) {
+                    cleanUnusedResource();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Throwable e) {
+                POP_LOGGER.error("checkPolling error", e);
             }
-        } catch (Throwable e) {
         }
+    }
+
+    private void expire(Expiration expiration) {
+        // The per-key set arbitrates ownership: only the path that removes the request
+        // from its set wakes it up, so an arrival wake and the expiration never double-fire.
+        if (expiration.queue.remove(expiration.request)) {
+            totalPollingNum.decrementAndGet();
+            if (brokerController.getBrokerConfig().isEnablePopLog()) {
+                POP_LOGGER.info("Request timeout, wakeup polling={}", expiration.request);
+            }
+            wakeUp(expiration.request);
+        }
+    }
+
+    private void reconcilePollingNum() {
+        if (pollingMap.estimatedSize() == 0) {
+            return;
+        }
+        long tmpTotalPollingNum = 0;
+        for (Map.Entry<String, ConcurrentSkipListSet<PopRequest>> entry : pollingMap.asMap().entrySet()) {
+            ConcurrentSkipListSet<PopRequest> popQ = entry.getValue();
+            if (popQ == null) {
+                continue;
+            }
+            long tmpPollingNum = popQ.size();
+            tmpTotalPollingNum = tmpTotalPollingNum + tmpPollingNum;
+            if (tmpPollingNum > LARGE_POLLING_QUEUE_THRESHOLD
+                && brokerController.getBrokerConfig().isEnablePopLog()) {
+                POP_LOGGER.info("Large polling queue, Key={}, Size={}", entry.getKey(), tmpPollingNum);
+            }
+        }
+        POP_LOGGER.info("PollingMapSize={}, TmpTotalSize={}, AtomicTotalSize={}, DiffSize={}",
+            pollingMap.estimatedSize(), tmpTotalPollingNum, totalPollingNum.get(),
+            Math.abs(totalPollingNum.get() - tmpTotalPollingNum));
+        totalPollingNum.set(tmpTotalPollingNum);
     }
 
     public void notifyMessageArrivingWithRetryTopic(final String topic, final int queueId) {
@@ -350,6 +429,9 @@ public class PopLongPollingService extends ServiceThread {
         if (queue.add(request)) {
             remotingCommand.setSuspended(true);
             totalPollingNum.incrementAndGet();
+            if (delayQueueEnable) {
+                expirationQueue.offer(new Expiration(request, queue));
+            }
             if (brokerController.getBrokerConfig().isEnablePopLog()) {
                 POP_LOGGER.info("polling {}, result POLLING_SUC", remotingCommand);
             }
@@ -439,5 +521,27 @@ public class PopLongPollingService extends ServiceThread {
         } while (popRequest != null && !popRequest.getChannel().isActive());
 
         return popRequest;
+    }
+
+    private static final class Expiration implements Delayed {
+        private final PopRequest request;
+        private final ConcurrentSkipListSet<PopRequest> queue;
+        private final long deadline;
+
+        private Expiration(PopRequest request, ConcurrentSkipListSet<PopRequest> queue) {
+            this.request = request;
+            this.queue = queue;
+            this.deadline = request.getExpired() - 50;
+        }
+
+        @Override
+        public long getDelay(TimeUnit unit) {
+            return unit.convert(deadline - System.currentTimeMillis(), TimeUnit.MILLISECONDS);
+        }
+
+        @Override
+        public int compareTo(Delayed other) {
+            return Long.compare(deadline, ((Expiration) other).deadline);
+        }
     }
 }
