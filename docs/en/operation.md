@@ -976,7 +976,7 @@ The above Broker matches Slave by specifying the same BrokerName, Master's Broke
   <td class=xl68 width=87 style='width:65pt'>whether enforce to reset or not, if set false, only can reset offset, if set true, it omit the relationship between timestamp and consumer offset.</td>
  </tr>
  <tr height=39 style='height:29.0pt'>
-  <td height=39 class=xl67 width=87 style='height:29.0pt;width:65pt'>-c</td>
+  <td height=39 class=xl67 width=87 style='height:29.0pt;width:65pt'>--cplus</td>
   <td class=xl68 width=87 style='width:65pt'>whether reset c++ sdk's offset or not</td>
  </tr>
 </table>

@@ -881,7 +881,7 @@ Before introducing the mqadmin management tool, the following points need to be 
   <td class=xl68 width=87 style='width:65pt'>Whether to force a reset, if set to false, only supports backtracking offset, if it is true, regardless of the relationship between offset and consume Offset with the timestamp</td>
  </tr>
  <tr height=39 style='height:29.0pt'>
-  <td height=39 class=xl67 width=87 style='height:29.0pt;width:65pt'>-c</td>
+  <td height=39 class=xl67 width=87 style='height:29.0pt;width:65pt'>--cplus</td>
   <td class=xl68 width=87 style='width:65pt'>Whether to reset the C++ client offset</td>
  </tr>
 </table>
