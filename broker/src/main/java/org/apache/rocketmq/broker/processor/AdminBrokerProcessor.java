@@ -2814,8 +2814,12 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
                     if (consumerOffset < 0)
                         consumerOffset = 0;
 
+                    long pullOffset = this.brokerController.getConsumerOffsetManager().queryPullOffset(
+                        group, topic, i);
+
                     offsetWrapper.setBrokerOffset(brokerOffset);
                     offsetWrapper.setConsumerOffset(consumerOffset);
+                    offsetWrapper.setPullOffset(Math.max(consumerOffset, pullOffset));
 
                     long timeOffset = consumerOffset - 1;
                     if (timeOffset >= 0) {

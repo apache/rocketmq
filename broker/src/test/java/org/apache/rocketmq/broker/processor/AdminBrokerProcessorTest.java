@@ -66,6 +66,7 @@ import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.message.MessageExtBrokerInner;
+import org.apache.rocketmq.common.message.MessageQueue;
 import org.apache.rocketmq.common.topic.TopicValidator;
 import org.apache.rocketmq.remoting.exception.RemotingCommandException;
 import org.apache.rocketmq.remoting.exception.RemotingSendRequestException;
@@ -77,7 +78,9 @@ import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 import org.apache.rocketmq.remoting.protocol.RemotingSerializable;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
 import org.apache.rocketmq.remoting.protocol.ResponseCode;
+import org.apache.rocketmq.remoting.protocol.admin.ConsumeStats;
 import org.apache.rocketmq.remoting.protocol.body.AclInfo;
+import org.apache.rocketmq.remoting.protocol.body.ConsumeStatsList;
 import org.apache.rocketmq.remoting.protocol.body.ConsumerOffsetSerializeWrapper;
 import org.apache.rocketmq.remoting.protocol.body.CreateTopicListRequestBody;
 import org.apache.rocketmq.remoting.protocol.body.DeleteSubscriptionGroupListRequestBody;
@@ -1302,6 +1305,35 @@ public class AdminBrokerProcessorTest {
         request.addExtField("consumerGroup", "GID-test");
         RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
         assertThat(response.getCode()).isEqualTo(ResponseCode.SUCCESS);
+    }
+
+    @Test
+    public void testGetBrokerConsumeStatsUsesPullOffsets() throws Exception {
+        String group = "GID-test";
+        brokerController.getSubscriptionGroupManager().getSubscriptionGroupTable().put(group, new SubscriptionGroupConfig());
+        brokerController.getTopicConfigManager().getTopicConfigTable().put(topic, new TopicConfig(topic, 2, 2));
+        when(messageStore.getMaxOffsetInQueue(topic, 0)).thenReturn(200L);
+        when(messageStore.getMaxOffsetInQueue(topic, 1)).thenReturn(100L);
+        ConsumerOffsetManager offsets = brokerController.getConsumerOffsetManager();
+        offsets.commitOffset("client", group, topic, 0, 100L);
+        offsets.commitPullOffset("client", group, topic, 0, 150L);
+        offsets.commitOffset("client", group, topic, 1, 80L);
+        offsets.commitPullOffset("client", group, topic, 1, 70L);
+
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.GET_BROKER_CONSUME_STATS, null);
+        request.addExtField("isOrder", "false");
+        RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
+        assertThat(response.getCode()).isEqualTo(ResponseCode.SUCCESS);
+
+        ConsumeStatsList result = ConsumeStatsList.decode(response.getBody(), ConsumeStatsList.class);
+        assertThat(result.getTotalInflightDiff()).isEqualTo(50L);
+        assertThat(result.getTotalDiff()).isEqualTo(120L);
+        ConsumeStats stats = result.getConsumeStatsList().stream()
+            .flatMap(groups -> groups.getOrDefault(group, Collections.emptyList()).stream())
+            .findFirst().get();
+        String brokerName = brokerController.getBrokerConfig().getBrokerName();
+        assertThat(stats.getOffsetTable().get(new MessageQueue(topic, brokerName, 0)).getPullOffset()).isEqualTo(150L);
+        assertThat(stats.getOffsetTable().get(new MessageQueue(topic, brokerName, 1)).getPullOffset()).isEqualTo(80L);
     }
 
     @Test
