@@ -34,6 +34,8 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
 
     public static final ThreadLocal<Boolean> CONVERT_STRING_EXPRESSIONS = new ThreadLocal<>();
 
+    private static final double DOUBLE_INTEGER_PRECISION_LIMIT = 1L << 53;
+
     boolean convertStringExpressions = false;
 
     /**
@@ -514,8 +516,17 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
                 // Compare String is illegal
                 // first try to convert to double
                 try {
-                    Comparable lvC = Double.valueOf((String) (Comparable) lv);
-                    Comparable rvC = Double.valueOf((String) rv);
+                    Double lvC = Double.valueOf((String) (Comparable) lv);
+                    Double rvC = Double.valueOf((String) rv);
+
+                    // Adjacent long values can round to the same double at or beyond 2^53.
+                    if (Double.compare(lvC, rvC) == 0 && Math.abs(lvC) >= DOUBLE_INTEGER_PRECISION_LIMIT) {
+                        try {
+                            return compare(Long.valueOf((String) (Comparable) lv), Long.valueOf((String) rv));
+                        } catch (NumberFormatException ignored) {
+                            // Keep the existing double comparison for non-long numeric strings.
+                        }
+                    }
 
                     return compare(lvC, rvC);
                 } catch (Exception e) {
