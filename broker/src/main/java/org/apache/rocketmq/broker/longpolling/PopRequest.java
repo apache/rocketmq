@@ -92,15 +92,10 @@ public class PopRequest {
     }
 
     public static final Comparator<PopRequest> COMPARATOR = (o1, o2) -> {
-        int ret = (int) (o1.getExpired() - o2.getExpired());
-
+        int ret = Long.compare(o1.getExpired(), o2.getExpired());
         if (ret != 0) {
             return ret;
         }
-        ret = (int) (o1.op - o2.op);
-        if (ret != 0) {
-            return ret;
-        }
-        return -1;
+        return Long.compare(o1.op, o2.op);
     };
 }
