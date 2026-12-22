@@ -1199,14 +1199,15 @@ public class BrokerController {
         /**
          * AckMessageProcessor
          */
-        remotingServer.registerProcessor(RequestCode.ACK_MESSAGE, this.ackMessageProcessor, this.ackMessageExecutor);
+        NettyRequestProcessor ackProcessor = this.ackMessageProcessor::processRequestAsync;
+        remotingServer.registerProcessor(RequestCode.ACK_MESSAGE, ackProcessor, this.ackMessageExecutor);
         if (fastRemotingServer != null) {
-            fastRemotingServer.registerProcessor(RequestCode.ACK_MESSAGE, this.ackMessageProcessor, this.ackMessageExecutor);
+            fastRemotingServer.registerProcessor(RequestCode.ACK_MESSAGE, ackProcessor, this.ackMessageExecutor);
         }
 
-        remotingServer.registerProcessor(RequestCode.BATCH_ACK_MESSAGE, this.ackMessageProcessor, this.ackMessageExecutor);
+        remotingServer.registerProcessor(RequestCode.BATCH_ACK_MESSAGE, ackProcessor, this.ackMessageExecutor);
         if (fastRemotingServer != null) {
-            fastRemotingServer.registerProcessor(RequestCode.BATCH_ACK_MESSAGE, this.ackMessageProcessor, this.ackMessageExecutor);
+            fastRemotingServer.registerProcessor(RequestCode.BATCH_ACK_MESSAGE, ackProcessor, this.ackMessageExecutor);
         }
         /**
          * ChangeInvisibleTimeProcessor

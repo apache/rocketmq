@@ -26,6 +26,8 @@ import org.apache.rocketmq.common.topic.TopicValidator;
 import org.apache.rocketmq.common.utils.NetworkUtil;
 
 public class BrokerConfig extends BrokerIdentity {
+    public static final int DEFAULT_POP_KV_COMMIT_QUEUE_CAPACITY = 10_000;
+    public static final int DEFAULT_POP_KV_COMMIT_CALLBACK_THREADS = 4;
 
     private String brokerConfigPath = null;
 
@@ -259,6 +261,9 @@ public class BrokerConfig extends BrokerIdentity {
     private boolean popConsumerKVServiceLog = false;
     private boolean popConsumerKVServiceInit = false;
     private boolean popConsumerKVServiceEnable = false;
+    // Per POP KV store. Each ACK cache miss occupies one queue entry.
+    private int popKVCommitQueueCapacity = DEFAULT_POP_KV_COMMIT_QUEUE_CAPACITY;
+    private int popKVCommitCallbackThreads = DEFAULT_POP_KV_COMMIT_CALLBACK_THREADS;
     private int popReviveMaxReturnSizePerRead = 16 * 1024;
     private int popReviveConcurrency = 32;
     private int popReviveMaxAttemptTimes = 16;
@@ -797,6 +802,22 @@ public class BrokerConfig extends BrokerIdentity {
 
     public void setPopConsumerKVServiceInit(boolean popConsumerKVServiceInit) {
         this.popConsumerKVServiceInit = popConsumerKVServiceInit;
+    }
+
+    public int getPopKVCommitQueueCapacity() {
+        return popKVCommitQueueCapacity;
+    }
+
+    public void setPopKVCommitQueueCapacity(int popKVCommitQueueCapacity) {
+        this.popKVCommitQueueCapacity = popKVCommitQueueCapacity;
+    }
+
+    public int getPopKVCommitCallbackThreads() {
+        return popKVCommitCallbackThreads;
+    }
+
+    public void setPopKVCommitCallbackThreads(int popKVCommitCallbackThreads) {
+        this.popKVCommitCallbackThreads = popKVCommitCallbackThreads;
     }
 
     public boolean isPopConsumerKVServiceEnable() {

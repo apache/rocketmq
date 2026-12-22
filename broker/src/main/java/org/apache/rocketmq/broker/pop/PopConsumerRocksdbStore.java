@@ -19,7 +19,11 @@ package org.apache.rocketmq.broker.pop;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import org.apache.rocketmq.broker.util.GroupCommitService;
+import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.config.AbstractRocksDBStorage;
 import org.apache.rocketmq.common.constant.LoggerName;
@@ -43,14 +47,21 @@ public class PopConsumerRocksdbStore extends AbstractRocksDBStorage implements P
     private static final Logger log = LoggerFactory.getLogger(LoggerName.ROCKETMQ_POP_LOGGER_NAME);
     private static final byte[] COLUMN_FAMILY_NAME = "popState".getBytes(StandardCharsets.UTF_8);
 
+    private final GroupCommitService<Mutation> writer;
     private WriteOptions writeOptions;
-    private WriteOptions deleteOptions;
     protected ColumnFamilyHandle columnFamilyHandle;
     private final long blockCacheSize;
     private final long writeBufferSize;
 
     public PopConsumerRocksdbStore(String filePath, long blockCacheSize, long writeBufferSize) {
+        this(filePath, blockCacheSize, writeBufferSize, BrokerConfig.DEFAULT_POP_KV_COMMIT_QUEUE_CAPACITY,
+            BrokerConfig.DEFAULT_POP_KV_COMMIT_CALLBACK_THREADS);
+    }
+
+    public PopConsumerRocksdbStore(String filePath, long blockCacheSize, long writeBufferSize,
+        int queueCapacity, int callbackThreads) {
         super(filePath);
+        this.writer = new GroupCommitService<>("PopConsumerGroupCommit", queueCapacity, 128, callbackThreads, this::commit);
         this.blockCacheSize = blockCacheSize;
         this.writeBufferSize = writeBufferSize;
     }
@@ -64,11 +75,6 @@ public class PopConsumerRocksdbStore extends AbstractRocksDBStorage implements P
         this.writeOptions.setSync(true);
         this.writeOptions.setDisableWAL(false);
         this.writeOptions.setNoSlowdown(false);
-
-        this.deleteOptions = new WriteOptions();
-        this.deleteOptions.setSync(true);
-        this.deleteOptions.setDisableWAL(false);
-        this.deleteOptions.setNoSlowdown(false);
 
         this.compactRangeOptions = new CompactRangeOptions();
         this.compactRangeOptions.setBottommostLevelCompaction(
@@ -98,6 +104,7 @@ public class PopConsumerRocksdbStore extends AbstractRocksDBStorage implements P
             this.open(cfDescriptors);
             this.defaultCFHandle = cfHandles.get(0);
             this.columnFamilyHandle = cfHandles.get(1);
+            this.writer.start();
 
             log.debug("PopConsumerRocksdbStore init, filePath={}", this.dbPath);
         } catch (final Exception e) {
@@ -112,31 +119,58 @@ public class PopConsumerRocksdbStore extends AbstractRocksDBStorage implements P
     }
 
     @Override
-    public void writeRecords(List<PopConsumerRecord> consumerRecordList) {
-        if (!consumerRecordList.isEmpty()) {
-            try (WriteBatch writeBatch = new WriteBatch()) {
-                for (PopConsumerRecord record : consumerRecordList) {
-                    writeBatch.put(columnFamilyHandle, record.getKeyBytes(), record.getValueBytes());
-                }
-                this.db.write(writeOptions, writeBatch);
-            } catch (RocksDBException e) {
-                throw new RuntimeException("Write record error", e);
-            }
+    public synchronized boolean shutdown() {
+        writer.shutdown();
+        return super.shutdown();
+    }
+
+    @Override
+    public void writeRecords(List<PopConsumerRecord> records) {
+        if (!records.isEmpty()) {
+            writer.submitAndWait(mutation(Collections.emptyList(), records));
         }
     }
 
     @Override
-    public void deleteRecords(List<PopConsumerRecord> consumerRecordList) {
-        if (!consumerRecordList.isEmpty()) {
-            try (WriteBatch writeBatch = new WriteBatch()) {
-                for (PopConsumerRecord record : consumerRecordList) {
-                    writeBatch.delete(columnFamilyHandle, record.getKeyBytes());
-                }
-                this.db.write(deleteOptions, writeBatch);
-            } catch (RocksDBException e) {
-                throw new RuntimeException("Delete record error", e);
-            }
+    public void deleteRecords(List<PopConsumerRecord> records) {
+        if (!records.isEmpty()) {
+            writer.submitAndWait(mutation(records, Collections.emptyList()));
         }
+    }
+
+    @Override
+    public CompletableFuture<Void> updateRecordsAsync(List<PopConsumerRecord> deletes, List<PopConsumerRecord> puts) {
+        if (deletes.isEmpty() && puts.isEmpty()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return writer.submit(mutation(deletes, puts));
+    }
+
+    private Mutation mutation(List<PopConsumerRecord> deletes, List<PopConsumerRecord> puts) {
+        return batch -> {
+            for (PopConsumerRecord record : deletes) {
+                batch.delete(columnFamilyHandle, record.getKeyBytes());
+            }
+            for (PopConsumerRecord record : puts) {
+                batch.put(columnFamilyHandle, record.getKeyBytes(), record.getValueBytes());
+            }
+        };
+    }
+
+    void commit(List<Mutation> requests) {
+        try (WriteBatch batch = new WriteBatch()) {
+            // Preserve request order even when consecutive changes touch the same key.
+            for (Mutation request : requests) {
+                request.appendTo(batch);
+            }
+            db.write(writeOptions, batch);
+        } catch (RocksDBException e) {
+            throw new RuntimeException("Failed to commit POP checkpoints", e);
+        }
+    }
+
+    interface Mutation {
+        void appendTo(WriteBatch batch) throws RocksDBException;
     }
 
     @Override
@@ -164,9 +198,6 @@ public class PopConsumerRocksdbStore extends AbstractRocksDBStorage implements P
     protected void preShutdown() {
         if (this.writeOptions != null) {
             this.writeOptions.close();
-        }
-        if (this.deleteOptions != null) {
-            this.deleteOptions.close();
         }
         if (this.columnFamilyHandle != null) {
             this.columnFamilyHandle.close();
