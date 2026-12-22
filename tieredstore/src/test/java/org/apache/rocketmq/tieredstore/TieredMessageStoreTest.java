@@ -44,7 +44,9 @@ import org.apache.rocketmq.store.config.MessageStoreConfig;
 import org.apache.rocketmq.store.plugin.MessageStorePluginContext;
 import org.apache.rocketmq.store.queue.ConsumeQueueInterface;
 import org.apache.rocketmq.store.queue.CqUnit;
+import org.apache.rocketmq.tieredstore.common.SelectBufferResult;
 import org.apache.rocketmq.tieredstore.core.MessageStoreFetcher;
+import org.apache.rocketmq.tieredstore.core.MessageStoreFetcherImpl;
 import org.apache.rocketmq.tieredstore.file.FlatFileStore;
 import org.apache.rocketmq.tieredstore.file.FlatMessageFile;
 import org.apache.rocketmq.tieredstore.provider.PosixFileSegment;
@@ -342,9 +344,15 @@ public class TieredMessageStoreTest {
 
     @Test
     public void testDeleteTopics() {
+        MessageStoreFetcherImpl fetcherImpl = (MessageStoreFetcherImpl) fetcher;
+        String cacheKey = String.format("%s@%d@%d", mq.getTopic(), mq.getQueueId(), 100L);
+        fetcherImpl.getFetcherCache().put(cacheKey,
+            new SelectBufferResult(ByteBuffer.allocate(16), 0, 16, 0));
+
         Set<String> topicSet = new HashSet<>();
         topicSet.add(mq.getTopic());
         currentStore.deleteTopics(topicSet);
+        Assert.assertNull(fetcherImpl.getFetcherCache().getIfPresent(cacheKey));
         Assert.assertNull(flatFileStore.getFlatFile(mq));
         Assert.assertNull(flatFileStore.getMetadataStore().getTopic(mq.getTopic()));
         Assert.assertNull(flatFileStore.getMetadataStore().getQueue(mq));
