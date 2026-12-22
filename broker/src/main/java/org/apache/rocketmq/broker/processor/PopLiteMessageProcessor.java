@@ -307,6 +307,10 @@ public class PopLiteMessageProcessor implements NettyRequestProcessor {
             // Tombstone check: reject pull if this client was evicted from the liteTopic (exclusive mode)
             if (isExclusiveGroup && brokerController.getLiteSubscriptionRegistry().hasExclusiveEvictionTombstone(clientId, lmqName)) {
                 LOGGER.info("popLiteTopic rejected by tombstone: clientId={}, group={}, lmqName={}", clientId, group, lmqName);
+                // The lmq now belongs to another client, so hand the event over instead of dropping it.
+                // Marked as processed so an event dispatched back here is not handed over again in this request.
+                processed.add(lmqName);
+                redispatch(group, lmqName);
                 continue;
             }
             Pair<StringBuilder, GetMessageResult> pair = popLiteTopic(parentTopic, clientHost, group, lmqName,
