@@ -75,6 +75,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
 import org.apache.rocketmq.broker.client.ConsumerManager;
 import org.apache.rocketmq.client.producer.SendResult;
@@ -646,6 +647,152 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
     }
 
     // ------------------------------------------------------------------ 6. DescribeGroupAccumulation
+
+    private SimpleObserver<DescribeGroupAccumulationResponse> queryWholeGroup() {
+        SimpleObserver<DescribeGroupAccumulationResponse> observer = new SimpleObserver<>();
+        service.describeGroupAccumulation(DescribeGroupAccumulationRequest.newBuilder()
+            .setGroup(resource(GROUP)).build(), observer);
+        return observer;
+    }
+
+    private DescribeGroupAccumulationResponse queryAccumulation() {
+        SimpleObserver<DescribeGroupAccumulationResponse> observer = new SimpleObserver<>();
+        service.describeGroupAccumulation(DescribeGroupAccumulationRequest.newBuilder()
+            .setGroup(resource(GROUP))
+            .addTopics(resource(TOPIC))
+            .build(), observer);
+        assertNotNull(observer.value);
+        return observer.value;
+    }
+
+    private void assertAccumulation(DescribeGroupAccumulationResponse response, long total, boolean complete) {
+        assertEquals(Code.OK, response.getStatus().getCode());
+        assertTrue(response.hasAccumulation());
+        assertEquals(total, response.getAccumulation().getAccumulation());
+        assertTrue(response.hasComplete());
+        assertEquals(complete, response.getComplete());
+    }
+
+    private void stubBrokerStats(String address, CompletableFuture<ConsumeStats> stats) {
+        when(adminService.getConsumeStats(eq(address), eq(GROUP), eq(""), anyLong())).thenReturn(stats);
+    }
+
+    @Test
+    public void describeGroupAccumulationDistinguishesPartialZeroTest() {
+        stubClusterInfo(ADDRESS_A, ADDRESS_B);
+        stubBrokerStats(ADDRESS_A, CompletableFuture.completedFuture(consumeStats(TOPIC, 100L, 100L, 100L)));
+        when(adminService.getConsumeStats(eq(ADDRESS_B), eq(GROUP), eq(""), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(new ConsumeStats()))
+            .thenReturn(failedFuture(new RuntimeException("broker down")));
+
+        DescribeGroupAccumulationResponse complete = queryAccumulation();
+        DescribeGroupAccumulationResponse partial = queryAccumulation();
+        assertAccumulation(complete, 0L, true);
+        assertAccumulation(partial, 0L, false);
+        assertEquals(complete, partial.toBuilder().setComplete(true).build());
+    }
+
+    @Test
+    public void describeGroupAccumulationDetectsPartialTopicDiscoveryTest() {
+        stubClusterInfo(ADDRESS_A, ADDRESS_B);
+        TopicList topics = new TopicList();
+        topics.setTopicList(new HashSet<>(Collections.singletonList(TOPIC)));
+        CompletableFuture<TopicList> pending = new CompletableFuture<>();
+        when(adminService.queryTopicsByConsumer(eq(ADDRESS_A), eq(GROUP), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(topics));
+        when(adminService.queryTopicsByConsumer(eq(ADDRESS_B), eq(GROUP), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(new TopicList()))
+            .thenReturn(pending);
+        stubBrokerStats(ADDRESS_A, CompletableFuture.completedFuture(consumeStats(TOPIC, 100L, 60L, 75L)));
+        stubBrokerStats(ADDRESS_B, CompletableFuture.completedFuture(new ConsumeStats()));
+
+        SimpleObserver<DescribeGroupAccumulationResponse> complete = queryWholeGroup();
+        SimpleObserver<DescribeGroupAccumulationResponse> partial = queryWholeGroup();
+        assertNull(partial.value);
+        pending.completeExceptionally(new RuntimeException("topic discovery failed"));
+        assertAccumulation(complete.value, 40L, true);
+        assertAccumulation(partial.value, 40L, false);
+        assertEquals(complete.value, partial.value.toBuilder().setComplete(true).build());
+    }
+
+    @Test
+    public void describeGroupAccumulationTopicDiscoveryFailedTest() {
+        stubClusterInfo(ADDRESS_A);
+        when(adminService.queryTopicsByConsumer(eq(ADDRESS_A), eq(GROUP), anyLong()))
+            .thenReturn(failedFuture(new RuntimeException("topic discovery failed")));
+        SimpleObserver<DescribeGroupAccumulationResponse> observer = queryWholeGroup();
+        assertEquals(Code.INTERNAL_SERVER_ERROR, observer.value.getStatus().getCode());
+        assertFalse(observer.value.hasComplete());
+        assertFalse(observer.value.hasAccumulation());
+        verify(adminService, never()).getConsumeStats(anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    public void describeGroupAccumulationAggregatesBothBrokersTest() {
+        stubClusterInfo(ADDRESS_A, ADDRESS_B);
+        ConsumeStats stats = new ConsumeStats();
+        OffsetWrapper offset = new OffsetWrapper();
+        offset.setBrokerOffset(100L);
+        stats.getOffsetTable().put(new MessageQueue(TOPIC, "broker-1", 0), offset);
+        stubBrokerStats(ADDRESS_A, CompletableFuture.completedFuture(consumeStats(TOPIC, 100L, 60L, 75L)));
+        stubBrokerStats(ADDRESS_B, CompletableFuture.completedFuture(stats));
+        DescribeGroupAccumulationResponse healthy = queryAccumulation();
+        assertAccumulation(healthy, 140L, true);
+        assertEquals(140L, healthy.getTopicAccumulationOrThrow(TOPIC).getAccumulation());
+    }
+
+    @Test
+    public void describeGroupAccumulationAllBrokersFailedTest() {
+        stubClusterInfo(ADDRESS_A, ADDRESS_B);
+        stubBrokerStats(ADDRESS_A, failedFuture(new RuntimeException("A down")));
+        stubBrokerStats(ADDRESS_B, failedFuture(new RuntimeException("B down")));
+        DescribeGroupAccumulationResponse response = queryAccumulation();
+        assertEquals(Code.INTERNAL_SERVER_ERROR, response.getStatus().getCode());
+        assertFalse(response.hasComplete());
+        assertFalse(response.hasAccumulation());
+    }
+
+    @Test
+    public void describeGroupAccumulationMissingStatsTest() {
+        stubClusterInfo(ADDRESS_A, ADDRESS_B);
+        stubBrokerStats(ADDRESS_A, CompletableFuture.completedFuture(consumeStats(TOPIC, 100L, 60L, 75L)));
+        stubBrokerStats(ADDRESS_B, CompletableFuture.completedFuture(null));
+        assertAccumulation(queryAccumulation(), 40L, false);
+    }
+
+    @Test
+    public void describeGroupAccumulationNoMastersTest() {
+        stubClusterInfo();
+        assertAccumulation(queryAccumulation(), 0L, false);
+    }
+
+    @Test
+    public void describeGroupAccumulationWaitsForStatsAfterFailureTest() {
+        stubClusterInfo(ADDRESS_A, ADDRESS_B);
+        TopicList topics = new TopicList();
+        topics.setTopicList(new HashSet<>(Collections.singletonList(TOPIC)));
+        when(adminService.queryTopicsByConsumer(anyString(), eq(GROUP), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(topics));
+        CompletableFuture<ConsumeStats> pending = new CompletableFuture<>();
+        stubBrokerStats(ADDRESS_A, failedFuture(new RuntimeException("A down")));
+        stubBrokerStats(ADDRESS_B, pending);
+
+        SimpleObserver<DescribeGroupAccumulationResponse> observer = queryWholeGroup();
+        assertNull(observer.value);
+        pending.complete(consumeStats(TOPIC, 100L, 60L, 75L));
+        assertTrue(observer.completed);
+        assertAccumulation(observer.value, 40L, false);
+        assertEquals(15L, observer.value.getAccumulation().getInflightMessages());
+        assertEquals(25L, observer.value.getTopicAccumulationOrThrow(TOPIC).getReadyMessages());
+    }
+
+    @Test
+    public void describeGroupAccumulationBrokerTimeoutTest() {
+        stubClusterInfo(ADDRESS_A, ADDRESS_B);
+        stubBrokerStats(ADDRESS_A, CompletableFuture.completedFuture(consumeStats(TOPIC, 100L, 60L, 75L)));
+        stubBrokerStats(ADDRESS_B, failedFuture(new TimeoutException("B timed out")));
+        assertAccumulation(queryAccumulation(), 40L, false);
+    }
 
     @Test
     public void describeGroupAccumulationRejectsMissingGroupTest() {
