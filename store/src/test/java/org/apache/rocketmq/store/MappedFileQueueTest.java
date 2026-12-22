@@ -33,6 +33,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Executors;
@@ -47,6 +48,61 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class MappedFileQueueTest {
 
     private String storePath = System.getProperty("java.io.tmpdir") + File.separator + "unit_test_store";
+
+    @Test
+    public void testLoadMixedDigitFileNames() throws IOException {
+        File dir = new File(storePath, "mixedDigits");
+        Files.createDirectories(new File(dir, "subdir").toPath());
+        String legacyName = "00000000000000000000".replace('0', '\u0660');
+        Files.write(new File(dir, legacyName).toPath(), new byte[1024]);
+        Files.write(new File(dir, "00000000000000001024").toPath(), new byte[1024]);
+
+        MappedFileQueue queue = new MappedFileQueue(dir.getPath(), 1024, null);
+        try {
+            assertThat(queue.load()).isTrue();
+            assertThat(queue.getMappedFiles()).extracting(MappedFile::getFileFromOffset)
+                .containsExactly(0L, 1024L);
+            assertThat(queue.findMappedFileByOffset(1024)).isSameAs(queue.getLastMappedFile());
+        } finally {
+            queue.destroy();
+        }
+    }
+
+    @Test
+    public void testLoadDeletesTrailingEmptyFileWithNonNumericName() throws IOException {
+        File dir = new File(storePath, "emptyTail");
+        Files.createDirectories(dir.toPath());
+        Files.write(new File(dir, UtilAll.offset2FileName(0)).toPath(), new byte[1024]);
+        File empty = new File(dir, "zzz.tmp");
+        Files.createFile(empty.toPath());
+
+        MappedFileQueue queue = new MappedFileQueue(dir.getPath(), 1024, null);
+        try {
+            assertThat(queue.load()).isTrue();
+            assertThat(queue.getMappedFiles()).hasSize(1);
+            assertThat(empty).doesNotExist();
+        } finally {
+            queue.destroy();
+        }
+    }
+
+    @Test
+    public void testLoadRejectsEmptyFileBetweenSegments() throws IOException {
+        File dir = new File(storePath, "emptyMiddle");
+        Files.createDirectories(dir.toPath());
+        Files.write(new File(dir, UtilAll.offset2FileName(0)).toPath(), new byte[1024]);
+        File empty = new File(dir, UtilAll.offset2FileName(1024));
+        Files.createFile(empty.toPath());
+        Files.write(new File(dir, UtilAll.offset2FileName(2048)).toPath(), new byte[1024]);
+
+        MappedFileQueue queue = new MappedFileQueue(dir.getPath(), 1024, null);
+        try {
+            assertThat(queue.load()).isFalse();
+            assertThat(empty).exists();
+        } finally {
+            queue.destroy();
+        }
+    }
 
     @Test
     public void testGetLastMappedFile() {

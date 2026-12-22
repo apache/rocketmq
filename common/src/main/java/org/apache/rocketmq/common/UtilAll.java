@@ -37,6 +37,7 @@ import java.util.Date;
 import java.util.Enumeration;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -105,7 +106,7 @@ public class UtilAll {
     }
 
     public static String offset2FileName(final long offset) {
-        final NumberFormat nf = NumberFormat.getInstance();
+        final NumberFormat nf = NumberFormat.getInstance(Locale.ROOT);
         nf.setMinimumIntegerDigits(20);
         nf.setMaximumFractionDigits(0);
         nf.setGroupingUsed(false);

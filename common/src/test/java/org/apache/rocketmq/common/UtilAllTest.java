@@ -25,6 +25,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 
 import org.junit.Rule;
@@ -39,6 +40,17 @@ import static org.junit.Assert.assertTrue;
 public class UtilAllTest {
     @Rule
     public TemporaryFolder tempDir = new TemporaryFolder();
+
+    @Test
+    public void testOffsetFileNameIndependentOfLocale() {
+        Locale original = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.Category.FORMAT, Locale.forLanguageTag("ar-EG-u-nu-arab"));
+            assertEquals("00000000000000001024", UtilAll.offset2FileName(1024));
+        } finally {
+            Locale.setDefault(Locale.Category.FORMAT, original);
+        }
+    }
 
     @Test
     public void testCurrentStackTrace() {
