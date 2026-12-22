@@ -39,11 +39,11 @@
             <artifactId>rocketmq-tiered-store</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.github.aliyunmq</groupId>
+            <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-slf4j-api</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.github.aliyunmq</groupId>
+            <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-logback-classic</artifactId>
         </dependency>
         <dependency>
@@ -83,7 +83,7 @@
             <artifactId>concurrentlinkedhashmap-lru</artifactId>
         </dependency>
         <dependency>
-            <groupId>io.github.aliyunmq</groupId>
+            <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-shaded-slf4j-api-bridge</artifactId>
         </dependency>
         <dependency>
