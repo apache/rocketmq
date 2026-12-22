@@ -22,18 +22,64 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class GroupCommitServiceTest {
+    @Test(timeout = 10000)
+    public void slowCallbacksDoNotBlockWritesOrGetDroppedAtShutdown() throws Exception {
+        CompletableFuture<Void> startWriting = new CompletableFuture<>();
+        CompletableFuture<String> callbackThread = new CompletableFuture<>();
+        CompletableFuture<Void> releaseCallback = new CompletableFuture<>();
+        GroupCommitService<Integer> service = new GroupCommitService<>("TestWriter", 1, 1, 1, batch -> {
+            startWriting.join();
+            if (batch.contains(2)) {
+                throw new IllegalStateException("disk failed");
+            }
+        });
+        service.start();
+        try {
+            CompletableFuture<Void> first = service.submit(1).thenRun(() -> {
+                callbackThread.complete(Thread.currentThread().getName());
+                releaseCallback.join();
+            });
+            startWriting.complete(null);
+            assertThat(callbackThread.get(5, TimeUnit.SECONDS)).startsWith("TestWriterCallback_");
+            CompletableFuture<String> failed = service.submit(2).handle((unused, error) -> {
+                assertThat(error).isInstanceOf(IllegalStateException.class);
+                return Thread.currentThread().getName();
+            });
+            // The writer is free even though both callback slots are occupied.
+            CompletableFuture.runAsync(() -> service.submitAndWait(3)).get(5, TimeUnit.SECONDS);
+            assertThat(failed.isDone()).isFalse();
+            assertThatThrownBy(() -> service.submit(4)).isInstanceOf(RejectedExecutionException.class)
+                .hasMessageContaining("callbacks");
+            CompletableFuture<Void> stopped = CompletableFuture.runAsync(service::shutdown);
+            while (!service.isStopped()) {
+                Thread.sleep(1);
+            }
+            assertThat(stopped.isDone()).isFalse();
+            releaseCallback.complete(null);
+            stopped.get(5, TimeUnit.SECONDS);
+            assertThat(first.isDone()).isTrue();
+            assertThat(failed.get(5, TimeUnit.SECONDS)).startsWith("TestWriterCallback_");
+        } finally {
+            startWriting.complete(null);
+            releaseCallback.complete(null);
+            service.shutdown();
+        }
+    }
+
     @Test(timeout = 10000)
     public void drainsAcceptedRequestsInOrderAndRecoversAfterFailedBatch() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CompletableFuture<Void> release = new CompletableFuture<>();
         List<List<Integer>> batches = new ArrayList<>();
-        GroupCommitService<Integer> service = new GroupCommitService<>("TestGroupCommit", 2, batch -> {
+        GroupCommitService<Integer> service = new GroupCommitService<>("TestGroupCommit", 3, 2, 2, batch -> {
             batches.add(new ArrayList<>(batch));
             if (batch.contains(1)) {
                 entered.countDown();
@@ -43,7 +89,7 @@ public class GroupCommitServiceTest {
                 throw new IllegalStateException("write failed");
             }
         });
-        assertThat(service.submit(0).isCompletedExceptionally()).isTrue();
+        assertThatThrownBy(() -> service.submit(0)).isInstanceOf(RejectedExecutionException.class);
         service.start();
         try {
             CompletableFuture<Void> first = service.submit(1);
@@ -51,6 +97,7 @@ public class GroupCommitServiceTest {
             CompletableFuture<Void> second = service.submit(2);
             CompletableFuture<Void> third = service.submit(3);
             CompletableFuture<Void> last = service.submit(4);
+            assertThatThrownBy(() -> service.submit(5)).isInstanceOf(RejectedExecutionException.class);
             assertThat(first.isDone()).isFalse();
             assertThat(last.isDone()).isFalse();
 
@@ -58,7 +105,7 @@ public class GroupCommitServiceTest {
             while (!service.isStopped()) {
                 Thread.sleep(1);
             }
-            assertThat(service.submit(5).isCompletedExceptionally()).isTrue();
+            assertThatThrownBy(() -> service.submit(5)).isInstanceOf(RejectedExecutionException.class);
             assertThat(stopped.isDone()).isFalse();
             release.complete(null);
             stopped.get(5, TimeUnit.SECONDS);

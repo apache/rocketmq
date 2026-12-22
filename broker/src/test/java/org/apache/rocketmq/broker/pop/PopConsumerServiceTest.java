@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -378,6 +379,23 @@ public class PopConsumerServiceTest {
         consumerService.changeInvisibilityDuration(current, 10,
             current + 100, 10, groupId, topicId, queueId, 100, false).join();
         consumerService.shutdown();
+    }
+
+    @Test
+    public void rejectedBatchKeepsCachedRecordsAndSingleCacheHitsBypassTheWriter() throws Exception {
+        Assert.assertEquals(10_000, brokerController.getBrokerConfig().getPopKVCommitQueueCapacity());
+        Assert.assertEquals(4, brokerController.getBrokerConfig().getPopKVCommitCallbackThreads());
+        PopConsumerCache cache = (PopConsumerCache) FieldUtils.readField(consumerService, "popConsumerCache", true);
+        PopConsumerRecord hit = getConsumerTestRecord();
+        PopConsumerRecord miss = getConsumerTestRecord();
+        miss.setOffset(hit.getOffset() + 1);
+        cache.writeRecords(Collections.singletonList(hit));
+
+        // The writer has not been started and rejects submissions.
+        Assert.assertThrows(RejectedExecutionException.class, () -> consumerService.ackAsync(Arrays.asList(hit, miss)));
+        Assert.assertEquals(1, cache.getCacheSize());
+        Assert.assertTrue(consumerService.ackAsync(Collections.singletonList(hit)).join());
+        Assert.assertEquals(0, cache.getCacheSize());
     }
 
     @Test

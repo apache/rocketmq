@@ -28,7 +28,11 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.commons.io.FileUtils;
@@ -153,6 +157,51 @@ public class PopConsumerRocksdbStoreTest {
             Assert.assertEquals(other.getOffset(), rows.get(0).getOffset());
         } finally {
             release.complete(null);
+            store.shutdown();
+            deleteStoreDirectory(path);
+        }
+    }
+
+    @Test(timeout = 15000)
+    public void oneSlotAdmitsTheWholeAckAndMandatoryWritesWaitForSpace() throws Exception {
+        String path = getRandomStorePath();
+        CountDownLatch started = new CountDownLatch(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        PopConsumerRocksdbStore store = new PopConsumerRocksdbStore(path, 8 * SizeUnit.MB, 4 * SizeUnit.MB, 1, 2) {
+            @Override
+            void commit(List<Mutation> requests) {
+                started.countDown();
+                release.join();
+                super.commit(requests);
+            }
+        };
+        ExecutorService maintenance = Executors.newFixedThreadPool(2);
+        try {
+            Assert.assertTrue(store.start());
+            List<PopConsumerRecord> rows = IntStream.range(0, 5).mapToObj(i -> {
+                PopConsumerRecord record = getConsumerRecord();
+                record.setOffset(i);
+                return record;
+            }).collect(Collectors.toList());
+            CompletableFuture<Void> initial = store.updateRecordsAsync(Collections.emptyList(), rows.subList(0, 4));
+            Assert.assertTrue(started.await(5, TimeUnit.SECONDS));
+            CompletableFuture<Void> ack = store.updateRecordsAsync(rows.subList(0, 2), Collections.emptyList());
+            Assert.assertThrows(RejectedExecutionException.class,
+                () -> store.updateRecordsAsync(rows.subList(2, 4), Collections.emptyList()));
+            Assert.assertThrows(RejectedExecutionException.class,
+                () -> store.updateRecordsAsync(rows.subList(2, 3), rows.subList(4, 5)));
+
+            CompletableFuture<Void> put = CompletableFuture.runAsync(() -> store.writeRecords(rows.subList(4, 5)), maintenance);
+            CompletableFuture<Void> delete = CompletableFuture.runAsync(() -> store.deleteRecords(rows.subList(3, 4)), maintenance);
+            Assert.assertThrows(TimeoutException.class, () -> put.get(100, TimeUnit.MILLISECONDS));
+            Assert.assertThrows(TimeoutException.class, () -> delete.get(100, TimeUnit.MILLISECONDS));
+            release.complete(null);
+            CompletableFuture.allOf(initial, ack, put, delete).get(5, TimeUnit.SECONDS);
+            Assert.assertEquals(Arrays.asList(2L, 4L), store.scanExpiredRecords(0, Long.MAX_VALUE, 10)
+                .stream().map(PopConsumerRecord::getOffset).collect(Collectors.toList()));
+        } finally {
+            release.complete(null);
+            maintenance.shutdownNow();
             store.shutdown();
             deleteStoreDirectory(path);
         }

@@ -51,6 +51,7 @@ public interface PopConsumerKVStore {
 
     /**
      * Delete old checkpoints and then put replacements in the same durable batch.
+     * @throws java.util.concurrent.RejectedExecutionException if the entire request cannot be admitted
      */
     CompletableFuture<Void> updateRecordsAsync(List<PopConsumerRecord> deletes, List<PopConsumerRecord> puts);
 

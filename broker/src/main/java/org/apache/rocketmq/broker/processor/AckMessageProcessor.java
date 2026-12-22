@@ -23,12 +23,14 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.lite.LiteMetadataUtil;
 import org.apache.rocketmq.broker.offset.ConsumerOffsetManager;
 import org.apache.rocketmq.broker.offset.MemoryConsumerOrderInfoManager;
 import org.apache.rocketmq.broker.pop.PopConsumerLockService;
+import org.apache.rocketmq.broker.pop.PopConsumerRecord;
 import org.apache.rocketmq.broker.pop.orderly.ConsumerOrderInfoManager;
 import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.PopAckConstants;
@@ -128,7 +130,8 @@ public class AckMessageProcessor implements NettyRequestProcessor {
 
     private RemotingCommand processRequest(final Channel channel, RemotingCommand request,
         boolean async) throws RemotingCommandException {
-        List<CompletableFuture<Boolean>> writes = new ArrayList<>();
+        List<PopConsumerRecord> records = new ArrayList<>();
+        List<Runnable> onAccepted = new ArrayList<>();
         AckMessageRequestHeader requestHeader;
         BatchAckMessageRequestBody reqBody = null;
         final RemotingCommand response = RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, null);
@@ -174,7 +177,7 @@ public class AckMessageProcessor implements NettyRequestProcessor {
                 return response;
             }
             if (brokerController.getBrokerConfig().isPopConsumerKVServiceEnable()) {
-                appendAckNew(requestHeader, null, response, channel, writes);
+                collectAck(requestHeader, null, response, channel, records, onAccepted);
             } else {
                 appendAck(requestHeader, null, response, channel, null);
             }
@@ -188,7 +191,7 @@ public class AckMessageProcessor implements NettyRequestProcessor {
             }
             for (BatchAck bAck : reqBody.getAcks()) {
                 if (brokerController.getBrokerConfig().isPopConsumerKVServiceEnable()) {
-                    appendAckNew(null, bAck, response, channel, writes);
+                    collectAck(null, bAck, response, channel, records, onAccepted);
                 } else {
                     appendAck(null, bAck, response, channel, reqBody.getBrokerName());
                 }
@@ -199,23 +202,31 @@ public class AckMessageProcessor implements NettyRequestProcessor {
             response.setRemark(String.format("AckMessageProcessor failed to process RequestCode: %d", request.getCode()));
             return response;
         }
-        if (writes.isEmpty()) {
+        CompletableFuture<Boolean> write = null;
+        if (!records.isEmpty()) {
+            try {
+                write = brokerController.getPopConsumerService().ackAsync(records);
+            } catch (RejectedExecutionException e) {
+                response.setCode(ResponseCode.SYSTEM_BUSY);
+                response.setRemark(e.getMessage());
+                return response;
+            }
+        }
+        // A mixed batch must not advance FIFO offsets or count ACKs on a rejected submission.
+        onAccepted.forEach(Runnable::run);
+        if (write == null) {
             return response;
         }
-        CompletableFuture<RemotingCommand> result = CompletableFuture.allOf(writes.toArray(new CompletableFuture<?>[0]))
-            .handle((ignored, error) -> {
-                if (error != null || writes.stream().anyMatch(write -> !Boolean.TRUE.equals(write.getNow(false)))) {
-                    response.setCode(ResponseCode.SYSTEM_ERROR);
-                    response.setRemark("Failed to persist POP acknowledgement");
-                    POP_LOGGER.error("Failed to persist POP acknowledgement", error);
-                }
-                return response;
-            });
-        if (!async) {
+        CompletableFuture<RemotingCommand> result = write.handle((success, error) -> {
+            if (error != null || !Boolean.TRUE.equals(success)) {
+                response.setCode(ResponseCode.SYSTEM_ERROR);
+                response.setRemark("Failed to persist POP acknowledgement");
+                POP_LOGGER.error("Failed to persist POP acknowledgement", error);
+            }
+            return response;
+        });
+        if (!async || result.isDone()) {
             return result.join();
-        }
-        if (result.isDone()) {
-            return result.getNow(null);
         }
         result.thenAccept(reply -> NettyRemotingAbstract.writeResponse(channel, request, reply, null,
             brokerController.getBrokerMetricsManager().getRemotingMetricsManager()));
@@ -347,9 +358,9 @@ public class AckMessageProcessor implements NettyRequestProcessor {
         }
     }
 
-    private void appendAckNew(final AckMessageRequestHeader requestHeader, final BatchAck batchAck,
-        final RemotingCommand response, final Channel channel,
-        List<CompletableFuture<Boolean>> writes) throws RemotingCommandException {
+    private void collectAck(final AckMessageRequestHeader requestHeader, final BatchAck batchAck,
+        final RemotingCommand response, final Channel channel, List<PopConsumerRecord> records,
+        List<Runnable> onAccepted) throws RemotingCommandException {
 
         if (requestHeader != null && batchAck == null) {
             String[] extraInfo = ExtraInfoUtil.split(requestHeader.getExtraInfo());
@@ -362,14 +373,12 @@ public class AckMessageProcessor implements NettyRequestProcessor {
 
             int reviveQueueId = ExtraInfoUtil.getReviveQid(extraInfo);
             if (reviveQueueId == KeyBuilder.POP_ORDER_REVIVE_QUEUE) {
-                ackOrderlyNew(topicId, groupId, queueId, ackOffset, popTime, invisibleTime, channel, response);
+                onAccepted.add(() -> ackOrderlyNew(topicId, groupId, queueId, ackOffset, popTime, invisibleTime, channel, response));
             } else {
-                writes.add(this.brokerController.getPopConsumerService().ackAsync(
-                    popTime, invisibleTime, groupId, topicId, queueId, ackOffset));
+                records.add(new PopConsumerRecord(popTime, groupId, topicId, queueId, 0, invisibleTime, ackOffset, null));
             }
 
-            this.brokerController.getBrokerStatsManager().incBrokerAckNums(1);
-            this.brokerController.getBrokerStatsManager().incGroupAckNums(groupId, topicId, 1);
+            onAccepted.add(() -> countAck(groupId, topicId, 1));
         } else {
             String groupId = batchAck.getConsumerGroup();
             String topicId = ExtraInfoUtil.getRealTopic(
@@ -400,20 +409,24 @@ public class AckMessageProcessor implements NettyRequestProcessor {
                         continue;
                     }
                     if (reviveQueueId == KeyBuilder.POP_ORDER_REVIVE_QUEUE) {
-                        ackOrderlyNew(topicId, groupId, queueId, offset, popTime, invisibleTime, channel, response);
+                        onAccepted.add(() -> ackOrderlyNew(topicId, groupId, queueId, offset, popTime, invisibleTime, channel, response));
                     } else {
-                        writes.add(this.brokerController.getPopConsumerService().ackAsync(
-                            popTime, invisibleTime, groupId, topicId, queueId, offset));
+                        records.add(new PopConsumerRecord(popTime, groupId, topicId, queueId, 0, invisibleTime, offset, null));
                     }
                     ackCount++;
                 }
 
-                this.brokerController.getBrokerStatsManager().incBrokerAckNums(ackCount);
-                this.brokerController.getBrokerStatsManager().incGroupAckNums(groupId, topicId, ackCount);
+                int count = ackCount;
+                onAccepted.add(() -> countAck(groupId, topicId, count));
             } catch (ConsumeQueueException e) {
                 throw new RemotingCommandException("Failed to ack message", e);
             }
         }
+    }
+
+    private void countAck(String groupId, String topicId, int count) {
+        brokerController.getBrokerStatsManager().incBrokerAckNums(count);
+        brokerController.getBrokerStatsManager().incGroupAckNums(groupId, topicId, count);
     }
 
     private void handlePutMessageResult(PutMessageResult putMessageResult, AckMsg ackMsg, String topic,

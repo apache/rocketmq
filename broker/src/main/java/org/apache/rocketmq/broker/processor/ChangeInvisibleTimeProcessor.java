@@ -20,6 +20,7 @@ import com.alibaba.fastjson2.JSON;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.broker.BrokerController;
@@ -156,6 +157,9 @@ public class ChangeInvisibleTimeProcessor implements NettyRequestProcessor {
                         responseHeader.setReviveQid(ExtraInfoUtil.getReviveQid(extraInfo));
                         return response;
                     });
+            } catch (RejectedExecutionException e) {
+                response.setCode(ResponseCode.SYSTEM_BUSY);
+                response.setRemark(e.getMessage());
             } catch (Exception e) {
                 response.setCode(ResponseCode.SYSTEM_ERROR);
             }

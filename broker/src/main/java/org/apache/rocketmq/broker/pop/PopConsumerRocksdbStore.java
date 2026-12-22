@@ -23,6 +23,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import org.apache.rocketmq.broker.util.GroupCommitService;
+import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.config.AbstractRocksDBStorage;
 import org.apache.rocketmq.common.constant.LoggerName;
@@ -46,15 +47,21 @@ public class PopConsumerRocksdbStore extends AbstractRocksDBStorage implements P
     private static final Logger log = LoggerFactory.getLogger(LoggerName.ROCKETMQ_POP_LOGGER_NAME);
     private static final byte[] COLUMN_FAMILY_NAME = "popState".getBytes(StandardCharsets.UTF_8);
 
-    private final GroupCommitService<Mutation> writer =
-        new GroupCommitService<>("PopConsumerGroupCommit", 128, this::commit);
+    private final GroupCommitService<Mutation> writer;
     private WriteOptions writeOptions;
     protected ColumnFamilyHandle columnFamilyHandle;
     private final long blockCacheSize;
     private final long writeBufferSize;
 
     public PopConsumerRocksdbStore(String filePath, long blockCacheSize, long writeBufferSize) {
+        this(filePath, blockCacheSize, writeBufferSize, BrokerConfig.DEFAULT_POP_KV_COMMIT_QUEUE_CAPACITY,
+            BrokerConfig.DEFAULT_POP_KV_COMMIT_CALLBACK_THREADS);
+    }
+
+    public PopConsumerRocksdbStore(String filePath, long blockCacheSize, long writeBufferSize,
+        int queueCapacity, int callbackThreads) {
         super(filePath);
+        this.writer = new GroupCommitService<>("PopConsumerGroupCommit", queueCapacity, 128, callbackThreads, this::commit);
         this.blockCacheSize = blockCacheSize;
         this.writeBufferSize = writeBufferSize;
     }
@@ -119,12 +126,16 @@ public class PopConsumerRocksdbStore extends AbstractRocksDBStorage implements P
 
     @Override
     public void writeRecords(List<PopConsumerRecord> records) {
-        updateRecordsAsync(Collections.emptyList(), records).join();
+        if (!records.isEmpty()) {
+            writer.submitAndWait(mutation(Collections.emptyList(), records));
+        }
     }
 
     @Override
     public void deleteRecords(List<PopConsumerRecord> records) {
-        updateRecordsAsync(records, Collections.emptyList()).join();
+        if (!records.isEmpty()) {
+            writer.submitAndWait(mutation(records, Collections.emptyList()));
+        }
     }
 
     @Override
@@ -132,14 +143,18 @@ public class PopConsumerRocksdbStore extends AbstractRocksDBStorage implements P
         if (deletes.isEmpty() && puts.isEmpty()) {
             return CompletableFuture.completedFuture(null);
         }
-        return writer.submit(batch -> {
+        return writer.submit(mutation(deletes, puts));
+    }
+
+    private Mutation mutation(List<PopConsumerRecord> deletes, List<PopConsumerRecord> puts) {
+        return batch -> {
             for (PopConsumerRecord record : deletes) {
                 batch.delete(columnFamilyHandle, record.getKeyBytes());
             }
             for (PopConsumerRecord record : puts) {
                 batch.put(columnFamilyHandle, record.getKeyBytes(), record.getValueBytes());
             }
-        });
+        };
     }
 
     void commit(List<Mutation> requests) {

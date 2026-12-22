@@ -100,7 +100,8 @@ public class PopConsumerService extends ServiceThread {
         this.popConsumerStore = new PopConsumerRocksdbStore(Paths.get(
             brokerController.getMessageStoreConfig().getStorePathRootDir(), ROCKSDB_DIRECTORY).toString(),
             brokerController.getMessageStoreConfig().getPopRocksdbBlockCacheSize(),
-            brokerController.getMessageStoreConfig().getPopRocksdbWriteBufferSize());
+            brokerController.getMessageStoreConfig().getPopRocksdbWriteBufferSize(),
+            brokerConfig.getPopKVCommitQueueCapacity(), brokerConfig.getPopKVCommitCallbackThreads());
         this.popConsumerCache = brokerConfig.isEnablePopBufferMerge() ? new PopConsumerCache(
             brokerController, this.popConsumerStore, this.consumerLockService, this::revive) : null;
 
@@ -501,22 +502,29 @@ public class PopConsumerService extends ServiceThread {
     public CompletableFuture<Boolean> ackAsync(
         long popTime, long invisibleTime, String groupId, String topicId, int queueId, long offset) {
 
-        if (brokerConfig.isPopConsumerKVServiceLog()) {
-            log.info("PopConsumerService ack, time={}, invisible={}, groupId={}, topic={}, queueId={}, offset={}",
-                popTime, invisibleTime, groupId, topicId, queueId, offset);
-        }
-
         PopConsumerRecord record = new PopConsumerRecord(
             popTime, groupId, topicId, queueId, 0, invisibleTime, offset, null);
 
-        if (brokerConfig.isEnablePopBufferMerge() && popConsumerCache != null) {
-            if (popConsumerCache.deleteRecords(Collections.singletonList(record)).isEmpty()) {
-                return CompletableFuture.completedFuture(true);
-            }
+        return ackAsync(Collections.singletonList(record));
+    }
+
+    public CompletableFuture<Boolean> ackAsync(List<PopConsumerRecord> records) {
+        if (brokerConfig.isPopConsumerKVServiceLog()) {
+            log.info("PopConsumerService ack, records={}", records);
+        }
+        boolean cached = brokerConfig.isEnablePopBufferMerge() && popConsumerCache != null;
+        if (cached && records.size() == 1 && popConsumerCache.deleteRecords(records).isEmpty()) {
+            return CompletableFuture.completedFuture(true);
         }
 
-        return popConsumerStore.updateRecordsAsync(Collections.singletonList(record), Collections.emptyList())
-            .thenApply(ignored -> true);
+        // One queue entry and one WriteBatch across all bitmaps. Leave the cache intact
+        // if admission or persistence fails, including batches mixing cache hits and misses.
+        return popConsumerStore.updateRecordsAsync(records, Collections.emptyList()).thenApply(ignored -> {
+            if (cached && records.size() > 1) {
+                popConsumerCache.deleteRecords(records);
+            }
+            return true;
+        });
     }
 
     // refer ChangeInvisibleTimeProcessor.appendCheckPointThenAckOrigin

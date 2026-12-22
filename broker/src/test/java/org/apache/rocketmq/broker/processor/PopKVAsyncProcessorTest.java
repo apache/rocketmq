@@ -17,11 +17,15 @@
 package org.apache.rocketmq.broker.processor;
 
 import io.netty.channel.ChannelHandlerContext;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.BitSet;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import org.apache.rocketmq.broker.BrokerController;
+import org.apache.rocketmq.broker.pop.PopConsumerRecord;
 import org.apache.rocketmq.common.BrokerConfig;
+import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
@@ -39,6 +43,7 @@ import org.mockito.Mockito;
 
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 
@@ -83,7 +88,7 @@ public class PopKVAsyncProcessorTest {
     @Test(timeout = 10000)
     public void ackWaitsForPersistence() throws Exception {
         CompletableFuture<Boolean> persisted = new CompletableFuture<>();
-        Mockito.when(broker.getPopConsumerService().ackAsync(anyLong(), anyLong(), anyString(), anyString(), anyInt(), anyLong()))
+        Mockito.when(broker.getPopConsumerService().ackAsync(anyList()))
             .thenReturn(persisted);
         RemotingCommand request = ackRequest();
         Assert.assertNull(new AckMessageProcessor(broker).processRequestAsync(context, request));
@@ -95,7 +100,7 @@ public class PopKVAsyncProcessorTest {
     @Test(timeout = 10000)
     public void ackReportsPersistenceFailure() throws Exception {
         CompletableFuture<Boolean> persisted = new CompletableFuture<>();
-        Mockito.when(broker.getPopConsumerService().ackAsync(anyLong(), anyLong(), anyString(), anyString(), anyInt(), anyLong()))
+        Mockito.when(broker.getPopConsumerService().ackAsync(anyList()))
             .thenReturn(persisted);
         RemotingCommand request = ackRequest();
         Assert.assertNull(new AckMessageProcessor(broker).processRequestAsync(context, request));
@@ -103,40 +108,65 @@ public class PopKVAsyncProcessorTest {
         verifyResponse(request, ResponseCode.SYSTEM_ERROR);
     }
 
-    @Test(timeout = 10000)
-    public void batchAckWaitsForEveryEntryAndReportsFailure() throws Exception {
-        CompletableFuture<Boolean> first = new CompletableFuture<>();
-        CompletableFuture<Boolean> second = new CompletableFuture<>();
-        Mockito.when(broker.getPopConsumerService().ackAsync(anyLong(), anyLong(), anyString(), anyString(), anyInt(), anyLong()))
-            .thenReturn(first, second);
+    private BatchAck bitmap(int queueId, int reviveId) {
         BatchAck ack = new BatchAck();
         ack.setConsumerGroup("group");
         ack.setTopic("topic");
         ack.setRetry("0");
-        ack.setQueueId(0);
-        ack.setReviveQueueId(0);
+        ack.setQueueId(queueId);
+        ack.setReviveQueueId(reviveId);
         ack.setStartOffset(1);
         ack.setPopTime(10);
         ack.setInvisibleTime(30000);
         BitSet bits = new BitSet();
         bits.set(0, 2);
         ack.setBitSet(bits);
+        return ack;
+    }
+
+    private RemotingCommand batchRequest(BatchAck... acks) {
         BatchAckMessageRequestBody body = new BatchAckMessageRequestBody();
         body.setBrokerName("broker");
-        body.setAcks(Collections.singletonList(ack));
+        body.setAcks(Arrays.asList(acks));
         RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.BATCH_ACK_MESSAGE, null);
         request.setBody(body.encode());
+        return request;
+    }
+
+    @Test(timeout = 10000)
+    public void batchAckSubmitsAllBitmapsOnceAndWaitsForTheWrite() throws Exception {
+        CompletableFuture<Boolean> persisted = new CompletableFuture<>();
+        Mockito.when(broker.getPopConsumerService().ackAsync(anyList())).thenReturn(persisted);
+        RemotingCommand request = batchRequest(bitmap(0, 0), bitmap(1, 0));
         Assert.assertNull(new AckMessageProcessor(broker).processRequestAsync(context, request));
-        first.complete(true);
+        Mockito.verify(broker.getPopConsumerService()).ackAsync(Mockito.argThat((List<PopConsumerRecord> records) ->
+            records.size() == 4 && records.get(0).getQueueId() == 0 && records.get(1).getOffset() == 2
+                && records.get(2).getQueueId() == 1 && records.get(3).getOffset() == 2));
         Mockito.verify(context.channel(), Mockito.never()).writeAndFlush(Mockito.any());
-        second.completeExceptionally(new IllegalStateException("disk failed"));
+        persisted.completeExceptionally(new IllegalStateException("disk failed"));
         verifyResponse(request, ResponseCode.SYSTEM_ERROR);
+    }
+
+    @Test(timeout = 10000)
+    public void rejectedAckAndMixedBatchReturnBusyWithoutAdvancingOffsets() throws Exception {
+        Mockito.when(broker.getPopConsumerService().ackAsync(anyList()))
+            .thenThrow(new RejectedExecutionException("queue full"));
+        AckMessageProcessor processor = new AckMessageProcessor(broker);
+        RemotingCommand request = batchRequest(bitmap(0, KeyBuilder.POP_ORDER_REVIVE_QUEUE), bitmap(1, 0), bitmap(2, 0));
+        Assert.assertEquals(ResponseCode.SYSTEM_BUSY, processor.processRequestAsync(context, request).getCode());
+        Assert.assertEquals(ResponseCode.SYSTEM_BUSY, processor.processRequestAsync(context, ackRequest()).getCode());
+        Mockito.verify(broker.getPopConsumerService(), Mockito.times(2)).ackAsync(anyList());
+        Mockito.verify(broker.getConsumerOffsetManager(), Mockito.never()).queryOffset("group", "topic", 0);
+        Mockito.verify(broker.getConsumerOffsetManager(), Mockito.never())
+            .commitOffset(anyString(), anyString(), anyString(), anyInt(), anyLong());
+        Mockito.verify(broker.getBrokerStatsManager(), Mockito.never()).incBrokerAckNums(anyInt());
+        Mockito.verify(context.channel(), Mockito.never()).writeAndFlush(Mockito.any());
     }
 
     @Test(timeout = 10000)
     public void directCallerReceivesAResponseAndOneWayRequestsDoNotWriteBack() throws Exception {
         CompletableFuture<Boolean> pending = new CompletableFuture<>();
-        Mockito.when(broker.getPopConsumerService().ackAsync(anyLong(), anyLong(), anyString(), anyString(), anyInt(), anyLong()))
+        Mockito.when(broker.getPopConsumerService().ackAsync(anyList()))
             .thenReturn(CompletableFuture.completedFuture(true), pending);
         AckMessageProcessor processor = new AckMessageProcessor(broker);
         Assert.assertEquals(ResponseCode.SUCCESS, processor.processRequest(context, ackRequest()).getCode());
@@ -147,11 +177,7 @@ public class PopKVAsyncProcessorTest {
         Mockito.verify(context.channel(), Mockito.never()).writeAndFlush(Mockito.any());
     }
 
-    private void change(boolean fail) throws Exception {
-        CompletableFuture<Void> persisted = new CompletableFuture<>();
-        Mockito.when(broker.getPopConsumerService().changeInvisibilityDuration(anyLong(), anyLong(), anyLong(),
-            anyLong(), anyString(), anyString(), anyInt(), anyLong(), anyBoolean())).thenReturn(persisted);
-        ChangeInvisibleTimeProcessor processor = new ChangeInvisibleTimeProcessor(broker);
+    private RemotingCommand changeRequest() {
         ChangeInvisibleTimeRequestHeader header = new ChangeInvisibleTimeRequestHeader();
         header.setTopic("topic");
         header.setConsumerGroup("group");
@@ -161,6 +187,25 @@ public class PopKVAsyncProcessorTest {
         header.setExtraInfo(ExtraInfoUtil.buildExtraInfo(0, 10, 30000, 0, "topic", "broker", 0) + " 1");
         RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.CHANGE_MESSAGE_INVISIBLETIME, header);
         request.makeCustomHeaderToNet();
+        return request;
+    }
+
+    @Test(timeout = 10000)
+    public void rejectedChangeReturnsBusy() throws Exception {
+        Mockito.when(broker.getPopConsumerService().changeInvisibilityDuration(anyLong(), anyLong(), anyLong(),
+            anyLong(), anyString(), anyString(), anyInt(), anyLong(), anyBoolean()))
+            .thenThrow(new RejectedExecutionException("queue full"));
+        RemotingCommand request = changeRequest();
+        Assert.assertNull(new ChangeInvisibleTimeProcessor(broker).processRequest(context, request));
+        verifyResponse(request, ResponseCode.SYSTEM_BUSY);
+    }
+
+    private void change(boolean fail) throws Exception {
+        CompletableFuture<Void> persisted = new CompletableFuture<>();
+        Mockito.when(broker.getPopConsumerService().changeInvisibilityDuration(anyLong(), anyLong(), anyLong(),
+            anyLong(), anyString(), anyString(), anyInt(), anyLong(), anyBoolean())).thenReturn(persisted);
+        ChangeInvisibleTimeProcessor processor = new ChangeInvisibleTimeProcessor(broker);
+        RemotingCommand request = changeRequest();
         Assert.assertNull(processor.processRequest(context, request));
         Mockito.verify(context.channel(), Mockito.never()).writeAndFlush(Mockito.any());
         if (fail) {
