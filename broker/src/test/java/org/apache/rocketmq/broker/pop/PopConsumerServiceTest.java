@@ -376,8 +376,29 @@ public class PopConsumerServiceTest {
         consumerService.ackAsync(
             current, 10, groupId, topicId, queueId, 100).join();
         consumerService.changeInvisibilityDuration(current, 10,
-            current + 100, 10, groupId, topicId, queueId, 100, false);
+            current + 100, 10, groupId, topicId, queueId, 100, false).join();
         consumerService.shutdown();
+    }
+
+    @Test
+    public void changeOverwritesTheSameDeadlineAndAckDeletesTheReplacement() {
+        PopConsumerKVStore store = consumerService.getPopConsumerStore();
+        Assert.assertTrue(store.start());
+        try {
+            Mockito.when(brokerController.getSubscriptionGroupManager().containsSubscriptionGroup(groupId)).thenReturn(true);
+            PopConsumerRecord old = getConsumerTestRecord();
+            store.writeRecords(Collections.singletonList(old));
+            consumerService.changeInvisibilityDuration(old.getPopTime(), old.getInvisibleTime(), old.getPopTime() + 1,
+                old.getInvisibleTime() - 1, groupId, topicId, queueId, old.getOffset(), false).join();
+            List<PopConsumerRecord> records = store.scanExpiredRecords(0, Long.MAX_VALUE, 2);
+            Assert.assertEquals(1, records.size());
+            Assert.assertEquals(old.getPopTime() + 1, records.get(0).getPopTime());
+            consumerService.ackAsync(old.getPopTime() + 1, old.getInvisibleTime() - 1,
+                groupId, topicId, queueId, old.getOffset()).join();
+            Assert.assertTrue(store.scanExpiredRecords(0, Long.MAX_VALUE, 2).isEmpty());
+        } finally {
+            consumerService.shutdown();
+        }
     }
 
     @Test
@@ -555,7 +576,7 @@ public class PopConsumerServiceTest {
 
         // Test with suspend = true
         consumerService.changeInvisibilityDuration(popTime, invisibleTime, changedPopTime,
-            changedInvisibleTime, groupId, topicId, queueId, offset, true);
+            changedInvisibleTime, groupId, topicId, queueId, offset, true).join();
 
         // Verify that the record was written with suspend = true
         List<PopConsumerRecord> records = consumerService.getPopConsumerStore()
@@ -589,7 +610,7 @@ public class PopConsumerServiceTest {
 
         // Test with suspend = false
         consumerService.changeInvisibilityDuration(popTime, invisibleTime, changedPopTime,
-            changedInvisibleTime, groupId, topicId, queueId, offset, false);
+            changedInvisibleTime, groupId, topicId, queueId, offset, false).join();
 
         // Verify that the record was written with suspend = false
         List<PopConsumerRecord> records = consumerService.getPopConsumerStore()

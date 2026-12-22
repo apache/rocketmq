@@ -17,6 +17,7 @@
 package org.apache.rocketmq.broker.pop;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 public interface PopConsumerKVStore {
 
@@ -47,6 +48,11 @@ public interface PopConsumerKVStore {
      * @param consumerRecordList The list of consumer records to be deleted.
      */
     void deleteRecords(List<PopConsumerRecord> consumerRecordList);
+
+    /**
+     * Delete old checkpoints and then put replacements in the same durable batch.
+     */
+    CompletableFuture<Void> updateRecordsAsync(List<PopConsumerRecord> deletes, List<PopConsumerRecord> puts);
 
     /**
      * Scans and returns a list of expired consumer records within the specified time range.

@@ -22,8 +22,12 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -108,6 +112,50 @@ public class PopConsumerRocksdbStoreTest {
 
         consumerStore.shutdown();
         deleteStoreDirectory(filePath);
+    }
+
+    @Test(timeout = 15000)
+    public void mixedRequestsShareOneOrderedWriteBatch() throws Exception {
+        String path = getRandomStorePath();
+        CountDownLatch started = new CountDownLatch(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        List<Integer> sizes = new ArrayList<>();
+        PopConsumerRocksdbStore store = new PopConsumerRocksdbStore(path, 8 * SizeUnit.MB, 4 * SizeUnit.MB) {
+            @Override
+            void commit(List<Mutation> requests) {
+                sizes.add(requests.size());
+                started.countDown();
+                release.join();
+                super.commit(requests);
+            }
+        };
+        PopConsumerRecord original = getConsumerRecord();
+        PopConsumerRecord replacement = getConsumerRecord();
+        replacement.setPopTime(100);
+        PopConsumerRecord other = getConsumerRecord();
+        other.setOffset(101);
+        try {
+            Assert.assertTrue(store.start());
+            CompletableFuture<Void> initial = store.updateRecordsAsync(Collections.emptyList(),
+                Arrays.asList(original, other));
+            Assert.assertTrue(started.await(5, TimeUnit.SECONDS));
+            CompletableFuture<Void> change = store.updateRecordsAsync(Collections.singletonList(original),
+                Collections.singletonList(replacement));
+            CompletableFuture<Void> ack = store.updateRecordsAsync(Collections.singletonList(replacement),
+                Collections.emptyList());
+            Assert.assertFalse(change.isDone());
+            Assert.assertFalse(ack.isDone());
+            release.complete(null);
+            CompletableFuture.allOf(initial, change, ack).get(5, TimeUnit.SECONDS);
+            Assert.assertEquals(Arrays.asList(1, 2), sizes);
+            List<PopConsumerRecord> rows = store.scanExpiredRecords(0, Long.MAX_VALUE, 10);
+            Assert.assertEquals(1, rows.size());
+            Assert.assertEquals(other.getOffset(), rows.get(0).getOffset());
+        } finally {
+            release.complete(null);
+            store.shutdown();
+            deleteStoreDirectory(path);
+        }
     }
 
     private long getDirectorySizeRecursive(File directory) {
