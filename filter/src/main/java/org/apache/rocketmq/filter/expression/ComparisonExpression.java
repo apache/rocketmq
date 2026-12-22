@@ -17,6 +17,7 @@
 
 package org.apache.rocketmq.filter.expression;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 /**
@@ -640,10 +641,21 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
                     return -1;
                 }
             } catch (NumberFormatException e) {
-                throw new RuntimeException(e);
+                // a number string that does not fit the literal's type, such as "6.5" or "3000000000"
+                // against an int literal, is compared by value; a string that is no number still fails
+                try {
+                    return compareAsDecimals(lv, rv);
+                } catch (NumberFormatException notANumber) {
+                    throw new RuntimeException(e);
+                }
             }
         }
         return lv.compareTo(rv);
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static int compareAsDecimals(Comparable lv, Comparable rv) {
+        return new BigDecimal(lv.toString().trim()).compareTo(new BigDecimal(rv.toString().trim()));
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
