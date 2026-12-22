@@ -512,19 +512,17 @@ public class PopConsumerService extends ServiceThread {
         if (brokerConfig.isPopConsumerKVServiceLog()) {
             log.info("PopConsumerService ack, records={}", records);
         }
-        boolean cached = brokerConfig.isEnablePopBufferMerge() && popConsumerCache != null;
-        if (cached && records.size() == 1 && popConsumerCache.deleteRecords(records).isEmpty()) {
-            return CompletableFuture.completedFuture(true);
-        }
-
-        // One queue entry and one WriteBatch across all bitmaps. Leave the cache intact
-        // if admission or persistence fails, including batches mixing cache hits and misses.
-        return popConsumerStore.updateRecordsAsync(records, Collections.emptyList()).thenApply(ignored -> {
-            if (cached && records.size() > 1) {
-                popConsumerCache.deleteRecords(records);
+        if (brokerConfig.isEnablePopBufferMerge() && popConsumerCache != null) {
+            if (records.size() > 1) {
+                // Reserve the whole batch before evicting any cache hits. Only misses need a write.
+                return popConsumerStore.deleteRecordsAsync(() -> popConsumerCache.deleteRecords(records))
+                    .thenApply(ignored -> true);
             }
-            return true;
-        });
+            if (popConsumerCache.deleteRecords(records).isEmpty()) {
+                return CompletableFuture.completedFuture(true);
+            }
+        }
+        return popConsumerStore.updateRecordsAsync(records, Collections.emptyList()).thenApply(ignored -> true);
     }
 
     // refer ChangeInvisibleTimeProcessor.appendCheckPointThenAckOrigin

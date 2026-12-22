@@ -185,7 +185,10 @@ public class PopConsumerRocksdbStoreTest {
             }).collect(Collectors.toList());
             CompletableFuture<Void> initial = store.updateRecordsAsync(Collections.emptyList(), rows.subList(0, 4));
             Assert.assertTrue(started.await(5, TimeUnit.SECONDS));
-            CompletableFuture<Void> ack = store.updateRecordsAsync(rows.subList(0, 2), Collections.emptyList());
+            CompletableFuture<Void> ack = store.deleteRecordsAsync(() -> rows.subList(0, 2));
+            Assert.assertThrows(RejectedExecutionException.class, () -> store.deleteRecordsAsync(() -> {
+                throw new AssertionError("must not evict cache entries on rejection");
+            }));
             Assert.assertThrows(RejectedExecutionException.class,
                 () -> store.updateRecordsAsync(rows.subList(2, 4), Collections.emptyList()));
             Assert.assertThrows(RejectedExecutionException.class,

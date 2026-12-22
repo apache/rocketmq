@@ -18,6 +18,7 @@ package org.apache.rocketmq.broker.pop;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 public interface PopConsumerKVStore {
 
@@ -54,6 +55,12 @@ public interface PopConsumerKVStore {
      * @throws java.util.concurrent.RejectedExecutionException if the entire request cannot be admitted
      */
     CompletableFuture<Void> updateRecordsAsync(List<PopConsumerRecord> deletes, List<PopConsumerRecord> puts);
+
+    /**
+     * Resolve cache misses on the caller only after the entire batch has been admitted.
+     * An empty result skips RocksDB and completes immediately.
+     */
+    CompletableFuture<Void> deleteRecordsAsync(Supplier<List<PopConsumerRecord>> prepareDeletes);
 
     /**
      * Scans and returns a list of expired consumer records within the specified time range.
