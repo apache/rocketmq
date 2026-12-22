@@ -17,6 +17,8 @@
 
 package org.apache.rocketmq.filter.expression;
 
+import java.math.BigDecimal;
+
 /**
  * Represents a constant expression
  * <p>
@@ -29,6 +31,8 @@ package org.apache.rocketmq.filter.expression;
  * </p>
  */
 public class ConstantExpression implements Expression {
+
+    private static final String LONG_MIN_VALUE_MAGNITUDE = "9223372036854775808";
 
     private Object value;
 
@@ -44,6 +48,11 @@ public class ConstantExpression implements Expression {
         }
 
         // only support Long.MIN_VALUE ~ Long.MAX_VALUE
+        if (LONG_MIN_VALUE_MAGNITUDE.equals(text)) {
+            // the minus sign of Long.MIN_VALUE is applied after the literal is created, keep the magnitude
+            // as BigDecimal for UnaryExpression#negate to turn it into Long.MIN_VALUE
+            return new ConstantExpression(new BigDecimal(text));
+        }
         Number value = new Long(text);
 
         long l = value.longValue();
