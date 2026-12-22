@@ -2329,6 +2329,12 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
             return response;
         }
 
+        if (queueId > 0 && LiteUtil.isLiteTopicQueue(topic)) {
+            response.setCode(ResponseCode.INVALID_PARAMETER);
+            response.setRemark("LiteTopic offset only lives on queue 0, queueId is " + queueId);
+            return response;
+        }
+
         try {
             if (queueId >= 0) {
                 if (null != offset && -1 != offset) {

@@ -36,8 +36,10 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.rocketmq.broker.BrokerController;
+import org.apache.rocketmq.broker.offset.SingleQueueOffsetMap;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.MixAll;
+import org.apache.rocketmq.common.lite.LiteUtil;
 import org.apache.rocketmq.logging.ch.qos.logback.classic.Level;
 import org.apache.rocketmq.logging.ch.qos.logback.classic.Logger;
 import org.apache.rocketmq.logging.ch.qos.logback.classic.spi.ILoggingEvent;
@@ -65,7 +67,7 @@ import static org.mockito.ArgumentMatchers.any;
 
 public class RocksDBConsumerOffsetManagerLmqPersistTest {
     private static final String GROUP = "lmq-group";
-    private static final String TOPIC = MixAll.LMQ_PREFIX + "offset-test";
+    private static final String TOPIC = LiteUtil.toLmqName("parent", "offset-test");
 
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
@@ -296,6 +298,8 @@ public class RocksDBConsumerOffsetManagerLmqPersistTest {
         try (WorkerBlock ignored = blockWorker()) {
             for (String topic : new String[] {TOPIC, "ordinary-first-commits"}) {
                 String key = topic + "@" + GROUP;
+                // LiteTopic offsets only live on queue 0; the ordinary topic covers multi-queue first commits.
+                int queueCount = LiteUtil.isLiteTopicQueue(topic) ? 1 : 8;
                 ConcurrentMap<String, ConcurrentMap<Integer, Long>> table =
                     Mockito.spy(new ConcurrentHashMap<String, ConcurrentMap<Integer, Long>>());
                 manager.setOffsetTable(table);
@@ -308,21 +312,21 @@ public class RocksDBConsumerOffsetManagerLmqPersistTest {
                 }).when(table).get(key);
                 List<Future<?>> committed = new ArrayList<>();
                 for (int i = 0; i < 8; i++) {
-                    final int queueId = i;
+                    final int queueId = i % queueCount;
                     committed.add(writers.submit(() ->
                         manager.commitOffset("client", GROUP, topic, queueId, queueId + 1000)));
                 }
                 for (Future<?> future : committed) {
                     future.get(5, TimeUnit.SECONDS);
                 }
-                assertEquals(8, table.get(key).size());
+                assertEquals(queueCount, table.get(key).size());
                 assertEquals(1, pendingCount());
                 manager.persist();
                 byte[] value = storage.configRocksDBStorage.get(new String(RocksDB.DEFAULT_COLUMN_FAMILY,
                     StandardCharsets.UTF_8), key.getBytes(StandardCharsets.UTF_8));
                 RocksDBOffsetSerializeWrapper persisted = JSON.parseObject(value, RocksDBOffsetSerializeWrapper.class);
-                assertEquals(8, persisted.getOffsetTable().size());
-                for (int queueId = 0; queueId < 8; queueId++) {
+                assertEquals(queueCount, persisted.getOffsetTable().size());
+                for (int queueId = 0; queueId < queueCount; queueId++) {
                     assertEquals(Long.valueOf(queueId + 1000), persisted.getOffsetTable().get(queueId));
                 }
             }
@@ -459,9 +463,12 @@ public class RocksDBConsumerOffsetManagerLmqPersistTest {
             manager.assignResetOffset(TOPIC, "", 0, 10);
             manager.assignResetOffset(TOPIC, GROUP, -1, 10);
             manager.assignResetOffset(TOPIC, GROUP, 0, -1);
+            manager.assignResetOffset(TOPIC, GROUP, 1, 10);
             manager.cloneOffset("missing-group", GROUP, TOPIC);
             assertEquals(0, pendingCount());
             assertEquals(-1, manager.queryOffset(GROUP, TOPIC, 0));
+            assertEquals(-1, manager.queryOffset(GROUP, TOPIC, 1));
+            assertFalse(manager.hasOffsetReset(TOPIC, GROUP, 1));
         }
     }
 
@@ -510,8 +517,8 @@ public class RocksDBConsumerOffsetManagerLmqPersistTest {
     }
 
     @Test(timeout = 15000)
-    public void ordinaryTopicBatchKeepsAllQueueOffsets() throws Exception {
-        String topic = "ordinary-multi-queue";
+    public void ordinaryTopicWithLmqPrefixKeepsAllQueueOffsets() throws Exception {
+        String topic = MixAll.LMQ_PREFIX + "ordinary-multi-queue";
         try (WorkerBlock ignored = blockWorker()) {
             for (int queueId = 0; queueId < 16; queueId++) {
                 manager.commitOffset("client", GROUP, topic, queueId, queueId + 100);
@@ -1296,6 +1303,49 @@ public class RocksDBConsumerOffsetManagerLmqPersistTest {
         synchronized (persisterField("writeLock")) {
             field.setLong(component, System.currentTimeMillis() - 60_001);
         }
+    }
+
+    @Test(timeout = 15000)
+    public void liteTopicOffsetsAreInlinedOnCommitAndLoad() {
+        manager.commitOffset("client", GROUP, TOPIC, 0, 1000);
+        assertTrue(manager.getOffsetTable().get(TOPIC + "@" + GROUP) instanceof SingleQueueOffsetMap);
+
+        manager.commitOffset("client", GROUP, "ordinary-topic", 0, 1000);
+        assertFalse(manager.getOffsetTable().get("ordinary-topic@" + GROUP) instanceof SingleQueueOffsetMap);
+
+        RocksDBOffsetSerializeWrapper wrapper = new RocksDBOffsetSerializeWrapper();
+        ConcurrentMap<Integer, Long> offsets = new ConcurrentHashMap<>();
+        offsets.put(0, 100L);
+        wrapper.setOffsetTable(offsets);
+        byte[] body = JSON.toJSONBytes(wrapper, JSONWriter.Feature.BrowserCompatible);
+
+        manager.decodeOffset((TOPIC + "@" + GROUP + "-loaded").getBytes(StandardCharsets.UTF_8), body);
+        assertTrue(manager.getOffsetTable().get(TOPIC + "@" + GROUP + "-loaded") instanceof SingleQueueOffsetMap);
+
+        manager.decodeOffset("no-separator-key".getBytes(StandardCharsets.UTF_8), body);
+        assertFalse(manager.getOffsetTable().get("no-separator-key") instanceof SingleQueueOffsetMap);
+
+        String ordinaryTopic = MixAll.LMQ_PREFIX + "ordinary";
+        String ordinaryKey = ordinaryTopic + "@" + GROUP;
+        manager.decodeOffset(ordinaryKey.getBytes(StandardCharsets.UTF_8), body);
+        assertFalse(manager.getOffsetTable().get(ordinaryKey) instanceof SingleQueueOffsetMap);
+        manager.commitOffset("client", GROUP, ordinaryTopic, 1, 2000);
+        assertEquals(2000, manager.queryOffset(GROUP, ordinaryTopic, 1));
+    }
+
+    @Test(timeout = 15000)
+    public void decodeOffsetKeepsContainerHoldingAnUnstorableOffset() {
+        RocksDBOffsetSerializeWrapper wrapper = new RocksDBOffsetSerializeWrapper();
+        ConcurrentMap<Integer, Long> offsets = new ConcurrentHashMap<>();
+        offsets.put(0, Long.MIN_VALUE);
+        wrapper.setOffsetTable(offsets);
+        byte[] body = JSON.toJSONBytes(wrapper, JSONWriter.Feature.BrowserCompatible);
+
+        String key = TOPIC + "@" + GROUP + "-unstorable";
+        manager.decodeOffset(key.getBytes(StandardCharsets.UTF_8), body);
+
+        assertFalse(manager.getOffsetTable().get(key) instanceof SingleQueueOffsetMap);
+        assertEquals(Long.valueOf(Long.MIN_VALUE), manager.getOffsetTable().get(key).get(0));
     }
 
     private Long readStoredOffset(String topic) throws Exception {

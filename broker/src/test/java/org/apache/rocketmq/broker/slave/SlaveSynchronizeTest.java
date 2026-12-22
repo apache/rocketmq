@@ -54,9 +54,11 @@ import org.mockito.junit.MockitoJUnitRunner;
 import java.io.UnsupportedEncodingException;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -118,7 +120,6 @@ public class SlaveSynchronizeTest {
         // when(topicConfigManager.getDataVersion()).thenReturn(new DataVersion());
         // when(topicConfigManager.getTopicConfigTable()).thenReturn(new ConcurrentHashMap<>());
         when(brokerController.getConsumerOffsetManager()).thenReturn(consumerOffsetManager);
-        when(consumerOffsetManager.getOffsetTable()).thenReturn(new ConcurrentHashMap<>());
         when(consumerOffsetManager.getDataVersion()).thenReturn(new DataVersion());
         when(queryAssignmentProcessor.getMessageRequestModeManager()).thenReturn(messageRequestModeManager);
         when(messageRequestModeManager.getMessageRequestModeMap()).thenReturn(new ConcurrentHashMap<>());
@@ -155,6 +156,7 @@ public class SlaveSynchronizeTest {
         when(brokerController.getSubscriptionGroupManager()).thenReturn(spiedGroupConfigManager);
 
         slaveSynchronize.syncAll();
+        verify(consumerOffsetManager).mergeOffsetTable(any());
         long topicVer = topicConfigWrapper.getDataVersion().getStateVersion();
         long groupVer = subscriptionGroupWrapper.getDataVersion().getStateVersion();
         Assert.assertEquals(topicVer, this.brokerController.getTopicConfigManager().getDataVersion().getStateVersion());
