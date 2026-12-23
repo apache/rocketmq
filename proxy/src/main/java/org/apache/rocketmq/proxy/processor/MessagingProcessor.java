@@ -344,11 +344,6 @@ public interface MessagingProcessor extends StartAndShutdown {
         long timeoutMillis
     );
 
-    /** Whether the outbound client signs the final request body before sending it to the broker. */
-    default boolean signsBrokerRequests() {
-        return false;
-    }
-
     CompletableFuture<RemotingCommand> request(ProxyContext ctx, String brokerName, RemotingCommand request,
         long timeoutMillis);
 

@@ -83,13 +83,14 @@ public class ConfigurationTest {
         configuration.setAuthConfig(new AuthConfig());
         NettyServerConfig server = configuration.createNettyServerConfig(8080);
         AuthConfig auth = configuration.getAuthConfig().clone();
-        assertTrue(server.getRemotingJsonConfig().isEnabled());
-        assertTrue(auth.getRemotingJsonConfig().isEnabled());
+        byte[] data = "{\"client_id\":\"client\"}".getBytes(StandardCharsets.UTF_8);
+        assertEquals("client", HeartbeatData.decode(data, HeartbeatData.class, server.getRemotingJsonConfig()).getClientID());
+        assertEquals("client", HeartbeatData.decode(data, HeartbeatData.class, auth.getRemotingJsonConfig()).getClientID());
 
         configuration.setProxyConfig(null);
         assertNull(configuration.getProxyConfig());
-        assertFalse(server.getRemotingJsonConfig().isEnabled());
-        assertFalse(auth.getRemotingJsonConfig().isEnabled());
+        assertNull(HeartbeatData.decode(data, HeartbeatData.class, server.getRemotingJsonConfig()).getClientID());
+        assertNull(HeartbeatData.decode(data, HeartbeatData.class, auth.getRemotingJsonConfig()).getClientID());
     }
 
     @Test

@@ -77,14 +77,8 @@ public class DefaultMessagingProcessor extends AbstractStartAndShutdown implemen
     protected ThreadPoolExecutor producerProcessorExecutor;
     protected ThreadPoolExecutor consumerProcessorExecutor;
     protected static final String ROCKETMQ_HOME = MixAll.ROCKETMQ_HOME_DIR;
-    private final boolean signsBrokerRequests;
 
     protected DefaultMessagingProcessor(ServiceManager serviceManager) {
-        this(serviceManager, false);
-    }
-
-    private DefaultMessagingProcessor(ServiceManager serviceManager, boolean signsBrokerRequests) {
-        this.signsBrokerRequests = signsBrokerRequests;
         ProxyConfig proxyConfig = ConfigurationManager.getProxyConfig();
         this.producerProcessorExecutor = ThreadPoolMonitor.createAndMonitor(
             proxyConfig.getProducerProcessorThreadPoolNums(),
@@ -141,8 +135,7 @@ public class DefaultMessagingProcessor extends AbstractStartAndShutdown implemen
     }
 
     public static DefaultMessagingProcessor createForClusterMode(RPCHook rpcHook) {
-        return new DefaultMessagingProcessor(ServiceManagerFactory.createForClusterMode(rpcHook),
-            rpcHook instanceof AclClientRPCHook);
+        return new DefaultMessagingProcessor(ServiceManagerFactory.createForClusterMode(rpcHook));
     }
 
     protected void init() {
@@ -295,11 +288,6 @@ public class DefaultMessagingProcessor extends AbstractStartAndShutdown implemen
     public CompletableFuture<Void> syncLiteSubscription(ProxyContext ctx,
         LiteSubscriptionDTO liteSubscriptionDTO, long timeoutMillis) {
         return this.clientProcessor.syncLiteSubscription(ctx, liteSubscriptionDTO, timeoutMillis);
-    }
-
-    @Override
-    public boolean signsBrokerRequests() {
-        return signsBrokerRequests;
     }
 
     @Override
