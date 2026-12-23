@@ -63,7 +63,14 @@ public abstract class RemotingSerializable {
     }
 
     /**
-     * Allow call-site to apply specific features according to their requirements.
+     * Encodes this message with the given writer features.
+     *
+     * <p>For a single feature, pass an explicit array:
+     * <pre>{@code
+     * message.encode(new JSONWriter.Feature[] {JSONWriter.Feature.BrowserCompatible});
+     * }</pre>
+     * Passing the feature directly selects the static {@link #encode(Object)} overload,
+     * which serializes the feature itself instead of this message.
      *
      * @param features Features to apply
      * @return serialized data.
