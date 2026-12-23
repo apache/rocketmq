@@ -396,25 +396,23 @@ public class LocalMessageService implements MessageService {
             future.completeExceptionally(e);
         }
         return future.thenApply(r -> {
-            ChangeInvisibleTimeResponseHeader responseHeader = (ChangeInvisibleTimeResponseHeader) r.readCustomHeader();
             AckResult ackResult = new AckResult();
             if (ResponseCode.SUCCESS == r.getCode()) {
+                ChangeInvisibleTimeResponseHeader responseHeader = (ChangeInvisibleTimeResponseHeader) r.readCustomHeader();
                 ackResult.setStatus(AckStatus.OK);
+                ackResult.setPopTime(responseHeader.getPopTime());
+                ackResult.setExtraInfo(ExtraInfoUtil.buildExtraInfo(
+                    requestHeader.getOffset(),
+                    responseHeader.getPopTime(),
+                    responseHeader.getInvisibleTime(),
+                    responseHeader.getReviveQid(),
+                    requestHeader.getTopic(),
+                    handle.getBrokerName(),
+                    requestHeader.getQueueId(),
+                    requestHeader.getOffset()));
             } else {
                 ackResult.setStatus(AckStatus.NO_EXIST);
             }
-            ackResult.setPopTime(responseHeader.getPopTime());
-            ackResult.setExtraInfo(ReceiptHandle.builder()
-                .startOffset(handle.getStartOffset())
-                .retrieveTime(responseHeader.getPopTime())
-                .invisibleTime(responseHeader.getInvisibleTime())
-                .reviveQueueId(responseHeader.getReviveQid())
-                .topicType(handle.getTopicType())
-                .brokerName(handle.getBrokerName())
-                .queueId(handle.getQueueId())
-                .offset(handle.getOffset())
-                .build()
-                .encode());
             return ackResult;
         });
     }
