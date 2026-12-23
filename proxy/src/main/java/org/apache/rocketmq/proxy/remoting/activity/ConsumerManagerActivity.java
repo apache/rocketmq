@@ -20,11 +20,11 @@ package org.apache.rocketmq.proxy.remoting.activity;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.apache.rocketmq.acl.common.SessionCredentials;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
 import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.common.message.MessageQueue;
@@ -44,6 +44,7 @@ import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.processor.MessagingProcessor;
 import org.apache.rocketmq.proxy.remoting.pipeline.RequestPipeline;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.RemotingSerializable;
 
 public class ConsumerManagerActivity extends AbstractRemotingActivity {
     public ConsumerManagerActivity(RequestPipeline requestPipeline, MessagingProcessor messagingProcessor) {
@@ -132,39 +133,34 @@ public class ConsumerManagerActivity extends AbstractRemotingActivity {
 
     protected RemotingCommand lockBatchMQ(ChannelHandlerContext ctx, RemotingCommand request,
         ProxyContext context) throws Exception {
-        final RemotingCommand response = RemotingCommand.createResponseCommand(null);
         LockBatchRequestBody requestBody = LockBatchRequestBody.decode(
             request.getBody(), LockBatchRequestBody.class, ConfigurationManager.getRemotingJsonConfig());
-        Set<MessageQueue> mqSet = requestBody.getMqSet();
-        if (mqSet.isEmpty()) {
-            response.setBody(requestBody.encode());
-            response.setRemark("MessageQueue set is empty");
-            return response;
-        }
-
-        String brokerName = new ArrayList<>(mqSet).get(0).getBrokerName();
-        messagingProcessor.request(context, brokerName, request, Duration.ofSeconds(3).toMillis())
-            .thenAccept(r -> writeResponse(ctx, context, request, r))
-            .exceptionally(t -> {
-                writeErrResponse(ctx, context, request, t);
-                return null;
-            });
-        return null;
+        return forwardBatch(ctx, request, context, requestBody, requestBody.getMqSet());
     }
 
     protected RemotingCommand unlockBatchMQ(ChannelHandlerContext ctx, RemotingCommand request,
         ProxyContext context) throws Exception {
-        final RemotingCommand response = RemotingCommand.createResponseCommand(null);
         UnlockBatchRequestBody requestBody = UnlockBatchRequestBody.decode(
             request.getBody(), UnlockBatchRequestBody.class, ConfigurationManager.getRemotingJsonConfig());
-        Set<MessageQueue> mqSet = requestBody.getMqSet();
+        return forwardBatch(ctx, request, context, requestBody, requestBody.getMqSet());
+    }
+
+    private RemotingCommand forwardBatch(ChannelHandlerContext ctx, RemotingCommand request, ProxyContext context,
+        RemotingSerializable requestBody, Set<MessageQueue> mqSet) {
         if (mqSet.isEmpty()) {
+            RemotingCommand response = RemotingCommand.createResponseCommand(null);
             response.setBody(requestBody.encode());
             response.setRemark("MessageQueue set is empty");
             return response;
         }
 
-        String brokerName = new ArrayList<>(mqSet).get(0).getBrokerName();
+        // The broker uses its default JSON reader. A pass-through signature covers the original bytes.
+        if (ConfigurationManager.getRemotingJsonConfig().isEnabled()
+            && (request.getExtFields() == null || !request.getExtFields().containsKey(SessionCredentials.SIGNATURE)
+                || messagingProcessor.signsBrokerRequests())) {
+            request.setBody(requestBody.encode());
+        }
+        String brokerName = mqSet.iterator().next().getBrokerName();
         messagingProcessor.request(context, brokerName, request, Duration.ofSeconds(3).toMillis())
             .thenAccept(r -> writeResponse(ctx, context, request, r))
             .exceptionally(t -> {

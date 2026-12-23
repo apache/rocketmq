@@ -37,6 +37,10 @@ public final class RemotingJsonConfig {
         features = enabled.toArray(new JSONReader.Feature[0]);
     }
 
+    public boolean isEnabled() {
+        return features.length != 0;
+    }
+
     JSONReader.Feature[] features() {
         return features;
     }

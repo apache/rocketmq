@@ -53,6 +53,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import org.apache.rocketmq.auth.authorization.AuthorizationEvaluator;
 import org.apache.rocketmq.auth.authorization.context.DefaultAuthorizationContext;
 import org.apache.rocketmq.auth.authorization.exception.AuthorizationException;
 import org.apache.rocketmq.auth.config.AuthConfig;
@@ -67,6 +68,7 @@ import org.apache.rocketmq.common.resource.ResourceType;
 import org.apache.rocketmq.remoting.CommandCustomHeader;
 import org.apache.rocketmq.remoting.netty.AttributeKeys;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 import org.apache.rocketmq.remoting.protocol.RemotingSerializable;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
 import org.apache.rocketmq.remoting.protocol.RequestHeaderRegistry;
@@ -139,6 +141,35 @@ public class DefaultAuthorizationContextBuilderTest {
         authConfig.setClusterName("DefaultCluster");
         builder = new DefaultAuthorizationContextBuilder(authConfig);
         RequestHeaderRegistry.getInstance().initialize();
+    }
+
+    @Test
+    public void producerHeartbeatUsesSameOptionsForEmptyContextCheck() {
+        when(channelHandlerContext.channel()).thenReturn(channel);
+        when(channel.id()).thenReturn(mockChannelId("channel-id"));
+        AuthConfig config = new AuthConfig();
+        config.setConfigName("producerHeartbeatJsonTest");
+        config.setAuthorizationEnabled(true);
+        RemotingJsonConfig options = new RemotingJsonConfig();
+        config.setRemotingJsonConfig(options);
+        DefaultAuthorizationContextBuilder contextBuilder = new DefaultAuthorizationContextBuilder(config);
+        AuthorizationEvaluator evaluator = new AuthorizationEvaluator(config.clone());
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.HEART_BEAT, null);
+        String producer = "{\"client_id\":\"client-A\",\"producer_data_set\":[{\"group_name\":\"producer-A\"}]}";
+        request.setBody(producer.getBytes(StandardCharsets.UTF_8));
+        options.update(true, false, false);
+        List<DefaultAuthorizationContext> contexts = contextBuilder.build(channelHandlerContext, request);
+        Assert.assertTrue(contexts.isEmpty());
+        evaluator.evaluate(request, contexts);
+
+        options.update(false, false, false);
+        Assert.assertThrows(AuthorizationException.class, () -> evaluator.evaluate(request, contexts));
+        options.update(true, false, false);
+        String mixed = "{\"producer_data_set\":[{\"group_name\":\"producer-A\"}],"
+            + "\"consumer_data_set\":[{\"group_name\":\"consumer-A\"}]}";
+        request.setBody(mixed.getBytes(StandardCharsets.UTF_8));
+        Assert.assertFalse(contextBuilder.build(channelHandlerContext, request).isEmpty());
+        Assert.assertThrows(AuthorizationException.class, () -> evaluator.evaluate(request, contexts));
     }
 
     @Test

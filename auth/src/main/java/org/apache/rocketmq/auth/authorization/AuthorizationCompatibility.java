@@ -24,6 +24,7 @@ import com.google.protobuf.GeneratedMessageV3;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
 import org.apache.rocketmq.remoting.protocol.heartbeat.HeartbeatData;
 import org.apache.rocketmq.remoting.protocol.heartbeat.ProducerData;
@@ -33,14 +34,14 @@ final class AuthorizationCompatibility {
     private AuthorizationCompatibility() {
     }
 
-    static boolean matches(RemotingCommand request) {
+    static boolean matches(RemotingCommand request, RemotingJsonConfig jsonConfig) {
         if (request == null) {
             return false;
         }
         try {
             switch (request.getCode()) {
                 case RequestCode.HEART_BEAT:
-                    return isProducerHeartbeat(request);
+                    return isProducerHeartbeat(request, jsonConfig);
                 case RequestCode.UNREGISTER_CLIENT:
                     return isProducerUnregister(request);
                 case RequestCode.END_TRANSACTION:
@@ -80,11 +81,11 @@ final class AuthorizationCompatibility {
         return false;
     }
 
-    private static boolean isProducerHeartbeat(RemotingCommand request) {
+    private static boolean isProducerHeartbeat(RemotingCommand request, RemotingJsonConfig jsonConfig) {
         if (request.getBody() == null) {
             return false;
         }
-        HeartbeatData heartbeat = HeartbeatData.decode(request.getBody(), HeartbeatData.class);
+        HeartbeatData heartbeat = HeartbeatData.decode(request.getBody(), HeartbeatData.class, jsonConfig);
         if (heartbeat == null || CollectionUtils.isNotEmpty(heartbeat.getConsumerDataSet())
             || CollectionUtils.isEmpty(heartbeat.getProducerDataSet())) {
             return false;
