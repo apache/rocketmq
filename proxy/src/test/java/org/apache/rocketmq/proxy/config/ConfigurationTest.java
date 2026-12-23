@@ -29,6 +29,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.spy;
 
@@ -70,6 +71,25 @@ public class ConfigurationTest {
             assertEquals(expected, HeartbeatData.decode(data, HeartbeatData.class, server.getRemotingJsonConfig()).getClientID());
             assertEquals(expected, HeartbeatData.decode(data, HeartbeatData.class, auth.getRemotingJsonConfig()).getClientID());
         }
+    }
+
+    @Test
+    public void testClearingProxyConfigResetsRemotingJsonOptions() throws Exception {
+        ProxyConfig config = new ProxyConfig();
+        config.setRemotingJsonSupportSmartMatch(true);
+        config.setRemotingJsonAllowUnQuotedFieldNames(true);
+        config.setRemotingJsonBase64StringAsByteArray(true);
+        configuration.setProxyConfig(config);
+        configuration.setAuthConfig(new AuthConfig());
+        NettyServerConfig server = configuration.createNettyServerConfig(8080);
+        AuthConfig auth = configuration.getAuthConfig().clone();
+        assertTrue(server.getRemotingJsonConfig().isEnabled());
+        assertTrue(auth.getRemotingJsonConfig().isEnabled());
+
+        configuration.setProxyConfig(null);
+        assertNull(configuration.getProxyConfig());
+        assertFalse(server.getRemotingJsonConfig().isEnabled());
+        assertFalse(auth.getRemotingJsonConfig().isEnabled());
     }
 
     @Test

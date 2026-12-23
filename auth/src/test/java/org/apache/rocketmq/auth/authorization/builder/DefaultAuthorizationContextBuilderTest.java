@@ -144,6 +144,32 @@ public class DefaultAuthorizationContextBuilderTest {
     }
 
     @Test
+    public void requestBodyAuthorizationFollowsRemotingJsonOptions() {
+        mockRemotingChannel();
+        AuthConfig config = new AuthConfig();
+        RemotingJsonConfig options = new RemotingJsonConfig();
+        config.setRemotingJsonConfig(options);
+        DefaultAuthorizationContextBuilder contextBuilder = new DefaultAuthorizationContextBuilder(config);
+        RemotingCommand request = remotingRequest(RequestCode.CHECK_CLIENT_CONFIG, null,
+            "{\"group\":\"checkGroup\",\"subscription_data\":{\"topic\":\"checkTopic\"}}".getBytes(StandardCharsets.UTF_8));
+        Assert.assertThrows(AuthorizationException.class, () -> contextBuilder.build(channelHandlerContext, request));
+
+        options.update(true, false, false);
+        List<DefaultAuthorizationContext> result = contextBuilder.build(channelHandlerContext, request);
+        assertResourceSet(result, "Topic:checkTopic", "Group:checkGroup");
+        assertActions(result, "Topic:checkTopic", Action.SUB);
+        assertActions(result, "Group:checkGroup", Action.SUB);
+        RemotingCommand createGroup = remotingRequest(RequestCode.UPDATE_AND_CREATE_SUBSCRIPTIONGROUP, null,
+            "{\"group_name\":\"checkGroup\"}".getBytes(StandardCharsets.UTF_8));
+        assertActions(contextBuilder.build(channelHandlerContext, createGroup), "Group:checkGroup", Action.CREATE);
+
+        options.update(false, true, false);
+        Assert.assertThrows(AuthorizationException.class, () -> contextBuilder.build(channelHandlerContext, request));
+        request.setBody("{group:\"checkGroup\",subscriptionData:{topic:\"checkTopic\"}}".getBytes(StandardCharsets.UTF_8));
+        assertResourceSet(contextBuilder.build(channelHandlerContext, request), "Topic:checkTopic", "Group:checkGroup");
+    }
+
+    @Test
     public void producerHeartbeatUsesSameOptionsForEmptyContextCheck() {
         when(channelHandlerContext.channel()).thenReturn(channel);
         when(channel.id()).thenReturn(mockChannelId("channel-id"));

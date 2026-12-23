@@ -102,8 +102,12 @@ public class Configuration {
     }
 
     public void setProxyConfig(ProxyConfig proxyConfig) {
-        remotingJsonConfig.update(proxyConfig.isRemotingJsonSupportSmartMatch(),
-            proxyConfig.isRemotingJsonAllowUnQuotedFieldNames(), proxyConfig.isRemotingJsonBase64StringAsByteArray());
+        if (proxyConfig == null) {
+            remotingJsonConfig.update(false, false, false);
+        } else {
+            remotingJsonConfig.update(proxyConfig.isRemotingJsonSupportSmartMatch(),
+                proxyConfig.isRemotingJsonAllowUnQuotedFieldNames(), proxyConfig.isRemotingJsonBase64StringAsByteArray());
+        }
         proxyConfigReference.set(proxyConfig);
     }
 
