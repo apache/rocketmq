@@ -760,13 +760,6 @@ public class BrokerController {
 
         if (!messageStoreConfig.isEnableDLegerCommitLog() && !messageStoreConfig.isDuplicationEnable() && !brokerConfig.isEnableControllerMode()) {
             if (BrokerRole.SLAVE == this.messageStoreConfig.getBrokerRole()) {
-                if (this.messageStoreConfig.getHaMasterAddress() != null && this.messageStoreConfig.getHaMasterAddress().length() >= HA_ADDRESS_MIN_LENGTH) {
-                    this.messageStore.updateHaMasterAddress(this.messageStoreConfig.getHaMasterAddress());
-                    this.updateMasterHAServerAddrPeriodically = false;
-                } else {
-                    this.updateMasterHAServerAddrPeriodically = true;
-                }
-
                 this.scheduledExecutorService.scheduleAtFixedRate(new Runnable() {
 
                     @Override
@@ -1866,6 +1859,16 @@ public class BrokerController {
 
         if (this.messageStore != null) {
             this.messageStore.start();
+            // DefaultHAService creates its slave client in MessageStore.start(). Earlier address
+            // updates would be lost, leaving a statically configured slave unable to connect.
+            if (messageStoreConfig.getBrokerRole() == BrokerRole.SLAVE && !messageStoreConfig.isEnableDLegerCommitLog()
+                && !messageStoreConfig.isDuplicationEnable() && !brokerConfig.isEnableControllerMode()) {
+                String address = messageStoreConfig.getHaMasterAddress();
+                updateMasterHAServerAddrPeriodically = address == null || address.length() < HA_ADDRESS_MIN_LENGTH;
+                if (!updateMasterHAServerAddrPeriodically) {
+                    messageStore.updateHaMasterAddress(address);
+                }
+            }
         }
 
         if (this.timerMessageStore != null) {
