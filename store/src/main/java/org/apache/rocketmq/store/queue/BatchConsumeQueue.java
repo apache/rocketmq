@@ -694,7 +694,8 @@ public class BatchConsumeQueue implements ConsumeQueueInterface {
                 if (targetBcq == null) {
                     MappedFile firstBcq = mappedFileQueue.getFirstMappedFile();
                     BatchOffsetIndex minForFirstBcq = getMinMsgOffset(firstBcq, false, false);
-                    if (minForFirstBcq != null && minForFirstBcq.getMsgOffset() <= msgOffset && msgOffset < minForLastBcq.getMsgOffset()) {
+                    if (minForFirstBcq != null && minForFirstBcq.getMsgOffset() <= msgOffset
+                        && (minForLastBcq == null || msgOffset < minForLastBcq.getMsgOffset())) {
                         // old search logic
                         targetBcq = this.searchOffsetFromFiles(msgOffset);
                     }
