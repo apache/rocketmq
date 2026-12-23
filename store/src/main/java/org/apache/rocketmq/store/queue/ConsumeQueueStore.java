@@ -296,6 +296,17 @@ public class ConsumeQueueStore extends AbstractConsumeQueueStore {
     }
 
     @Override
+    public void forEachQueueKey(QueueKeyVisitor visitor) {
+        for (Map.Entry<String, ConcurrentMap<Integer, ConsumeQueueInterface>> topicEntry : this.consumeQueueTable.entrySet()) {
+            for (Integer queueId : topicEntry.getValue().keySet()) {
+                if (!visitor.visit(topicEntry.getKey(), queueId)) {
+                    return;
+                }
+            }
+        }
+    }
+
+    @Override
     public long getMinOffsetInQueue(String topic, int queueId) {
         ConsumeQueueInterface logic = findOrCreateConsumeQueue(topic, queueId);
         if (logic != null) {
@@ -464,7 +475,7 @@ public class ConsumeQueueStore extends AbstractConsumeQueueStore {
 
     @Override
     public ConsumeQueueInterface getConsumeQueue(String topic, int queueId) {
-        ConcurrentMap<Integer, ConsumeQueueInterface> map = this.getConsumeQueueTable().get(topic);
+        ConcurrentMap<Integer, ConsumeQueueInterface> map = this.consumeQueueTable.get(topic);
         if (map == null) {
             return null;
         }

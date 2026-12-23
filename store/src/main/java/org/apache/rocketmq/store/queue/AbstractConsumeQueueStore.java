@@ -86,6 +86,7 @@ public abstract class AbstractConsumeQueueStore implements ConsumeQueueStoreInte
         this.queueOffsetOperator.remove(topic, queueId);
     }
 
+    @Deprecated
     @Override
     public ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> getConsumeQueueTable() {
         return this.consumeQueueTable;

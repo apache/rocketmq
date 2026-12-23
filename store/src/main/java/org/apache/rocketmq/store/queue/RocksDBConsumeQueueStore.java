@@ -20,12 +20,12 @@ import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -177,9 +177,11 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
                 this.rocksDBConsumeQueueOffsetTable.iterateOffsetTable2FindDirty(existTopicSet);
 
             for (Map.Entry<String, Set<Integer>> entry : topicQueueIdToBeDeletedMap.entrySet()) {
-                String topic = entry.getKey();
-                for (int queueId : entry.getValue()) {
-                    destroy(new RocksDBConsumeQueue(topic, queueId));
+                try {
+                    destroyQueues(entry.getKey(), entry.getValue());
+                } catch (Exception e) {
+                    // one topic failing must not stop the remaining ones
+                    log.error("cleanDirty delete topic failed. topic={}", entry.getKey(), e);
                 }
             }
         } catch (Exception e) {
@@ -388,9 +390,9 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
      * Try to set topicQueueTable = new HashMap<>(), otherwise it will cause bug when broker role changes.
      * And unlike method in DefaultMessageStore, we don't need to really recover topic queue table advance,
      * because we can recover topic queue table from rocksdb when we need to use it.
-     * @see RocksDBConsumeQueue#assignQueueOffset
+     * @see RocksDBConsumeQueueStore#assignQueueOffset(MessageExtBrokerInner)
      *
-     * @see RocksDBConsumeQueue#increaseQueueOffset(QueueOffsetOperator, MessageExtBrokerInner, short)
+     * @see RocksDBConsumeQueueStore#increaseQueueOffset(MessageExtBrokerInner, short)
      * @see org.apache.rocketmq.store.queue.RocksDBConsumeQueueOffsetTable#getMinCqOffset(String, int)
      */
     @Override
@@ -413,17 +415,38 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
 
     @Override
     public void destroy(ConsumeQueueInterface consumeQueue) throws RocksDBException {
-        String topic = consumeQueue.getTopic();
-        int queueId = consumeQueue.getQueueId();
-        if (StringUtils.isEmpty(topic) || queueId < 0 || !this.rocksDBStorage.hold()) {
+        destroyQueues(consumeQueue.getTopic(), Collections.singleton(consumeQueue.getQueueId()));
+    }
+
+    /** Destroy the given queues of a topic within a single WriteBatch, so the deletion is atomic. */
+    private void destroyQueues(String topic, Set<Integer> queueIds) throws RocksDBException {
+        if (StringUtils.isEmpty(topic) || queueIds.isEmpty()) {
             return;
+        }
+        if (!this.rocksDBStorage.hold()) {
+            throw new RocksDBException("the rocksdb storage is not available, topic=" + topic);
         }
 
         try (WriteBatch writeBatch = new WriteBatch()) {
-            this.rocksDBConsumeQueueTable.destroyCQ(topic, queueId, writeBatch);
-            this.rocksDBConsumeQueueOffsetTable.destroyOffset(topic, queueId, writeBatch);
-
-            this.rocksDBStorage.batchPut(writeBatch);
+            boolean hasQueue = false;
+            for (int queueId : queueIds) {
+                if (queueId < 0) {
+                    continue;
+                }
+                this.rocksDBConsumeQueueTable.destroyCQ(topic, queueId, writeBatch);
+                this.rocksDBConsumeQueueOffsetTable.destroyOffsetInKv(topic, queueId, writeBatch);
+                hasQueue = true;
+            }
+            if (hasQueue) {
+                this.rocksDBStorage.batchPut(writeBatch);
+                // The heap caches are dropped once the deletions are committed. A dispatch committed in between is
+                // dropped from the heap as well, getMaxCqOffset then falls back to the kv and caches it again.
+                for (int queueId : queueIds) {
+                    if (queueId >= 0) {
+                        this.rocksDBConsumeQueueOffsetTable.clearHeapOffset(topic, queueId);
+                    }
+                }
+            }
         } catch (RocksDBException e) {
             ERROR_LOG.error("kv deleteTopic {} Failed.", topic, e);
             throw e;
@@ -432,21 +455,20 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
         }
     }
 
-    /**
-     * ConsumerQueueTable, as an in-memory data structure, uses lazy loading mechanism in RocksDBConsumeQueueStore.
-     * This means that when the broker restarts, it may not be able to retrieve all ConsumerQueues from the table.
-     * Therefore, before deleting a topic, we need to attempt to build all ConsumerQueues under that topic to ensure
-     * the completeness of the deletion operation.
-     */
+    /** The queues of a topic are enumerated from the offset column family, so the deletion is complete. */
     @Override
     public boolean deleteTopic(String topic) {
         try {
             Set<Integer> queueIds = rocksDBConsumeQueueOffsetTable.scanAllQueueIdInTopic(topic);
-            queueIds.forEach(queueId -> findOrCreateConsumeQueue(topic, queueId));
+            destroyQueues(topic, queueIds);
+            for (int queueId : queueIds) {
+                removeTopicQueueTable(topic, queueId);
+            }
+            return !queueIds.isEmpty();
         } catch (RocksDBException e) {
-            ERROR_LOG.error("Failed to scan queueIds for topic. topic={}", topic, e);
+            ERROR_LOG.error("Failed to delete topic. topic={}", topic, e);
+            return false;
         }
-        return super.deleteTopic(topic);
     }
 
     @Override
@@ -516,6 +538,11 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
         return (maxOffset != null) ? maxOffset + 1 : 0;
     }
 
+    /** Read only view of the max consume queue offset heap cache, used by the lite hot paths. */
+    public Map<String, Long> getHeapMaxCqOffsetTable() {
+        return this.rocksDBConsumeQueueOffsetTable.getTopicQueueMaxCqOffset();
+    }
+
     @Override
     public long getMinOffsetInQueue(String topic, int queueId) throws RocksDBException {
         return this.rocksDBConsumeQueueOffsetTable.getMinCqOffset(topic, queueId);
@@ -530,34 +557,36 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
         return this.rocksDBConsumeQueueOffsetTable.getMaxPhyOffset();
     }
 
+    /** The queues are enumerated from the offset column family. */
+    @Override
+    public void forEachQueueKey(QueueKeyVisitor visitor) throws RocksDBException {
+        this.rocksDBConsumeQueueOffsetTable.scanQueueKeys(visitor::visit);
+    }
+
+    /**
+     * Assign the queue offset of the message directly on the offset operator. No consume queue instance is
+     * involved, because offset assignment only needs the topic, the queue id and the offset table.
+     */
+    @Override
+    public void assignQueueOffset(MessageExtBrokerInner msg) throws RocksDBException {
+        String topicQueueKey = msg.getTopic() + "-" + msg.getQueueId();
+        Long queueOffset = queueOffsetOperator.getTopicQueueNextOffset(topicQueueKey);
+        if (queueOffset == null) {
+            // we will recover topic queue table from rocksdb when we use it.
+            queueOffset = getMaxOffsetInQueue(msg.getTopic(), msg.getQueueId());
+            queueOffsetOperator.updateQueueOffset(topicQueueKey, queueOffset);
+        }
+        msg.setQueueOffset(queueOffset);
+    }
+
+    @Override
+    public void increaseQueueOffset(MessageExtBrokerInner msg, short messageNum) {
+        queueOffsetOperator.increaseQueueOffset(msg.getTopic() + "-" + msg.getQueueId(), messageNum);
+    }
+
     @Override
     public ConsumeQueueInterface findOrCreateConsumeQueue(String topic, int queueId) {
-        ConcurrentMap<Integer, ConsumeQueueInterface> map = this.consumeQueueTable.get(topic);
-        if (null == map) {
-            ConcurrentMap<Integer, ConsumeQueueInterface> newMap;
-            if (MixAll.isLmq(topic)) {
-                // For LMQ, no need to over allocate internal hashtable
-                newMap = new ConcurrentHashMap<>(1, 1.0F);
-            } else {
-                newMap = new ConcurrentHashMap<>(8);
-            }
-            ConcurrentMap<Integer, ConsumeQueueInterface> oldMap = this.consumeQueueTable.putIfAbsent(topic, newMap);
-            if (oldMap != null) {
-                map = oldMap;
-            } else {
-                map = newMap;
-            }
-        }
-
-        ConsumeQueueInterface logic = map.get(queueId);
-        if (logic != null) {
-            return logic;
-        }
-
-        ConsumeQueueInterface newLogic = new RocksDBConsumeQueue(this.messageStore.getMessageStoreConfig(), this, topic, queueId);
-        ConsumeQueueInterface oldLogic = map.putIfAbsent(queueId, newLogic);
-
-        return oldLogic != null ? oldLogic : newLogic;
+        return new RocksDBConsumeQueue(this.messageStoreConfig, this, topic, queueId);
     }
 
     @Override

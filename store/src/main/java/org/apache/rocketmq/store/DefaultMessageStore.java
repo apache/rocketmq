@@ -481,12 +481,13 @@ public class DefaultMessageStore implements MessageStore {
          * 4. Make sure the fall-behind messages to be dispatched before starting the commitlog, especially when the broker role are automatically changed.
          */
         long maxPhysicalPosInLogicQueue = commitLog.getMinOffset();
-        for (ConcurrentMap<Integer, ConsumeQueueInterface> maps : this.getConsumeQueueTable().values()) {
-            for (ConsumeQueueInterface logic : maps.values()) {
-                if (logic.getMaxPhysicOffset() > maxPhysicalPosInLogicQueue) {
-                    maxPhysicalPosInLogicQueue = logic.getMaxPhysicOffset();
-                }
+        try {
+            Long dispatchFromPhyOffset = this.consumeQueueStore.getDispatchFromPhyOffset(true);
+            if (dispatchFromPhyOffset != null) {
+                maxPhysicalPosInLogicQueue = Math.max(maxPhysicalPosInLogicQueue, dispatchFromPhyOffset);
             }
+        } catch (RocksDBException e) {
+            LOGGER.warn("Failed to get the dispatch offset of the consume queue, fall back to the commitLog min offset", e);
         }
         // If maxPhyPos(CQs) < minPhyPos(CommitLog), some newly deleted topics may be re-dispatched into cqs mistakenly.
         if (maxPhysicalPosInLogicQueue < 0) {
@@ -1612,7 +1613,17 @@ public class DefaultMessageStore implements MessageStore {
 
     @Override
     public int cleanUnusedTopic(final Set<String> retainTopics) {
-        Set<String> consumeQueueTopicSet = this.getConsumeQueueTable().keySet();
+        Set<String> consumeQueueTopicSet = new HashSet<>();
+        try {
+            this.consumeQueueStore.forEachQueueKey((topic, queueId) -> {
+                consumeQueueTopicSet.add(topic);
+                return true;
+            });
+        } catch (RocksDBException e) {
+            // an incomplete enumeration must not delete anything
+            LOGGER.error("Failed to enumerate the consume queues, cleanUnusedTopic is skipped", e);
+            return 0;
+        }
         int deleteCount = 0;
         for (String topicName : Sets.difference(consumeQueueTopicSet, retainTopics)) {
             if (retainTopics.contains(topicName) ||
@@ -2053,6 +2064,10 @@ public class DefaultMessageStore implements MessageStore {
         return runningFlags;
     }
 
+    /**
+     * @deprecated use {@link ConsumeQueueStoreInterface#forEachQueueKey} to enumerate the queues.
+     */
+    @Deprecated
     public ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> getConsumeQueueTable() {
         return consumeQueueStore.getConsumeQueueTable();
     }

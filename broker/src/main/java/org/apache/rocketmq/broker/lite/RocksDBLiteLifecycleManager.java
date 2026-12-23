@@ -17,7 +17,6 @@
 
 package org.apache.rocketmq.broker.lite;
 
-import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.commons.lang3.tuple.Triple;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.common.constant.LoggerName;
@@ -26,13 +25,10 @@ import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.store.RocksDBMessageStore;
 import org.apache.rocketmq.store.queue.CombineConsumeQueueStore;
-import org.apache.rocketmq.store.queue.RocksDBConsumeQueueOffsetTable;
 import org.apache.rocketmq.store.queue.RocksDBConsumeQueueStore;
 import org.apache.rocketmq.tieredstore.TieredMessageStore;
 
-import java.util.Collections;
 import java.util.Map;
-import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 
 public class RocksDBLiteLifecycleManager extends AbstractLiteLifecycleManager {
@@ -46,6 +42,7 @@ public class RocksDBLiteLifecycleManager extends AbstractLiteLifecycleManager {
 
     @Override
     public long getMaxOffsetInQueue(String lmqName) {
+        // hot path, the heap cache avoids a store read
         return maxCqOffsetTable.getOrDefault(lmqName + "-0", -1L) + 1;
     }
 
@@ -73,26 +70,22 @@ public class RocksDBLiteLifecycleManager extends AbstractLiteLifecycleManager {
             LOGGER.info("LiteLifecycleManager init with CombineConsumeQueueStore.");
         }
 
-        try {
-            RocksDBConsumeQueueOffsetTable cqOffsetTable = (RocksDBConsumeQueueOffsetTable) FieldUtils.readField(
-                FieldUtils.getField(RocksDBConsumeQueueStore.class, "rocksDBConsumeQueueOffsetTable", true), queueStore);
-            @SuppressWarnings("unchecked")
-            ConcurrentMap<String, Long> innerMaxCqOffsetTable = (ConcurrentMap<String, Long>) FieldUtils.readField(
-                FieldUtils.getField(RocksDBConsumeQueueOffsetTable.class, "topicQueueMaxCqOffset", true), cqOffsetTable);
-            maxCqOffsetTable = Collections.unmodifiableMap(innerMaxCqOffsetTable);
-        } catch (Exception e) {
-            LOGGER.error("LiteLifecycleManager-init error", e);
-            return false;
-        }
+        maxCqOffsetTable = queueStore.getHeapMaxCqOffsetTable();
         return true;
     }
 
     @Override
     public void forEachLiteTopic(Function<Triple<String, Long, Long>, Boolean> function) {
+        // the heap cache stays the enumeration source, a column family scan is too costly
         for (Map.Entry<String, Long> entry : maxCqOffsetTable.entrySet()) {
             String queueAndQid = entry.getKey();
             String queueName = queueAndQid.substring(0, queueAndQid.lastIndexOf("-"));
             if (!LiteUtil.isLiteTopicQueue(queueName)) {
+                continue;
+            }
+            if (entry.getValue() == -1L) {
+                // a read miss tombstone is not an existing queue, reporting it as an empty one
+                // would make the TTL check delete it over and over
                 continue;
             }
             Triple<String, Long, Long> triple = Triple.of(queueName, entry.getValue() + 1, null);

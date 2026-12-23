@@ -123,6 +123,7 @@ public class LiteManagerProcessor implements NettyRequestProcessor {
             && brokerController.getMessageStoreConfig().isCombineCQUseRocksdbForLmq()) {
             consumeQueueStore = ((CombineConsumeQueueStore) consumeQueueStore).getRocksDBConsumeQueueStore(); // not null
         }
+        // counts the resident consumeQueue objects, 0 for the RocksDB store, observability only
         body.setCqTableSize(consumeQueueStore.getConsumeQueueTable().size());
 
         response.setBody(body.encode());

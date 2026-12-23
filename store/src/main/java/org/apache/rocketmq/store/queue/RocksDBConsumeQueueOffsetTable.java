@@ -22,6 +22,7 @@ import io.netty.util.internal.PlatformDependent;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -29,6 +30,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.apache.rocketmq.common.MixAll;
@@ -149,6 +151,7 @@ public class RocksDBConsumeQueueOffsetTable {
         loadMaxConsumeQueueOffsets();
     }
 
+    /** The queue ids of a topic, taken from the max entries only. */
     public Set<Integer> scanAllQueueIdInTopic(String topic) throws RocksDBException {
         Set<Integer> queueIdSet = new HashSet<>();
         byte[] topicBytes = topic.getBytes(StandardCharsets.UTF_8);
@@ -183,6 +186,44 @@ public class RocksDBConsumeQueueOffsetTable {
         }
     }
 
+    /**
+     * Parse the offset key at the current position of keyBuffer, see the key layout above.
+     *
+     * @return the topic, queueId and type of the key, null when the key is malformed and the caller must skip it
+     */
+    private static OffsetEntry parseOffsetKey(final ByteBuffer keyBuffer) {
+        if (keyBuffer.remaining() <= OFFSET_KEY_LENGTH_WITHOUT_TOPIC_BYTES) {
+            ROCKSDB_LOG.warn("Malformed Key/Value pair");
+            return null;
+        }
+
+        int topicLength = keyBuffer.getInt();
+        // the topic must fit in the remaining bytes, otherwise new byte[] / get() throws an unchecked exception
+        if (topicLength <= 0
+            || topicLength > keyBuffer.remaining() - (OFFSET_KEY_LENGTH_WITHOUT_TOPIC_BYTES - Integer.BYTES)) {
+            ROCKSDB_LOG.warn("Malformed offset key, topicLength={}", topicLength);
+            return null;
+        }
+
+        byte ctrl1 = keyBuffer.get();
+        assert ctrl1 == CTRL_1;
+        byte[] topicBytes = new byte[topicLength];
+        keyBuffer.get(topicBytes);
+        ctrl1 = keyBuffer.get();
+        assert ctrl1 == CTRL_1;
+        byte[] minMax = new byte[3];
+        keyBuffer.get(minMax);
+        ctrl1 = keyBuffer.get();
+        assert ctrl1 == CTRL_1;
+
+        assert keyBuffer.remaining() == Integer.BYTES;
+        OffsetEntry entry = new OffsetEntry();
+        entry.topic = new String(topicBytes, StandardCharsets.UTF_8);
+        entry.queueId = keyBuffer.getInt();
+        entry.type = Arrays.equals(minMax, MAX_BYTES) ? OffsetEntryType.MAXIMUM : OffsetEntryType.MINIMUM;
+        return entry;
+    }
+
     public void forEach(Function<OffsetEntry, Boolean> predicate, Consumer<OffsetEntry> fn) throws RocksDBException {
         try (RocksIterator iterator = this.rocksDBStorage.seekOffsetCF()) {
             if (null == iterator) {
@@ -204,35 +245,11 @@ public class RocksDBConsumeQueueOffsetTable {
                     continue;
                 }
 
-                if (keyBuffer.remaining() <= OFFSET_KEY_LENGTH_WITHOUT_TOPIC_BYTES) {
+                OffsetEntry entry = parseOffsetKey(keyBuffer);
+                if (entry == null) {
                     iterator.next();
-                    ROCKSDB_LOG.warn("Malformed Key/Value pair");
                     continue;
                 }
-
-                int topicLength = keyBuffer.getInt();
-                byte ctrl1 = keyBuffer.get();
-                assert ctrl1 == CTRL_1;
-
-                byte[] topicBytes = new byte[topicLength];
-                keyBuffer.get(topicBytes);
-                ctrl1 = keyBuffer.get();
-                assert ctrl1 == CTRL_1;
-                String topic = new String(topicBytes, StandardCharsets.UTF_8);
-
-                byte[] minMax = new byte[3];
-                keyBuffer.get(minMax);
-                OffsetEntryType entryType;
-                if (Arrays.equals(minMax, MAX_BYTES)) {
-                    entryType = OffsetEntryType.MAXIMUM;
-                } else {
-                    entryType = OffsetEntryType.MINIMUM;
-                }
-                ctrl1 = keyBuffer.get();
-                assert ctrl1 == CTRL_1;
-
-                assert keyBuffer.remaining() == Integer.BYTES;
-                int queueId = keyBuffer.getInt();
 
                 // Read and parse value buffer according to value layout
                 valueBuffer.clear(); // clear position and limit before reuse
@@ -242,15 +259,9 @@ public class RocksDBConsumeQueueOffsetTable {
                     iterator.next();
                     continue;
                 }
-                long commitLogOffset = valueBuffer.getLong();
-                long consumeOffset = valueBuffer.getLong();
+                entry.commitLogOffset = valueBuffer.getLong();
+                entry.offset = valueBuffer.getLong();
 
-                OffsetEntry entry = new OffsetEntry();
-                entry.topic = topic;
-                entry.queueId = queueId;
-                entry.type = entryType;
-                entry.offset = consumeOffset;
-                entry.commitLogOffset = commitLogOffset;
                 if (predicate.apply(entry)) {
                     fn.accept(entry);
                 }
@@ -260,6 +271,60 @@ public class RocksDBConsumeQueueOffsetTable {
             PlatformDependent.freeDirectBuffer(keyBuffer);
             PlatformDependent.freeDirectBuffer(valueBuffer);
         }
+    }
+
+    /** Enumerate the queues of the offset column family by key only. */
+    public void scanQueueKeys(final BiFunction<String, Integer, Boolean> visitor) throws RocksDBException {
+        if (!this.rocksDBStorage.hold()) {
+            // an empty result would look like a store without queues
+            throw new RocksDBException("the rocksdb storage is not available");
+        }
+        try (RocksIterator iterator = this.rocksDBStorage.seekOffsetCF()) {
+            int keyBufferCapacity = 256;
+            iterator.seekToFirst();
+            ByteBuffer keyBuffer = ByteBuffer.allocateDirect(keyBufferCapacity);
+            try {
+                while (iterator.isValid()) {
+                    keyBuffer.clear();
+                    int total = iterator.key(keyBuffer);
+                    if (total > keyBufferCapacity) {
+                        keyBufferCapacity = total;
+                        PlatformDependent.freeDirectBuffer(keyBuffer);
+                        keyBuffer = ByteBuffer.allocateDirect(keyBufferCapacity);
+                        // the key did not fit, read it again with a larger buffer before advancing
+                        continue;
+                    }
+
+                    OffsetEntry entry = parseOffsetKey(keyBuffer);
+                    iterator.next();
+                    if (entry == null) {
+                        continue;
+                    }
+
+                    if (entry.type != OffsetEntryType.MAXIMUM) {
+                        continue;
+                    }
+                    if (MAX_PHYSICAL_OFFSET_CHECKPOINT.equals(entry.topic)) {
+                        // the checkpoint entry shares the max key layout but is not a queue
+                        continue;
+                    }
+                    if (!visitor.apply(entry.topic, entry.queueId)) {
+                        break;
+                    }
+                }
+            } finally {
+                PlatformDependent.freeDirectBuffer(keyBuffer);
+            }
+            // a failed iterator would otherwise look like a finished scan
+            iterator.status();
+        } finally {
+            this.rocksDBStorage.release();
+        }
+    }
+
+    /** Read only view of the max consume queue offset heap cache, not an enumeration source. */
+    Map<String, Long> getTopicQueueMaxCqOffset() {
+        return Collections.unmodifiableMap(this.topicQueueMaxCqOffset);
     }
 
     public void putMaxPhyAndCqOffset(final Map<ByteBuffer, Pair<ByteBuffer, DispatchEntry>> tempTopicQueueMaxOffsetMap,
@@ -281,12 +346,21 @@ public class RocksDBConsumeQueueOffsetTable {
 
     /**
      * When topic is deleted, we clean up its offset info in rocksdb.
+     * The heap caches are dropped before the caller commits, a failed commit leaves them inconsistent.
      *
      * @param topic
      * @param queueId
      * @throws RocksDBException
+     * @deprecated use {@link #destroyOffsetInKv} plus {@link #clearHeapOffset} when the caller controls the commit.
      */
+    @Deprecated
     public void destroyOffset(String topic, int queueId, WriteBatch writeBatch) throws RocksDBException {
+        destroyOffsetInKv(topic, queueId, writeBatch);
+        clearHeapOffset(topic, queueId);
+    }
+
+    /** Add the offset column family deletions of a queue to the batch, {@link #clearHeapOffset} follows the commit. */
+    void destroyOffsetInKv(String topic, int queueId, WriteBatch writeBatch) throws RocksDBException {
         final byte[] topicBytes = topic.getBytes(StandardCharsets.UTF_8);
         final ByteBuffer minOffsetKey = buildOffsetKeyByteBuffer(topicBytes, queueId, false);
         byte[] minOffsetBytes = this.rocksDBStorage.getOffset(minOffsetKey.array());
@@ -299,12 +373,15 @@ public class RocksDBConsumeQueueOffsetTable {
         writeBatch.delete(this.offsetCFH, minOffsetKey.array());
         writeBatch.delete(this.offsetCFH, maxOffsetKey.array());
 
+        log.info("RocksDB offset table delete topic: {}, queueId: {}, minOffset: {}, maxOffset: {}", topic, queueId,
+            startCQOffset, endCQOffset);
+    }
+
+    /** Drop the heap caches of a queue, after the offset column family deletion is committed. */
+    void clearHeapOffset(String topic, int queueId) {
         String topicQueueId = buildTopicQueueId(topic, queueId);
         removeHeapMinCqOffset(topicQueueId);
         removeHeapMaxCqOffset(topicQueueId);
-
-        log.info("RocksDB offset table delete topic: {}, queueId: {}, minOffset: {}, maxOffset: {}", topic, queueId,
-            startCQOffset, endCQOffset);
     }
 
     private void appendMaxPhyOffset(final WriteBatch writeBatch, final long maxPhyOffset) throws RocksDBException {
@@ -644,7 +721,9 @@ public class RocksDBConsumeQueueOffsetTable {
     }
 
     public boolean isLmqExist(String lmqTopic) {
-        return this.topicQueueMaxCqOffset.containsKey(buildTopicQueueId(lmqTopic, 0));
+        Long maxCqOffset = this.topicQueueMaxCqOffset.get(buildTopicQueueId(lmqTopic, 0));
+        // a -1 tombstone only records a read miss of a queue that was never dispatched
+        return maxCqOffset != null && maxCqOffset != -1L;
     }
 
     private boolean correctMaxCqOffset(final String topic, final int queueId, final long maxCQOffset,
