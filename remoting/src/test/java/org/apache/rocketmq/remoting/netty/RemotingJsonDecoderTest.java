@@ -31,9 +31,7 @@ public class RemotingJsonDecoderTest {
     @Test
     public void testReloadOnExistingChannelDoesNotChangeOtherDecoders() {
         RemotingJsonConfig options = new RemotingJsonConfig();
-        NettyServerConfig serverConfig = new NettyServerConfig();
-        serverConfig.setRemotingJsonConfig(options);
-        EmbeddedChannel server = new EmbeddedChannel(new NettyDecoder(serverConfig));
+        EmbeddedChannel server = new EmbeddedChannel(new NettyDecoder(options));
         EmbeddedChannel other = new EmbeddedChannel(new NettyDecoder());
         String header = "{\"code\":34,\"ext_fields\":{\"b\":\"topic\"}}";
         byte[] heartbeat = "{\"client_id\":\"client\"}".getBytes(StandardCharsets.UTF_8);

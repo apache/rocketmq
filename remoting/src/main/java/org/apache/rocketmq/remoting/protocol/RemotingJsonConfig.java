@@ -19,7 +19,7 @@ package org.apache.rocketmq.remoting.protocol;
 import com.alibaba.fastjson2.JSONReader;
 import java.util.EnumSet;
 
-/** Shared by a proxy's listeners and authorization configs, including their shallow copies. */
+/** Shared by a broker or proxy's listeners, request handlers and authorization configs. */
 public final class RemotingJsonConfig {
     private volatile JSONReader.Feature[] features = new JSONReader.Feature[0];
 

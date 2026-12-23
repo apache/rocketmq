@@ -1547,7 +1547,8 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
     private RemotingCommand lockBatchMQ(ChannelHandlerContext ctx,
         RemotingCommand request) throws RemotingCommandException {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
-        LockBatchRequestBody requestBody = LockBatchRequestBody.decode(request.getBody(), LockBatchRequestBody.class);
+        LockBatchRequestBody requestBody = LockBatchRequestBody.decode(
+            request.getBody(), LockBatchRequestBody.class, brokerController.getRemotingJsonConfig());
 
         Set<MessageQueue> lockOKMQSet = new HashSet<>();
         Set<MessageQueue> selfLockOKMQSet = this.brokerController.getRebalanceLockManager().tryLockBatch(
@@ -1634,7 +1635,8 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
     private RemotingCommand unlockBatchMQ(ChannelHandlerContext ctx,
         RemotingCommand request) throws RemotingCommandException {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
-        UnlockBatchRequestBody requestBody = UnlockBatchRequestBody.decode(request.getBody(), UnlockBatchRequestBody.class);
+        UnlockBatchRequestBody requestBody = UnlockBatchRequestBody.decode(
+            request.getBody(), UnlockBatchRequestBody.class, brokerController.getRemotingJsonConfig());
 
         if (requestBody.isOnlyThisBroker() || !this.brokerController.getBrokerConfig().isLockInStrictMode()) {
             this.brokerController.getRebalanceLockManager().unlockBatch(

@@ -63,7 +63,7 @@ public class RemotingProtocolHandler implements ProtocolHandler {
     public void config(ChannelHandlerContext ctx, ByteBuf msg) {
         ctx.pipeline().addLast(
             this.encoderSupplier.get(),
-            new NettyDecoder(serverConfig),
+            new NettyDecoder(serverConfig == null ? null : serverConfig.getRemotingJsonConfig()),
             this.remotingCodeDistributionHandlerSupplier.get(),
             this.connectionManageHandlerSupplier.get(),
             this.serverHandlerSupplier.get()
