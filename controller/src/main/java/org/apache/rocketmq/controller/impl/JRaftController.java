@@ -66,17 +66,16 @@ import java.util.concurrent.CompletableFuture;
 
 public class JRaftController implements Controller {
     private static final Logger log = LoggerFactory.getLogger(LoggerName.CONTROLLER_LOGGER_NAME);
+    private static final String LEARNER_SUFFIX = "/learner";
     private final RaftGroupService raftGroupService;
     private Node node;
     private final JRaftControllerStateMachine stateMachine;
-    private final ControllerConfig controllerConfig;
     private final List<BrokerLifecycleListener> brokerLifecycleListeners;
     private final Map<PeerId/* jRaft peerId */, String/* Controller RPC Server Addr */> peerIdToAddr;
     private final NettyRemotingServer remotingServer;
 
     public JRaftController(ControllerConfig controllerConfig,
         final ChannelEventListener channelEventListener) throws IOException {
-        this.controllerConfig = controllerConfig;
         this.brokerLifecycleListeners = new ArrayList<>();
 
         final NodeOptions nodeOptions = new NodeOptions();
@@ -104,24 +103,34 @@ public class JRaftController implements Controller {
 
         this.raftGroupService = new RaftGroupService(controllerConfig.getJraftConfig().getjRaftGroupId(), serverId, nodeOptions);
 
-        this.peerIdToAddr = new HashMap<>();
-        initPeerIdMap();
+        this.peerIdToAddr = parsePeerAddresses(controllerConfig.getJraftConfig().getjRaftInitConf(),
+            controllerConfig.getJraftConfig().getjRaftControllerRPCAddr());
 
         NettyServerConfig nettyServerConfig = new NettyServerConfig();
         nettyServerConfig.setListenPort(Integer.parseInt(this.peerIdToAddr.get(serverId).split(":")[1]));
         remotingServer = new NettyRemotingServer(nettyServerConfig, channelEventListener);
     }
 
-    private void initPeerIdMap() {
-        String[] peers = this.controllerConfig.getJraftConfig().getjRaftInitConf().split(",");
-        String[] rpcAddrs = this.controllerConfig.getJraftConfig().getjRaftControllerRPCAddr().split(",");
+    static Map<PeerId, String> parsePeerAddresses(String initConf, String controllerRPCAddr) {
+        String[] peers = initConf.split(",");
+        String[] rpcAddrs = controllerRPCAddr.split(",");
+        if (rpcAddrs.length < peers.length) {
+            throw new IllegalArgumentException("Missing controller RPC address for JRaft peer: " + peers[rpcAddrs.length]);
+        }
+        Map<PeerId, String> addresses = new HashMap<>();
         for (int i = 0; i < peers.length; i++) {
+            // Configuration separates learners from voters. Keep the original order for RPC addresses.
+            String address = peers[i];
+            if (address.endsWith(LEARNER_SUFFIX)) {
+                address = address.substring(0, address.length() - LEARNER_SUFFIX.length());
+            }
             PeerId peerId = new PeerId();
-            if (!peerId.parse(peers[i])) {
+            if (!peerId.parse(address)) {
                 throw new IllegalArgumentException("Fail to parse peerId:" + peers[i]);
             }
-            this.peerIdToAddr.put(peerId, rpcAddrs[i]);
+            addresses.put(peerId, rpcAddrs[i]);
         }
+        return addresses;
     }
 
     @Override
