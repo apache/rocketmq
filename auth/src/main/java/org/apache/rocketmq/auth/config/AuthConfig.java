@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 
 public class AuthConfig implements Cloneable {
 
@@ -74,6 +75,16 @@ public class AuthConfig implements Cloneable {
     private int statefulAuthorizationCacheMaxNum = 10000;
 
     private int statefulAuthorizationCacheExpiredSecond = 60;
+
+    private transient RemotingJsonConfig remotingJsonConfig;
+
+    public RemotingJsonConfig getRemotingJsonConfig() {
+        return remotingJsonConfig;
+    }
+
+    public void setRemotingJsonConfig(RemotingJsonConfig remotingJsonConfig) {
+        this.remotingJsonConfig = remotingJsonConfig;
+    }
 
     @Override
     public AuthConfig clone() {

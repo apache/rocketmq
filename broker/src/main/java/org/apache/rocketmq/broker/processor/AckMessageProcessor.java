@@ -169,7 +169,8 @@ public class AckMessageProcessor implements NettyRequestProcessor {
             }
         } else if (request.getCode() == RequestCode.BATCH_ACK_MESSAGE) {
             if (request.getBody() != null) {
-                reqBody = BatchAckMessageRequestBody.decode(request.getBody(), BatchAckMessageRequestBody.class);
+                reqBody = BatchAckMessageRequestBody.decode(
+                    request.getBody(), BatchAckMessageRequestBody.class, brokerController.getRemotingJsonConfig());
             }
             if (reqBody == null || reqBody.getAcks() == null || reqBody.getAcks().isEmpty()) {
                 response.setCode(ResponseCode.NO_MESSAGE);

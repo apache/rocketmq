@@ -22,12 +22,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.remoting.netty.NettyServerConfig;
+import org.apache.rocketmq.remoting.protocol.heartbeat.HeartbeatData;
 import org.junit.Before;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.spy;
 
@@ -52,6 +54,43 @@ public class ConfigurationTest {
         NettyServerConfig defaults = configuration.createNettyServerConfig(8080);
         assertTrue(defaults.isServerNettyWorkerGroupEnable());
         assertEquals(new NettyServerConfig().getServerSelectorThreads(), defaults.getServerSelectorThreads());
+    }
+
+    @Test
+    public void testRemotingJsonOptionsFollowConfigReplacement() throws Exception {
+        configuration.setProxyConfig(new ProxyConfig());
+        configuration.setAuthConfig(new AuthConfig());
+        NettyServerConfig server = configuration.createNettyServerConfig(8080);
+        AuthConfig auth = configuration.getAuthConfig().clone();
+        byte[] data = "{\"client_id\":\"client\"}".getBytes(StandardCharsets.UTF_8);
+        for (boolean enabled : new boolean[] {false, true, false}) {
+            ProxyConfig replacement = new ProxyConfig();
+            replacement.setRemotingJsonSupportSmartMatch(enabled);
+            configuration.setProxyConfig(replacement);
+            String expected = enabled ? "client" : null;
+            assertEquals(expected, HeartbeatData.decode(data, HeartbeatData.class, server.getRemotingJsonConfig()).getClientID());
+            assertEquals(expected, HeartbeatData.decode(data, HeartbeatData.class, auth.getRemotingJsonConfig()).getClientID());
+        }
+    }
+
+    @Test
+    public void testClearingProxyConfigResetsRemotingJsonOptions() throws Exception {
+        ProxyConfig config = new ProxyConfig();
+        config.setRemotingJsonSupportSmartMatch(true);
+        config.setRemotingJsonAllowUnQuotedFieldNames(true);
+        config.setRemotingJsonBase64StringAsByteArray(true);
+        configuration.setProxyConfig(config);
+        configuration.setAuthConfig(new AuthConfig());
+        NettyServerConfig server = configuration.createNettyServerConfig(8080);
+        AuthConfig auth = configuration.getAuthConfig().clone();
+        byte[] data = "{\"client_id\":\"client\"}".getBytes(StandardCharsets.UTF_8);
+        assertEquals("client", HeartbeatData.decode(data, HeartbeatData.class, server.getRemotingJsonConfig()).getClientID());
+        assertEquals("client", HeartbeatData.decode(data, HeartbeatData.class, auth.getRemotingJsonConfig()).getClientID());
+
+        configuration.setProxyConfig(null);
+        assertNull(configuration.getProxyConfig());
+        assertNull(HeartbeatData.decode(data, HeartbeatData.class, server.getRemotingJsonConfig()).getClientID());
+        assertNull(HeartbeatData.decode(data, HeartbeatData.class, auth.getRemotingJsonConfig()).getClientID());
     }
 
     @Test

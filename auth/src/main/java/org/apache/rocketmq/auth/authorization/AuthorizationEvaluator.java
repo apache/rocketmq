@@ -26,10 +26,12 @@ import org.apache.rocketmq.auth.authorization.factory.AuthorizationFactory;
 import org.apache.rocketmq.auth.authorization.strategy.AuthorizationStrategy;
 import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 
 public class AuthorizationEvaluator {
 
     private final AuthorizationStrategy authorizationStrategy;
+    private final RemotingJsonConfig remotingJsonConfig;
 
     public AuthorizationEvaluator(AuthConfig authConfig) {
         this(authConfig, null);
@@ -37,6 +39,7 @@ public class AuthorizationEvaluator {
 
     public AuthorizationEvaluator(AuthConfig authConfig, Supplier<?> metadataService) {
         this.authorizationStrategy = AuthorizationFactory.getStrategy(authConfig, metadataService);
+        this.remotingJsonConfig = authConfig.getRemotingJsonConfig();
     }
 
     /**
@@ -44,6 +47,7 @@ public class AuthorizationEvaluator {
      */
     AuthorizationEvaluator(AuthorizationStrategy authorizationStrategy) {
         this.authorizationStrategy = authorizationStrategy;
+        this.remotingJsonConfig = null;
     }
 
     public void evaluate(List<? extends AuthorizationContext> contexts) {
@@ -58,7 +62,7 @@ public class AuthorizationEvaluator {
             contexts.forEach(this.authorizationStrategy::evaluate);
             return;
         }
-        if (!AuthorizationCompatibility.matches(request)) {
+        if (!AuthorizationCompatibility.matches(request, remotingJsonConfig)) {
             throw new AuthorizationException("authorization context is empty.");
         }
     }

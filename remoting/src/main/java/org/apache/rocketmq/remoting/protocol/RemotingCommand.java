@@ -189,6 +189,11 @@ public class RemotingCommand {
     }
 
     public static RemotingCommand decode(final ByteBuf byteBuffer) throws RemotingCommandException {
+        return decode(byteBuffer, null);
+    }
+
+    public static RemotingCommand decode(final ByteBuf byteBuffer, RemotingJsonConfig jsonConfig)
+        throws RemotingCommandException {
         int length = byteBuffer.readableBytes();
         int oriHeaderLen = byteBuffer.readInt();
         int headerLength = getHeaderLength(oriHeaderLen);
@@ -196,7 +201,7 @@ public class RemotingCommand {
             throw new RemotingCommandException("decode error, bad header length: " + headerLength);
         }
 
-        RemotingCommand cmd = headerDecode(byteBuffer, headerLength, getProtocolType(oriHeaderLen));
+        RemotingCommand cmd = headerDecode(byteBuffer, headerLength, getProtocolType(oriHeaderLen), jsonConfig);
 
         int bodyLength = length - 4 - headerLength;
         byte[] bodyData = null;
@@ -214,12 +219,12 @@ public class RemotingCommand {
     }
 
     private static RemotingCommand headerDecode(ByteBuf byteBuffer, int len,
-        SerializeType type) throws RemotingCommandException {
+        SerializeType type, RemotingJsonConfig jsonConfig) throws RemotingCommandException {
         switch (type) {
             case JSON:
                 byte[] headerData = new byte[len];
                 byteBuffer.readBytes(headerData);
-                RemotingCommand resultJson = RemotingSerializable.decode(headerData, RemotingCommand.class);
+                RemotingCommand resultJson = RemotingSerializable.decode(headerData, RemotingCommand.class, jsonConfig);
                 resultJson.setSerializeTypeCurrentRPC(type);
                 return resultJson;
             case ROCKETMQ:
