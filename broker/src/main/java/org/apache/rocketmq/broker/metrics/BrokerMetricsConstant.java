@@ -23,6 +23,7 @@ public class BrokerMetricsConstant {
 
     public static final String GAUGE_PROCESSOR_WATERMARK = "rocketmq_processor_watermark";
     public static final String GAUGE_BROKER_PERMISSION = "rocketmq_broker_permission";
+    public static final String GAUGE_BROKER_EFFECTIVE_PERMISSION = "rocketmq_broker_effective_permission";
     public static final String GAUGE_TOPIC_NUM = "rocketmq_topic_number";
     public static final String GAUGE_CONSUMER_GROUP_NUM = "rocketmq_consumer_group_number";
     public static final String GAUGE_LMQ_NUM = "rocketmq_lmq_number";

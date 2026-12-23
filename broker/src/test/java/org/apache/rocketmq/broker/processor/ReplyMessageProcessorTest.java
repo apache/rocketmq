@@ -58,6 +58,8 @@ import org.mockito.junit.MockitoJUnitRunner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -92,6 +94,16 @@ public class ReplyMessageProcessorTest {
         when(mockChannel.remoteAddress()).thenReturn(new InetSocketAddress(1024));
         when(handlerContext.channel()).thenReturn(mockChannel);
         replyMessageProcessor = new ReplyMessageProcessor(brokerController);
+    }
+
+    @Test
+    public void testOfflineSlaveRejectsBeforeReplyDelivery() throws Exception {
+        when(brokerController.rejectSendForSlaveOffline()).thenReturn(true);
+        RemotingCommand request = createSendMessageRequestHeaderCommand(RequestCode.SEND_REPLY_MESSAGE);
+        RemotingCommand response = replyMessageProcessor.processRequest(handlerContext, request);
+        assertThat(response.getCode()).isEqualTo(ResponseCode.SERVICE_NOT_AVAILABLE);
+        verify(broker2Client, never()).callClient(any(), any(RemotingCommand.class));
+        verify(messageStore, never()).putMessage(any());
     }
 
     @Test

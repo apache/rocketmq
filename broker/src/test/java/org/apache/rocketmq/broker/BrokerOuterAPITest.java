@@ -27,9 +27,12 @@ import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import io.netty.channel.DefaultChannelPromise;
@@ -42,6 +45,7 @@ import org.apache.rocketmq.client.consumer.PullStatus;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.BrokerIdentity;
 import org.apache.rocketmq.common.MixAll;
+import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.remoting.InvokeCallback;
@@ -207,6 +211,53 @@ public class BrokerOuterAPITest {
             new BrokerIdentity());
 
         assertTrue(registerBrokerResultList.size() > 0);
+    }
+
+    @Test
+    public void testRegisterToFixedRouteRefreshTargets() throws Exception {
+        init();
+        brokerOuterAPI.start();
+        try {
+            RemotingCommand response = RemotingCommand.createResponseCommand(RegisterBrokerResponseHeader.class);
+            response.setCode(ResponseCode.SUCCESS);
+            when(nettyRemotingClient.getAvailableNameSrvList()).thenReturn(Lists.newArrayList(nameserver1, nameserver2));
+            when(nettyRemotingClient.invokeSync(anyString(), any(RemotingCommand.class), anyLong())).thenReturn(response);
+            List<RegisterBrokerResult> results = brokerOuterAPI.registerBrokerAll(clusterName, brokerAddr,
+                brokerName, brokerId, "haServerAddr", new TopicConfigSerializeWrapper(), Collections.emptyList(),
+                false, timeOut, false, false, null, new BrokerIdentity(),
+                new HashSet<>(Lists.newArrayList(nameserver2, nameserver3)));
+            assertEquals(1, results.size());
+            Mockito.verify(nettyRemotingClient).invokeSync(ArgumentMatchers.eq(nameserver2), any(RemotingCommand.class), anyLong());
+        } finally {
+            brokerOuterAPI.shutdown();
+        }
+    }
+
+    @Test
+    public void testExpiredRefreshCannotPublishFromExecutorQueue() throws Exception {
+        init();
+        when(nettyRemotingClient.getAvailableNameSrvList()).thenReturn(Collections.singletonList(nameserver1));
+        when(nettyRemotingClient.getNameServerAddressList()).thenReturn(Collections.singletonList(nameserver1));
+        ThreadPoolExecutor executor = (ThreadPoolExecutor) brokerOuterAPI.getBrokerOuterExecutor();
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            for (int i = 0; i < executor.getCorePoolSize(); i++) {
+                executor.submit(() -> {
+                    release.await();
+                    return null;
+                });
+            }
+            List<RegisterBrokerResult> results = brokerOuterAPI.registerBrokerAll(clusterName, brokerAddr,
+                brokerName, brokerId, "haServerAddr", new TopicConfigSerializeWrapper(), Collections.emptyList(),
+                false, 10, false, false, null, new BrokerIdentity(), Collections.singleton(nameserver1));
+            assertTrue(results.isEmpty());
+            brokerOuterAPI.registerSingleTopicAll(brokerName, new TopicConfig("test"), 10, true);
+        } finally {
+            release.countDown();
+            brokerOuterAPI.shutdown();
+        }
+        assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        Mockito.verify(nettyRemotingClient, Mockito.never()).invokeSync(anyString(), any(RemotingCommand.class), anyLong());
     }
 
     @Test

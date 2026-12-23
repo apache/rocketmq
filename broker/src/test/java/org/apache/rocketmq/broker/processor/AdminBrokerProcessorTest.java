@@ -996,6 +996,18 @@ public class AdminBrokerProcessorTest {
     }
 
     @Test
+    public void testWriteProtectionRequiresRestart() throws Exception {
+        brokerController.getBrokerConfig().setAutoDisableWriteWhenSlaveOffline(true);
+        AdminBrokerProcessor processor = new AdminBrokerProcessor(brokerController);
+        for (String change : new String[] {"autoDisableWriteWhenSlaveOffline=false", "slaveOfflineTimeoutMs=0",
+            "inSyncReplicas=1", "totalReplicas=3", "brokerRole=ASYNC_MASTER", "enableControllerMode=true"}) {
+            RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.UPDATE_BROKER_CONFIG, null);
+            request.setBody(change.getBytes(StandardCharsets.UTF_8));
+            assertThat(processor.processRequest(handlerContext, request).getCode()).isEqualTo(ResponseCode.NO_PERMISSION);
+        }
+    }
+
+    @Test
     public void testProcessRequest_UpdateConfigPath() throws RemotingCommandException {
         final RemotingCommand updateConfigRequest = RemotingCommand.createRequestCommand(RequestCode.UPDATE_BROKER_CONFIG, null);
         Properties properties = new Properties();

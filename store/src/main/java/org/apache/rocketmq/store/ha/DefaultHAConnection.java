@@ -93,6 +93,8 @@ public class DefaultHAConnection implements HAConnection {
     }
 
     public void close() {
+        // The socket threads may still be blocked in select when a connection is closed explicitly.
+        this.currentState = HAConnectionState.SHUTDOWN;
         if (this.socketChannel != null) {
             try {
                 this.socketChannel.close();

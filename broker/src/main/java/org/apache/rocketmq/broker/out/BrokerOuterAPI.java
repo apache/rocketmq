@@ -22,6 +22,7 @@ import java.net.InetAddress;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -502,9 +503,36 @@ public class BrokerOuterAPI {
         final boolean compressed,
         final Long heartbeatTimeoutMillis,
         final BrokerIdentity brokerIdentity) {
+        return registerBrokerAll(clusterName, brokerAddr, brokerName, brokerId, haServerAddr, topicConfigWrapper,
+            filterServerList, oneway, timeoutMills, enableActingMaster, compressed, heartbeatTimeoutMillis,
+            brokerIdentity, null);
+    }
 
+    /** Use the same distinct targets for every split of a route refresh, even during NameServer discovery. */
+    public List<RegisterBrokerResult> registerBrokerAll(
+        final String clusterName,
+        final String brokerAddr,
+        final String brokerName,
+        final long brokerId,
+        final String haServerAddr,
+        final TopicConfigSerializeWrapper topicConfigWrapper,
+        final List<String> filterServerList,
+        final boolean oneway,
+        final int timeoutMills,
+        final boolean enableActingMaster,
+        final boolean compressed,
+        final Long heartbeatTimeoutMillis,
+        final BrokerIdentity brokerIdentity,
+        final Set<String> targets) {
         final List<RegisterBrokerResult> registerBrokerResultList = new CopyOnWriteArrayList<>();
-        List<String> nameServerAddressList = this.remotingClient.getAvailableNameSrvList();
+        List<String> available = this.remotingClient.getAvailableNameSrvList();
+        List<String> nameServerAddressList = available;
+        if (targets != null && available != null) {
+            // Discovery can change between splits. Do not send to retired targets or block every
+            // split on an unavailable server. A missing response keeps the full refresh pending.
+            nameServerAddressList = new ArrayList<>(targets);
+            nameServerAddressList.retainAll(available);
+        }
         if (nameServerAddressList != null && nameServerAddressList.size() > 0) {
 
             final RegisterBrokerRequestHeader requestHeader = new RegisterBrokerRequestHeader();
@@ -526,12 +554,17 @@ public class BrokerOuterAPI {
             final int bodyCrc32 = UtilAll.crc32(body);
             requestHeader.setBodyCrc32(bodyCrc32);
             final CountDownLatch countDownLatch = new CountDownLatch(nameServerAddressList.size());
+            final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMills);
             for (final String namesrvAddr : nameServerAddressList) {
                 brokerOuterExecutor.execute(new Runnable() {
                     @Override
                     public void run() {
                         try {
-                            RegisterBrokerResult result = registerBroker(namesrvAddr, oneway, timeoutMills, requestHeader, body);
+                            int rpcTimeout = targets == null ? timeoutMills : remainingRegistrationTime(deadline);
+                            if (targets != null && rpcTimeout == 0) {
+                                return;
+                            }
+                            RegisterBrokerResult result = registerBroker(namesrvAddr, oneway, rpcTimeout, requestHeader, body);
                             if (result != null) {
                                 registerBrokerResultList.add(result);
                             }
@@ -549,12 +582,25 @@ public class BrokerOuterAPI {
             try {
                 if (!countDownLatch.await(timeoutMills, TimeUnit.MILLISECONDS)) {
                     LOGGER.warn("Registration to one or more name servers does NOT complete within deadline. Timeout threshold: {}ms", timeoutMills);
+                    if (targets != null) {
+                        return Collections.emptyList();
+                    }
                 }
-            } catch (InterruptedException ignore) {
+            } catch (InterruptedException e) {
+                if (targets != null) {
+                    Thread.currentThread().interrupt();
+                    return Collections.emptyList();
+                }
             }
         }
 
         return registerBrokerResultList;
+    }
+
+    // A registration queued behind other RPCs must not publish a stale permission after its caller timed out.
+    private static int remainingRegistrationTime(long deadline) {
+        long remaining = deadline - System.nanoTime();
+        return remaining <= 0 ? 0 : (int) Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining));
     }
 
     private RegisterBrokerResult registerBroker(
@@ -651,6 +697,11 @@ public class BrokerOuterAPI {
         final String brokerName,
         final TopicConfig topicConfig,
         final int timeoutMills) {
+        registerSingleTopicAll(brokerName, topicConfig, timeoutMills, false);
+    }
+
+    public void registerSingleTopicAll(final String brokerName, final TopicConfig topicConfig,
+        final int timeoutMills, final boolean expireQueuedRegistration) {
         String topic = topicConfig.getTopicName();
         RegisterTopicRequestHeader requestHeader = new RegisterTopicRequestHeader();
         requestHeader.setTopic(topic);
@@ -669,7 +720,11 @@ public class BrokerOuterAPI {
         final byte[] topicRouteBody = topicRouteData.encode();
 
         List<String> nameServerAddressList = this.remotingClient.getNameServerAddressList();
+        if (nameServerAddressList == null || nameServerAddressList.isEmpty()) {
+            return;
+        }
         final CountDownLatch countDownLatch = new CountDownLatch(nameServerAddressList.size());
+        final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMills);
         for (final String namesrvAddr : nameServerAddressList) {
             RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.REGISTER_TOPIC_IN_NAMESRV, requestHeader);
             request.setBody(topicRouteBody);
@@ -677,7 +732,11 @@ public class BrokerOuterAPI {
             try {
                 brokerOuterExecutor.execute(() -> {
                     try {
-                        RemotingCommand response = BrokerOuterAPI.this.remotingClient.invokeSync(namesrvAddr, request, timeoutMills);
+                        int rpcTimeout = expireQueuedRegistration ? remainingRegistrationTime(deadline) : timeoutMills;
+                        if (expireQueuedRegistration && rpcTimeout == 0) {
+                            return;
+                        }
+                        RemotingCommand response = BrokerOuterAPI.this.remotingClient.invokeSync(namesrvAddr, request, rpcTimeout);
                         assert response != null;
                         LOGGER.info("Register single topic {} to broker {} with response code {}", topic, brokerName, response.getCode());
                     } catch (Exception e) {

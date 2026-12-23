@@ -87,6 +87,7 @@ import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.COUNTER_T
 import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.GAUGE_TOPIC_NUM;
 import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.GAUGE_CONSUMER_GROUP_NUM;
 import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.GAUGE_BROKER_PERMISSION;
+import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.GAUGE_BROKER_EFFECTIVE_PERMISSION;
 import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.GAUGE_CONSUMER_CONNECTIONS;
 import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.GAUGE_CONSUMER_INFLIGHT_MESSAGES;
 import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.GAUGE_CONSUMER_LAG_LATENCY;
@@ -138,6 +139,7 @@ public class BrokerMetricsManager {
     // broker stats metrics
     private ObservableLongGauge processorWatermark = new NopObservableLongGauge();
     private ObservableLongGauge brokerPermission = new NopObservableLongGauge();
+    private ObservableLongGauge effectiveBrokerPermission = new NopObservableLongGauge();
     private ObservableLongGauge topicNum = new NopObservableLongGauge();
     private ObservableLongGauge consumerGroupNum = new NopObservableLongGauge();
     private ObservableLongGauge lmqNum = new NopObservableLongGauge();
@@ -595,6 +597,13 @@ public class BrokerMetricsManager {
             .setDescription("Broker permission")
             .ofLongs()
             .buildWithCallback(measurement -> measurement.record(brokerConfig.getBrokerPermission(), newAttributesBuilder().build()));
+
+        if (brokerConfig.isAutoDisableWriteWhenSlaveOffline()) {
+            effectiveBrokerPermission = brokerMeter.gaugeBuilder(GAUGE_BROKER_EFFECTIVE_PERMISSION)
+                .setDescription("Broker route permission after HA write protection")
+                .ofLongs()
+                .buildWithCallback(measurement -> measurement.record(brokerController.getEffectiveBrokerPermission(), newAttributesBuilder().build()));
+        }
 
         topicNum = brokerMeter.gaugeBuilder(GAUGE_TOPIC_NUM)
             .setDescription("Active topic number")

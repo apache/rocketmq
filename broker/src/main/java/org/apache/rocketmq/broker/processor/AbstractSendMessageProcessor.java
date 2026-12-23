@@ -464,6 +464,12 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
     protected RemotingCommand msgCheck(final ChannelHandlerContext ctx,
         final SendMessageRequestHeader requestHeader, final RemotingCommand request,
         final RemotingCommand response) {
+        if (this.brokerController.rejectSendForSlaveOffline()) {
+            response.setCode(ResponseCode.SERVICE_NOT_AVAILABLE);
+            response.setRemark("The synchronous master is not accepting sends until its slave has caught up.");
+            return response;
+        }
+
         if (!PermName.isWriteable(this.brokerController.getBrokerConfig().getBrokerPermission())
             && this.brokerController.getTopicConfigManager().isOrderTopic(requestHeader.getTopic())) {
             response.setCode(ResponseCode.NO_PERMISSION);

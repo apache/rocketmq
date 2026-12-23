@@ -64,6 +64,38 @@ private int calcNeedAckNums(int inSyncReplicas) {
 
 When enableAutoInSyncReplicas=true, the adaptive downgrade mode is enabled. When the number of surviving replicas in the replica group decreases or the height difference between the Master and the Slave Commitlog is too large, automatic downgrade will be performed, with a minimum of minInSyncReplicas replicas. For example, in two replicas, if totalReplicas=2, InSyncReplicas=2, minInSyncReplicas=1, and enableAutoInSyncReplicas=true are set, under normal circumstances, the two replicas will be in synchronous replication. When the Slave goes offline or hangs, adaptive downgrade will be performed, and the producer only needs to send to the master to succeed.
 
+## Protecting a traditional synchronous master when its slave is offline
+
+For a traditional two-replica group, the master can reject **new producer sends** instead of continuing to append messages that may time out waiting for a slave ACK. Unlike adaptive degradation, this option never reduces the required ACK count. Set the following on the master only:
+
+```properties
+brokerRole=SYNC_MASTER
+brokerId=0
+totalReplicas=2
+inSyncReplicas=2
+autoDisableWriteWhenSlaveOffline=true
+slaveOfflineTimeoutMs=5000
+```
+
+`autoDisableWriteWhenSlaveOffline` defaults to `false`. The two new settings require a restart. Enabling protection requires the default HA service, one master and one slave, and both replicas in the ACK count. It is not supported with Controller, DLedger, Slave Acting Master or duplication. Setting `SYNC_MASTER` alone does not require a slave ACK.
+
+| State | New producer sends | Write permission advertised to NameServer |
+| --- | --- | --- |
+| `WAITING_FOR_SLAVE` | Rejected | Removed on startup until the slave reports a caught-up offset |
+| `WRITABLE` | Normal processing | Current broker and topic permissions |
+| `OFFLINE_PENDING` | Rejected | Unchanged during the grace period |
+| `READ_ONLY` | Rejected | Removed until the slave catches up |
+
+The master rejects new sends with `SERVICE_NOT_AVAILABLE` as soon as it detects the loss of its ready slave, even for pinned queues or stale routes. `slaveOfflineTimeoutMs` (default `5000`, minimum `0`) delays **only route withdrawal**. Zero requests immediate withdrawal. The timer starts at detection, not at the physical network failure. HA housekeeping, the one-second state check, NameServer registration and client cache refresh can add latency. `slaveTimeout` still controls ACK waits for admitted messages.
+
+Reconnecting alone does not reset the timer. The current connection must report an ACK covering the master's sampled CommitLog end. Normal replication lag on an established, ready connection does not trigger protection. Recovery reapplies the latest broker and topic permissions; a temporary NameServer-only `wipeWritePerm` is not a persistent policy.
+
+Existing read permissions are retained. Ordinary producers can select another writable group after refreshing routes. If this is the only group, there is no writable destination. Explicit queues, legacy ordered routes and static topics do not necessarily redirect. One-way sends have no rejection response.
+
+This is not a storage freeze. Consumer send-back, POP acknowledgments, scheduled delivery and completion of existing transactions retain their existing behavior. Requests already admitted before failure detection can still append and time out. Applications must still handle ambiguous send outcomes.
+
+Check `mqadmin brokerStatus` for `slaveWriteProtectionState`, `slaveWriteProtectionReason`, `slaveOfflineDurationMs`, `slaveAckOffset`, `slaveCatchUpTargetOffset`, `slaveWriteProtectionRejectedTotal`, `effectiveBrokerPermission` and `slaveWriteProtectionRegistrationPending`. With broker stats metrics enabled, compare `rocketmq_broker_effective_permission` with `rocketmq_broker_permission`. To roll back, set `autoDisableWriteWhenSlaveOffline=false`, restart the master and verify the route on each NameServer. Keep the existing ACK settings.
+
 ## Compatibility
 
 To ensure backward compatibility, users need to set the correct parameters. For example, if the user's original cluster is a two-replica synchronous replication and no parameters are modified, when upgrading to the RocketMQ 5 version, due to the default totalReplicas and inSyncReplicas both being 1, it will downgrade to asynchronous replication. If you want to maintain the same behavior as before, you need to set both totalReplicas and inSyncReplicas to 2.
