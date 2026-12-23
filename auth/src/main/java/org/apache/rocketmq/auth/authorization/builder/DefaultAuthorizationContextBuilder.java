@@ -72,6 +72,7 @@ import org.apache.rocketmq.remoting.annotation.CFNotNull;
 import org.apache.rocketmq.remoting.common.RemotingHelper;
 import org.apache.rocketmq.remoting.protocol.NamespaceUtil;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 import org.apache.rocketmq.remoting.protocol.RemotingSerializable;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
 import org.apache.rocketmq.remoting.protocol.RequestHeaderRegistry;
@@ -339,7 +340,8 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, topic, Arrays.asList(Action.SUB, Action.GET), sourceIp));
                     break;
                 case RequestCode.HEART_BEAT:
-                    HeartbeatData heartbeatData = decodeRequiredBody(command, HeartbeatData.class, "heartbeat");
+                    HeartbeatData heartbeatData = decodeRequiredBody(command, HeartbeatData.class, "heartbeat",
+                        authConfig.getRemotingJsonConfig());
                     for (ConsumerData data : heartbeatData.getConsumerDataSet()) {
                         if (data == null) {
                             throw new AuthorizationException("consumer data is null.");
@@ -407,7 +409,8 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, group, Arrays.asList(Action.SUB, Action.UPDATE), sourceIp));
                     break;
                 case RequestCode.LOCK_BATCH_MQ:
-                    LockBatchRequestBody lockBatchRequestBody = LockBatchRequestBody.decode(command.getBody(), LockBatchRequestBody.class);
+                    LockBatchRequestBody lockBatchRequestBody = LockBatchRequestBody.decode(
+                        command.getBody(), LockBatchRequestBody.class, authConfig.getRemotingJsonConfig());
                     group = Resource.ofGroup(requireResource(
                         lockBatchRequestBody.getConsumerGroup(), "consumer group"));
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
@@ -424,7 +427,7 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     break;
                 case RequestCode.UNLOCK_BATCH_MQ:
                     UnlockBatchRequestBody unlockBatchRequestBody = UnlockBatchRequestBody.decode(
-                        command.getBody(), UnlockBatchRequestBody.class);
+                        command.getBody(), UnlockBatchRequestBody.class, authConfig.getRemotingJsonConfig());
                     group = Resource.ofGroup(requireResource(
                         unlockBatchRequestBody.getConsumerGroup(), "consumer group"));
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
@@ -621,10 +624,15 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
     }
 
     private static <T> T decodeRequiredBody(RemotingCommand command, Class<T> bodyClass, String bodyName) {
+        return decodeRequiredBody(command, bodyClass, bodyName, null);
+    }
+
+    private static <T> T decodeRequiredBody(RemotingCommand command, Class<T> bodyClass, String bodyName,
+        RemotingJsonConfig jsonConfig) {
         if (command.getBody() == null || command.getBody().length == 0) {
             throw new AuthorizationException(bodyName + " is null.");
         }
-        T body = RemotingSerializable.decode(command.getBody(), bodyClass);
+        T body = RemotingSerializable.decode(command.getBody(), bodyClass, jsonConfig);
         if (body == null) {
             throw new AuthorizationException(bodyName + " is null.");
         }

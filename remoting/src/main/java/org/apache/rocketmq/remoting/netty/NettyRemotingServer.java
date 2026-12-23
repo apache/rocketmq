@@ -298,7 +298,7 @@ public class NettyRemotingServer extends NettyRemotingAbstract implements Remoti
                 HANDSHAKE_HANDLER_NAME, new HandshakeHandler())
             .addLast(getDefaultEventExecutorGroup(),
                 encoder,
-                new NettyDecoder(),
+                new NettyDecoder(nettyServerConfig),
                 distributionHandler,
                 new IdleStateHandler(0, 0,
                     nettyServerConfig.getServerChannelMaxIdleTimeSeconds()),

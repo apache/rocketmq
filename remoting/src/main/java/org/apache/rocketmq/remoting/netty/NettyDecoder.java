@@ -32,8 +32,15 @@ public class NettyDecoder extends LengthFieldBasedFrameDecoder {
     private static final int FRAME_MAX_LENGTH =
         Integer.parseInt(System.getProperty("com.rocketmq.remoting.frameMaxLength", "16777216"));
 
+    private final NettyServerConfig serverConfig;
+
     public NettyDecoder() {
+        this(null);
+    }
+
+    public NettyDecoder(NettyServerConfig serverConfig) {
         super(FRAME_MAX_LENGTH, 0, 4, 0, 4);
+        this.serverConfig = serverConfig;
     }
 
     @Override
@@ -45,7 +52,8 @@ public class NettyDecoder extends LengthFieldBasedFrameDecoder {
             if (null == frame) {
                 return null;
             }
-            RemotingCommand cmd = RemotingCommand.decode(frame);
+            RemotingCommand cmd = RemotingCommand.decode(frame,
+                serverConfig == null ? null : serverConfig.getRemotingJsonConfig());
             cmd.setProcessTimer(timer);
             return cmd;
         } catch (Exception e) {

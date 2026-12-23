@@ -32,11 +32,13 @@ import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.remoting.netty.NettyServerConfig;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 
 public class Configuration {
     private final static Logger log = LoggerFactory.getLogger(LoggerName.PROXY_LOGGER_NAME);
     private final AtomicReference<ProxyConfig> proxyConfigReference = new AtomicReference<>();
     private final AtomicReference<AuthConfig> authConfigReference = new AtomicReference<>();
+    private final RemotingJsonConfig remotingJsonConfig = new RemotingJsonConfig();
     private volatile NettyServerConfig nettyServerConfig = new NettyServerConfig();
     public static final String CONFIG_PATH_PROPERTY = "com.rocketmq.proxy.configPath";
 
@@ -61,6 +63,7 @@ public class Configuration {
     public NettyServerConfig createNettyServerConfig(int listenPort) throws CloneNotSupportedException {
         NettyServerConfig config = (NettyServerConfig) nettyServerConfig.clone();
         config.setListenPort(listenPort);
+        config.setRemotingJsonConfig(remotingJsonConfig);
         return config;
     }
 
@@ -99,7 +102,13 @@ public class Configuration {
     }
 
     public void setProxyConfig(ProxyConfig proxyConfig) {
+        remotingJsonConfig.update(proxyConfig.isRemotingJsonSupportSmartMatch(),
+            proxyConfig.isRemotingJsonAllowUnQuotedFieldNames(), proxyConfig.isRemotingJsonBase64StringAsByteArray());
         proxyConfigReference.set(proxyConfig);
+    }
+
+    public RemotingJsonConfig getRemotingJsonConfig() {
+        return remotingJsonConfig;
     }
 
     public AuthConfig getAuthConfig() {
@@ -107,6 +116,9 @@ public class Configuration {
     }
 
     public void setAuthConfig(AuthConfig authConfig) {
+        if (authConfig != null) {
+            authConfig.setRemotingJsonConfig(remotingJsonConfig);
+        }
         authConfigReference.set(authConfig);
     }
 }

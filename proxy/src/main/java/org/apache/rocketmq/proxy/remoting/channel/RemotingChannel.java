@@ -160,7 +160,8 @@ public class RemotingChannel extends ProxyChannel implements RemoteChannelConver
             this.remotingProxyOutClient.invokeToClient(this.parent(), request, DEFAULT_MQ_CLIENT_TIMEOUT)
                 .thenAccept(response -> {
                     if (response.getCode() == ResponseCode.SUCCESS) {
-                        ConsumerRunningInfo consumerRunningInfo = ConsumerRunningInfo.decode(response.getBody(), ConsumerRunningInfo.class);
+                        ConsumerRunningInfo consumerRunningInfo = ConsumerRunningInfo.decode(
+                            response.getBody(), ConsumerRunningInfo.class, ConfigurationManager.getRemotingJsonConfig());
                         responseFuture.complete(new ProxyRelayResult<>(ResponseCode.SUCCESS, "", consumerRunningInfo));
                     } else {
                         String errMsg = String.format("get consumer running info failed, code:%s remark:%s", response.getCode(), response.getRemark());

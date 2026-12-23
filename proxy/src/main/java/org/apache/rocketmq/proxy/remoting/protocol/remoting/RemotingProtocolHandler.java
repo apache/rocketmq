@@ -24,6 +24,7 @@ import org.apache.rocketmq.proxy.remoting.protocol.ProtocolHandler;
 import org.apache.rocketmq.remoting.netty.NettyDecoder;
 import org.apache.rocketmq.remoting.netty.NettyEncoder;
 import org.apache.rocketmq.remoting.netty.NettyRemotingServer;
+import org.apache.rocketmq.remoting.netty.NettyServerConfig;
 import org.apache.rocketmq.remoting.netty.RemotingCodeDistributionHandler;
 
 public class RemotingProtocolHandler implements ProtocolHandler {
@@ -32,11 +33,21 @@ public class RemotingProtocolHandler implements ProtocolHandler {
     private final Supplier<RemotingCodeDistributionHandler> remotingCodeDistributionHandlerSupplier;
     private final Supplier<NettyRemotingServer.NettyConnectManageHandler> connectionManageHandlerSupplier;
     private final Supplier<NettyRemotingServer.NettyServerHandler> serverHandlerSupplier;
+    private final NettyServerConfig serverConfig;
 
     public RemotingProtocolHandler(Supplier<NettyEncoder> encoderSupplier,
         Supplier<RemotingCodeDistributionHandler> remotingCodeDistributionHandlerSupplier,
         Supplier<NettyRemotingServer.NettyConnectManageHandler> connectionManageHandlerSupplier,
         Supplier<NettyRemotingServer.NettyServerHandler> serverHandlerSupplier) {
+        this(encoderSupplier, remotingCodeDistributionHandlerSupplier, connectionManageHandlerSupplier,
+            serverHandlerSupplier, null);
+    }
+
+    public RemotingProtocolHandler(Supplier<NettyEncoder> encoderSupplier,
+        Supplier<RemotingCodeDistributionHandler> remotingCodeDistributionHandlerSupplier,
+        Supplier<NettyRemotingServer.NettyConnectManageHandler> connectionManageHandlerSupplier,
+        Supplier<NettyRemotingServer.NettyServerHandler> serverHandlerSupplier, NettyServerConfig serverConfig) {
+        this.serverConfig = serverConfig;
         this.encoderSupplier = encoderSupplier;
         this.remotingCodeDistributionHandlerSupplier = remotingCodeDistributionHandlerSupplier;
         this.connectionManageHandlerSupplier = connectionManageHandlerSupplier;
@@ -52,7 +63,7 @@ public class RemotingProtocolHandler implements ProtocolHandler {
     public void config(ChannelHandlerContext ctx, ByteBuf msg) {
         ctx.pipeline().addLast(
             this.encoderSupplier.get(),
-            new NettyDecoder(),
+            new NettyDecoder(serverConfig),
             this.remotingCodeDistributionHandlerSupplier.get(),
             this.connectionManageHandlerSupplier.get(),
             this.serverHandlerSupplier.get()

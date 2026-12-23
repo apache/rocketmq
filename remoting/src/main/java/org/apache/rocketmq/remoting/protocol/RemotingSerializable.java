@@ -17,6 +17,7 @@
 package org.apache.rocketmq.remoting.protocol;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
 
 import java.nio.charset.Charset;
@@ -45,6 +46,14 @@ public abstract class RemotingSerializable {
             return null;
         }
         return JSON.parseObject(data, classOfT);
+    }
+
+    public static <T> T decode(final byte[] data, Class<T> classOfT, RemotingJsonConfig config) {
+        JSONReader.Feature[] features = config == null ? null : config.features();
+        if (features == null || features.length == 0) {
+            return decode(data, classOfT);
+        }
+        return data == null ? null : JSON.parseObject(data, classOfT, features);
     }
 
     public static <T> List<T> decodeList(final byte[] data, Class<T> classOfT) {

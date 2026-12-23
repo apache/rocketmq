@@ -16,6 +16,8 @@
  */
 package org.apache.rocketmq.remoting.netty;
 
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
+
 public class NettyServerConfig implements Cloneable {
 
     /**
@@ -50,6 +52,16 @@ public class NettyServerConfig implements Cloneable {
      * --host=x86_64-linux-gnu \ --build=x86_64-pc-linux-gnu \ --without-gd
      */
     private boolean useEpollNativeSelector = false;
+
+    private transient RemotingJsonConfig remotingJsonConfig;
+
+    public RemotingJsonConfig getRemotingJsonConfig() {
+        return remotingJsonConfig;
+    }
+
+    public void setRemotingJsonConfig(RemotingJsonConfig remotingJsonConfig) {
+        this.remotingJsonConfig = remotingJsonConfig;
+    }
 
     public String getBindAddress() {
         return bindAddress;

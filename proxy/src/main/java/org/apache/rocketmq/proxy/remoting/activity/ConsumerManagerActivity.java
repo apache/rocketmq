@@ -40,6 +40,7 @@ import org.apache.rocketmq.remoting.protocol.header.GetConsumerListByGroupReques
 import org.apache.rocketmq.remoting.protocol.header.GetConsumerListByGroupResponseBody;
 import org.apache.rocketmq.remoting.protocol.header.GetConsumerListByGroupResponseHeader;
 import org.apache.rocketmq.proxy.common.ProxyContext;
+import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.processor.MessagingProcessor;
 import org.apache.rocketmq.proxy.remoting.pipeline.RequestPipeline;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
@@ -132,7 +133,8 @@ public class ConsumerManagerActivity extends AbstractRemotingActivity {
     protected RemotingCommand lockBatchMQ(ChannelHandlerContext ctx, RemotingCommand request,
         ProxyContext context) throws Exception {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
-        LockBatchRequestBody requestBody = LockBatchRequestBody.decode(request.getBody(), LockBatchRequestBody.class);
+        LockBatchRequestBody requestBody = LockBatchRequestBody.decode(
+            request.getBody(), LockBatchRequestBody.class, ConfigurationManager.getRemotingJsonConfig());
         Set<MessageQueue> mqSet = requestBody.getMqSet();
         if (mqSet.isEmpty()) {
             response.setBody(requestBody.encode());
@@ -153,7 +155,8 @@ public class ConsumerManagerActivity extends AbstractRemotingActivity {
     protected RemotingCommand unlockBatchMQ(ChannelHandlerContext ctx, RemotingCommand request,
         ProxyContext context) throws Exception {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
-        UnlockBatchRequestBody requestBody = UnlockBatchRequestBody.decode(request.getBody(), UnlockBatchRequestBody.class);
+        UnlockBatchRequestBody requestBody = UnlockBatchRequestBody.decode(
+            request.getBody(), UnlockBatchRequestBody.class, ConfigurationManager.getRemotingJsonConfig());
         Set<MessageQueue> mqSet = requestBody.getMqSet();
         if (mqSet.isEmpty()) {
             response.setBody(requestBody.encode());
