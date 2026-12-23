@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.UtilAll;
@@ -38,7 +39,9 @@ import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageExtBrokerInner;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
+import org.apache.rocketmq.store.logfile.MappedFile;
 import org.apache.rocketmq.store.queue.ConsumeQueueInterface;
+import org.apache.rocketmq.store.queue.ConsumeQueueStore;
 import org.apache.rocketmq.store.queue.CqUnit;
 import org.apache.rocketmq.store.queue.ReferredIterator;
 import org.apache.rocketmq.store.stats.BrokerStatsManager;
@@ -774,5 +777,87 @@ public class ConsumeQueueTest {
             }
             FileUtils.deleteQuietly(tmpDir);
         }
+    }
+
+    private ConsumeQueue mockConsumeQueueForAppend(MappedFileQueue mappedFileQueue,
+        MessageStoreConfig storeConfig) throws IllegalAccessException {
+        DefaultMessageStore messageStore = Mockito.mock(DefaultMessageStore.class);
+        Mockito.when(messageStore.getMessageStoreConfig()).thenReturn(storeConfig);
+        MessageStoreStateMachine stateMachine = Mockito.mock(MessageStoreStateMachine.class);
+        Mockito.when(stateMachine.getCurrentState())
+            .thenReturn(MessageStoreStateMachine.MessageStoreState.RECOVER_COMMITLOG_OK);
+        Mockito.when(messageStore.getStateMachine()).thenReturn(stateMachine);
+        Mockito.when(messageStore.getRunningFlags()).thenReturn(new RunningFlags());
+        Mockito.when(messageStore.getStoreCheckpoint()).thenReturn(Mockito.mock(StoreCheckpoint.class));
+        ConsumeQueue consumeQueue = new ConsumeQueue(TOPIC, QUEUE_ID, STORE_PATH, CQ_FILE_SIZE,
+            messageStore, Mockito.mock(ConsumeQueueStore.class));
+        FieldUtils.writeField(consumeQueue, "mappedFileQueue", mappedFileQueue, true);
+        return consumeQueue;
+    }
+
+    @Test
+    public void testPutMessagePositionInfoShouldNotAdvanceMaxPhysicOffsetWhenAppendFails() throws Exception {
+        MappedFileQueue mappedFileQueue = Mockito.mock(MappedFileQueue.class);
+        MappedFile mappedFile = Mockito.mock(MappedFile.class);
+        Mockito.when(mappedFileQueue.getLastMappedFile(Mockito.anyLong())).thenReturn(mappedFile);
+        Mockito.when(mappedFile.hold()).thenReturn(true);
+        Mockito.when(mappedFile.appendMessage(Mockito.any(byte[].class))).thenReturn(false, true);
+
+        MessageStoreConfig storeConfig = new MessageStoreConfig();
+        storeConfig.setEnableConsumeQueueExt(false);
+        storeConfig.setPutConsumeQueueDataByFileChannel(false);
+        ConsumeQueue consumeQueue = mockConsumeQueueForAppend(mappedFileQueue, storeConfig);
+
+        Method method = ConsumeQueue.class.getDeclaredMethod("putMessagePositionInfo",
+            long.class, int.class, long.class, long.class);
+        method.setAccessible(true);
+
+        Assert.assertFalse((Boolean) method.invoke(consumeQueue, 1000L, 100, 0L, 0L));
+        Assert.assertEquals(-1L, consumeQueue.getMaxPhysicOffset());
+
+        Assert.assertTrue((Boolean) method.invoke(consumeQueue, 1000L, 100, 0L, 0L));
+        Assert.assertEquals(1100L, consumeQueue.getMaxPhysicOffset());
+        Mockito.verify(mappedFile, Mockito.times(2)).appendMessage(Mockito.any(byte[].class));
+    }
+
+    @Test
+    public void testPutMessagePositionInfoShouldNotAdvanceMaxPhysicOffsetWhenFileChannelAppendFails() throws Exception {
+        MappedFileQueue mappedFileQueue = Mockito.mock(MappedFileQueue.class);
+        MappedFile mappedFile = Mockito.mock(MappedFile.class);
+        Mockito.when(mappedFileQueue.getLastMappedFile(Mockito.anyLong())).thenReturn(mappedFile);
+        Mockito.when(mappedFile.hold()).thenReturn(true);
+        Mockito.when(mappedFile.appendMessageUsingFileChannel(Mockito.any(byte[].class))).thenReturn(false);
+
+        MessageStoreConfig storeConfig = new MessageStoreConfig();
+        storeConfig.setEnableConsumeQueueExt(false);
+        storeConfig.setPutConsumeQueueDataByFileChannel(true);
+        ConsumeQueue consumeQueue = mockConsumeQueueForAppend(mappedFileQueue, storeConfig);
+
+        Method method = ConsumeQueue.class.getDeclaredMethod("putMessagePositionInfo",
+            long.class, int.class, long.class, long.class);
+        method.setAccessible(true);
+
+        Assert.assertFalse((Boolean) method.invoke(consumeQueue, 1000L, 100, 0L, 0L));
+        Assert.assertEquals(-1L, consumeQueue.getMaxPhysicOffset());
+    }
+
+    @Test
+    public void testTransientAppendFailureDoesNotDropMessageOrShiftNextOffset() throws Exception {
+        MappedFileQueue mappedFileQueue = Mockito.mock(MappedFileQueue.class);
+        MappedFile mappedFile = Mockito.mock(MappedFile.class);
+        Mockito.when(mappedFileQueue.getLastMappedFile(Mockito.anyLong())).thenReturn(mappedFile);
+        Mockito.when(mappedFile.hold()).thenReturn(true);
+        Mockito.when(mappedFile.appendMessage(Mockito.any(byte[].class))).thenReturn(false, true);
+
+        MessageStoreConfig storeConfig = new MessageStoreConfig();
+        storeConfig.setEnableConsumeQueueExt(false);
+        storeConfig.setPutConsumeQueueDataByFileChannel(false);
+        ConsumeQueue consumeQueue = mockConsumeQueueForAppend(mappedFileQueue, storeConfig);
+
+        DispatchRequest request = new DispatchRequest(TOPIC, QUEUE_ID, 0L, 1000L, 100, 0L);
+        consumeQueue.putMessagePositionInfoWrapper(request);
+
+        Assert.assertEquals(1100L, consumeQueue.getMaxPhysicOffset());
+        Mockito.verify(mappedFile, Mockito.times(2)).appendMessage(Mockito.any(byte[].class));
     }
 }

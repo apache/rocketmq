@@ -891,12 +891,14 @@ public class ConsumeQueue implements ConsumeQueueInterface {
                         );
                     }
                 }
-                this.setMaxPhysicOffset(offset + size);
                 boolean appendResult;
                 if (messageStore.getMessageStoreConfig().isPutConsumeQueueDataByFileChannel()) {
                     appendResult = mappedFile.appendMessageUsingFileChannel(this.byteBufferIndex.array());
                 } else {
                     appendResult = mappedFile.appendMessage(this.byteBufferIndex.array());
+                }
+                if (appendResult) {
+                    this.setMaxPhysicOffset(offset + size);
                 }
                 return appendResult;
             } finally {

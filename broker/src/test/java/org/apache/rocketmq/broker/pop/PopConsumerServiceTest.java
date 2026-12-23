@@ -541,6 +541,120 @@ public class PopConsumerServiceTest {
                 Mockito.argThat(ck -> ck.getStartOffset() == offset), Mockito.eq(reviveQueueId)));
     }
 
+    private PopConsumerRecord newTransferRecord(long offset, long popTime) {
+        PopConsumerRecord record = new PopConsumerRecord();
+        record.setPopTime(popTime);
+        record.setInvisibleTime(20 * 1000);
+        record.setTopicId("topic");
+        record.setGroupId("group");
+        record.setQueueId(2);
+        record.setOffset(offset);
+        return record;
+    }
+
+    private MessageStore prepareTransferToFsStoreMocks() {
+        brokerController.getBrokerConfig().setReviveQueueNum(5);
+        Mockito.when(brokerController.getPopMessageProcessor().buildCkMsg(any(), anyInt()))
+            .thenReturn(new MessageExtBrokerInner());
+        MessageStore messageStore = Mockito.mock(MessageStore.class);
+        Mockito.when(brokerController.getMessageStore()).thenReturn(messageStore);
+        return messageStore;
+    }
+
+    private PutMessageResult putResult(PutMessageStatus status, AppendMessageStatus appendStatus) {
+        return new PutMessageResult(status, new AppendMessageResult(appendStatus));
+    }
+
+    @Test
+    public void transferToFsStoreKeepsRecordWhenCheckpointPutFails() {
+        MessageStore messageStore = prepareTransferToFsStoreMocks();
+        Mockito.when(messageStore.asyncPutMessage(any()))
+            .thenReturn(CompletableFuture.completedFuture(
+                putResult(PutMessageStatus.SERVICE_NOT_AVAILABLE, AppendMessageStatus.UNKNOWN_ERROR)));
+
+        consumerService.getPopConsumerStore().start();
+        try {
+            consumerService.getPopConsumerStore().writeRecords(
+                Collections.singletonList(newTransferRecord(0L, 0L)));
+            consumerService.transferToFsStore();
+
+            List<PopConsumerRecord> remaining = consumerService.getPopConsumerStore()
+                .scanExpiredRecords(0, Long.MAX_VALUE, 10);
+            Assert.assertEquals(1, remaining.size());
+        } finally {
+            consumerService.getPopConsumerStore().shutdown();
+        }
+    }
+
+    @Test(timeout = 30000)
+    public void transferToFsStoreKeepsRecordWhenCheckpointPutThrows() {
+        MessageStore messageStore = prepareTransferToFsStoreMocks();
+        CompletableFuture<PutMessageResult> failedFuture = new CompletableFuture<>();
+        failedFuture.completeExceptionally(new IllegalStateException("put checkpoint failed"));
+        Mockito.when(messageStore.asyncPutMessage(any())).thenReturn(failedFuture);
+
+        consumerService.getPopConsumerStore().start();
+        try {
+            consumerService.getPopConsumerStore().writeRecords(
+                Collections.singletonList(newTransferRecord(0L, 0L)));
+            consumerService.transferToFsStore();
+
+            List<PopConsumerRecord> remaining = consumerService.getPopConsumerStore()
+                .scanExpiredRecords(0, Long.MAX_VALUE, 10);
+            Assert.assertEquals(1, remaining.size());
+        } finally {
+            consumerService.getPopConsumerStore().shutdown();
+        }
+    }
+
+    @Test
+    public void transferToFsStoreDeletesOnlyPersistedRecordsWhenPutFailsMidBatch() {
+        MessageStore messageStore = prepareTransferToFsStoreMocks();
+        Mockito.when(messageStore.asyncPutMessage(any()))
+            .thenReturn(CompletableFuture.completedFuture(
+                    putResult(PutMessageStatus.PUT_OK, AppendMessageStatus.PUT_OK)))
+            .thenReturn(CompletableFuture.completedFuture(
+                putResult(PutMessageStatus.SERVICE_NOT_AVAILABLE, AppendMessageStatus.UNKNOWN_ERROR)));
+
+        List<PopConsumerRecord> records = Arrays.asList(
+            newTransferRecord(0L, 0L), newTransferRecord(1L, 0L), newTransferRecord(2L, 0L));
+        consumerService.getPopConsumerStore().start();
+        try {
+            consumerService.getPopConsumerStore().writeRecords(records);
+            consumerService.transferToFsStore();
+
+            List<PopConsumerRecord> remaining = consumerService.getPopConsumerStore()
+                .scanExpiredRecords(0, Long.MAX_VALUE, 10);
+            Assert.assertEquals(2, remaining.size());
+            Assert.assertEquals(1L, remaining.get(0).getOffset());
+            Assert.assertEquals(2L, remaining.get(1).getOffset());
+            Mockito.verify(messageStore, Mockito.times(2)).asyncPutMessage(any());
+        } finally {
+            consumerService.getPopConsumerStore().shutdown();
+        }
+    }
+
+    @Test
+    public void transferToFsStoreTreatsTimeoutStatusAsPersisted() {
+        MessageStore messageStore = prepareTransferToFsStoreMocks();
+        Mockito.when(messageStore.asyncPutMessage(any()))
+            .thenReturn(CompletableFuture.completedFuture(
+                putResult(PutMessageStatus.FLUSH_DISK_TIMEOUT, AppendMessageStatus.PUT_OK)));
+
+        consumerService.getPopConsumerStore().start();
+        try {
+            consumerService.getPopConsumerStore().writeRecords(
+                Collections.singletonList(newTransferRecord(0L, 0L)));
+            consumerService.transferToFsStore();
+
+            List<PopConsumerRecord> remaining = consumerService.getPopConsumerStore()
+                .scanExpiredRecords(0, Long.MAX_VALUE, 10);
+            Assert.assertEquals(0, remaining.size());
+        } finally {
+            consumerService.getPopConsumerStore().shutdown();
+        }
+    }
+
     @Test
     public void testChangeInvisibilityDurationWithSuspendTrue() {
         long current = System.currentTimeMillis();
