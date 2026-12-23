@@ -261,6 +261,13 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         configBlackList.add("brokerConfigPath");
         configBlackList.add("rocketmqHome");
         configBlackList.add("configBlackList");
+        configBlackList.add("autoDisableWriteWhenSlaveOffline");
+        configBlackList.add("slaveOfflineTimeoutMs");
+        if (brokerController.getBrokerConfig().isAutoDisableWriteWhenSlaveOffline()) {
+            configBlackList.addAll(Arrays.asList("brokerRole", "brokerId", "totalReplicas", "inSyncReplicas",
+                "enableHAService", "enableControllerMode", "enableSlaveActingMaster", "enableDLegerCommitLog",
+                "duplicationEnable"));
+        }
         String[] configArray = brokerController.getBrokerConfig().getConfigBlackList().split(";");
         configBlackList.addAll(Arrays.asList(configArray));
     }
@@ -2862,6 +2869,7 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
             throw new RemotingCommandException("Failed to get max offset in queue", e);
         }
         runtimeInfo.put("brokerActive", String.valueOf(this.brokerController.isSpecialServiceRunning()));
+        this.brokerController.addSlaveWriteProtectionInfo(runtimeInfo);
         runtimeInfo.put("brokerVersionDesc", MQVersion.getVersionDesc(MQVersion.CURRENT_VERSION));
 
         runtimeInfo.put("msgPutTotalYesterdayMorning",

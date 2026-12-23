@@ -77,6 +77,7 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
@@ -290,6 +291,41 @@ public class SendMessageProcessorTest {
     }
 
     @Test
+    public void testOfflineSlaveRejectsBeforeAppendOrPrepare() throws Exception {
+        when(brokerController.rejectSendForSlaveOffline()).thenReturn(true);
+        brokerController.setTransactionalMessageService(transactionMsgService);
+        for (boolean batch : new boolean[] {false, true}) {
+            SendMessageRequestHeader header = createSendMsgRequestHeader();
+            header.setBatch(batch);
+            header.setProperties(MessageDecoder.messageProperties2String(
+                Collections.singletonMap(MessageConst.PROPERTY_WAIT_STORE_MSG_OK, "false")));
+            RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.SEND_MESSAGE, header);
+            request.setBody(new byte[] {'a'});
+            request.makeCustomHeaderToNet();
+            RemotingCommand response = sendMessageProcessor.processRequest(handlerContext, request);
+            assertThat(response.getCode()).isEqualTo(ResponseCode.SERVICE_NOT_AVAILABLE);
+            assertThat(response.getRemark()).contains("slave");
+        }
+        RemotingCommand prepare = createSendTransactionMsgCommand(RequestCode.SEND_MESSAGE);
+        assertThat(sendMessageProcessor.processRequest(handlerContext, prepare).getCode())
+            .isEqualTo(ResponseCode.SERVICE_NOT_AVAILABLE);
+        SendMessageRequestHeader delayed = createSendMsgRequestHeader();
+        delayed.setTopic("not-created-while-offline");
+        delayed.setProperties(MessageDecoder.messageProperties2String(
+            Collections.singletonMap(MessageConst.PROPERTY_DELAY_TIME_LEVEL, "2")));
+        RemotingCommand oneway = RemotingCommand.createRequestCommand(RequestCode.SEND_MESSAGE, delayed);
+        oneway.markOnewayRPC();
+        oneway.setBody(new byte[] {'a'});
+        oneway.makeCustomHeaderToNet();
+        assertThat(sendMessageProcessor.processRequest(handlerContext, oneway).getCode())
+            .isEqualTo(ResponseCode.SERVICE_NOT_AVAILABLE);
+        assertThat(brokerController.getTopicConfigManager().selectTopicConfig(delayed.getTopic())).isNull();
+        verify(messageStore, never()).asyncPutMessage(any());
+        verify(messageStore, never()).asyncPutMessages(any());
+        verify(transactionMsgService, never()).asyncPrepareMessage(any());
+    }
+
+    @Test
     public void testProcessRequest_WithMsgBack() throws Exception {
         when(messageStore.putMessage(any(MessageExtBrokerInner.class))).
             thenReturn(new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK)));
@@ -297,6 +333,7 @@ public class SendMessageProcessorTest {
 
         sendMessageProcessor = new SendMessageProcessor(brokerController);
         final RemotingCommand response = sendMessageProcessor.processRequest(handlerContext, request);
+        verify(brokerController, never()).rejectSendForSlaveOffline();
         assertThat(response).isNotNull();
         assertThat(response.getCode()).isEqualTo(ResponseCode.SUCCESS);
     }

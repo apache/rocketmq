@@ -80,7 +80,11 @@ public class LocalTopicRouteService extends TopicRouteService {
         topicRouteData.setBrokerDatas(brokerDataList);
 
         QueueData queueData = new QueueData();
-        queueData.setPerm(topicConfig.getPerm());
+        int permission = topicConfig.getPerm();
+        if (brokerController.getBrokerConfig().isAutoDisableWriteWhenSlaveOffline()) {
+            permission &= brokerController.getTopicRegistrationMask();
+        }
+        queueData.setPerm(permission);
         queueData.setReadQueueNums(topicConfig.getReadQueueNums());
         queueData.setWriteQueueNums(topicConfig.getWriteQueueNums());
         queueData.setTopicSysFlag(topicConfig.getTopicSysFlag());

@@ -76,6 +76,24 @@ public class LocalTopicRouteServiceTest extends BaseServiceTest {
     }
 
     @Test
+    public void testWriteProtectionKeepsReadQueuesAndOriginalTopicPermissions() throws Exception {
+        ProxyContext ctx = ProxyContext.create();
+        int original = PermName.PERM_WRITE | PermName.PERM_READ | PermName.PERM_INHERIT;
+        TopicConfig config = new TopicConfig(TOPIC, 3, 2, original);
+        topicConfigTable.put(TOPIC, config);
+        brokerConfig.setAutoDisableWriteWhenSlaveOffline(true);
+        when(brokerController.getTopicRegistrationMask()).thenReturn(~PermName.PERM_WRITE, ~0);
+        MessageQueueView blocked = topicRouteService.getCurrentMessageQueueView(ctx, TOPIC);
+        assertEquals(3, blocked.getReadSelector().getQueues().size());
+        assertEquals(0, blocked.getWriteSelector().getQueues().size());
+        assertEquals(PermName.PERM_READ | PermName.PERM_INHERIT, blocked.getTopicRouteData().getQueueDatas().get(0).getPerm());
+        assertEquals(original, config.getPerm());
+        MessageQueueView recovered = topicRouteService.getCurrentMessageQueueView(ctx, TOPIC);
+        assertEquals(2, recovered.getWriteSelector().getQueues().size());
+        assertEquals(original, recovered.getTopicRouteData().getQueueDatas().get(0).getPerm());
+    }
+
+    @Test
     public void testGetCurrentMessageQueueView() throws Throwable {
         ProxyContext ctx = ProxyContext.create();
         this.topicConfigTable.put(TOPIC, new TopicConfig(TOPIC, 3, 2, PermName.PERM_WRITE | PermName.PERM_READ));

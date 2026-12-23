@@ -47,6 +47,9 @@ public class DefaultHAService implements HAService {
     protected final AtomicInteger connectionCount = new AtomicInteger(0);
 
     protected final List<HAConnection> connectionList = new LinkedList<>();
+    // Publish membership changes under the list lock. Producers must not traverse the list or
+    // mistake a still-transferring but superseded connection for the sole replica.
+    private volatile HAConnection soleConnection;
 
     protected AcceptSocketService acceptSocketService;
 
@@ -135,13 +138,24 @@ public class DefaultHAService implements HAService {
     public void addConnection(final HAConnection conn) {
         synchronized (this.connectionList) {
             this.connectionList.add(conn);
+            soleConnection = connectionList.size() == 1 ? conn : null;
         }
+    }
+
+    /**
+     * Return the sole connection if transferring, or null if membership is absent or ambiguous.
+     * A connection can enter TRANSFER before reporting its first offset.
+     */
+    public HAConnection getSingleTransferConnection() {
+        HAConnection connection = soleConnection;
+        return connection != null && connection.getCurrentState() == HAConnectionState.TRANSFER ? connection : null;
     }
 
     public void removeConnection(final HAConnection conn) {
         this.haConnectionStateNotificationService.checkConnectionStateAndNotify(conn);
         synchronized (this.connectionList) {
             this.connectionList.remove(conn);
+            soleConnection = connectionList.size() == 1 ? connectionList.get(0) : null;
         }
     }
 
@@ -165,6 +179,7 @@ public class DefaultHAService implements HAService {
 
     public void destroyConnections() {
         synchronized (this.connectionList) {
+            soleConnection = null;
             for (HAConnection c : this.connectionList) {
                 c.shutdown();
             }

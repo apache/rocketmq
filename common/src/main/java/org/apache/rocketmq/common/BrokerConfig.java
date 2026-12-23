@@ -50,6 +50,11 @@ public class BrokerConfig extends BrokerIdentity {
      */
     private boolean enableHAService = true;
 
+    // Producer admission protection for a traditional synchronous master with one slave. Restart required.
+    private boolean autoDisableWriteWhenSlaveOffline = false;
+    // Delay only the withdrawal of the write route, never the local rejection of new sends.
+    private long slaveOfflineTimeoutMs = 5000;
+
     @ImportantField
     private String brokerIP1 = NetworkUtil.getLocalAddress();
     private String brokerIP2 = NetworkUtil.getLocalAddress();
@@ -1117,6 +1122,22 @@ public class BrokerConfig extends BrokerIdentity {
 
     public void setEnableHAService(boolean enableHAService) {
         this.enableHAService = enableHAService;
+    }
+
+    public boolean isAutoDisableWriteWhenSlaveOffline() {
+        return autoDisableWriteWhenSlaveOffline;
+    }
+
+    public void setAutoDisableWriteWhenSlaveOffline(boolean autoDisableWriteWhenSlaveOffline) {
+        this.autoDisableWriteWhenSlaveOffline = autoDisableWriteWhenSlaveOffline;
+    }
+
+    public long getSlaveOfflineTimeoutMs() {
+        return slaveOfflineTimeoutMs;
+    }
+
+    public void setSlaveOfflineTimeoutMs(long slaveOfflineTimeoutMs) {
+        this.slaveOfflineTimeoutMs = slaveOfflineTimeoutMs;
     }
 
     public int getLitePullMessageThreadPoolNums() {

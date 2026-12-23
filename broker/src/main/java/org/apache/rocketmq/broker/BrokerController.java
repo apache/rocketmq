@@ -23,10 +23,12 @@ import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -302,6 +304,8 @@ public class BrokerController {
     protected AbstractTransactionalMessageCheckListener transactionalMessageCheckListener;
     protected TransactionalMessageRocksDBService transactionalMessageRocksDBService;
     protected volatile boolean shutdown = false;
+    @VisibleForTesting
+    SlaveAvailabilityWriteGuard slaveWriteGuard;
     protected ShutdownHook shutdownHook;
     private volatile boolean isScheduleServiceStart = false;
     private volatile boolean isTransactionCheckServiceStart = false;
@@ -858,6 +862,7 @@ public class BrokerController {
     public boolean initializeMessageStore() {
         boolean result = true;
         try {
+            SlaveAvailabilityWriteGuard.validate(brokerConfig, messageStoreConfig);
             DefaultMessageStore defaultMessageStore;
             if (this.messageStoreConfig.isEnableRocksDBStore()) {
                 defaultMessageStore = new RocksDBMessageStore(this.messageStoreConfig, this.brokerStatsManager, this.messageArrivingListener, this.brokerConfig, topicConfigManager.getTopicConfigTable());
@@ -878,6 +883,10 @@ public class BrokerController {
             MessageStorePluginContext context = new MessageStorePluginContext(
                 messageStoreConfig, brokerStatsManager, messageArrivingListener, brokerConfig, configuration);
             this.messageStore = MessageStoreFactory.build(context, defaultMessageStore);
+            if (brokerConfig.isAutoDisableWriteWhenSlaveOffline()) {
+                slaveWriteGuard = new SlaveAvailabilityWriteGuard(messageStore, brokerConfig.getSlaveOfflineTimeoutMs(),
+                    System::nanoTime, generation -> scheduleWriteRouteRefresh(generation, 0));
+            }
             this.messageStore.getDispatcherList().addFirst(new CommitLogDispatcherCalcBitMap(this.brokerConfig, this.consumerFilterManager));
             if (messageStoreConfig.isTimerWheelEnable()) {
                 this.timerCheckpoint = new TimerCheckpoint(BrokerPathConfigHelper.getTimerCheckPath(messageStoreConfig.getStorePathRootDir()));
@@ -1539,6 +1548,13 @@ public class BrokerController {
 
         shutdown = true;
 
+        if (slaveWriteGuard != null && syncBrokerMemberGroupExecutorService != null) {
+            syncBrokerMemberGroupExecutorService.shutdownNow();
+            // Let any in-flight registration finish before unregistering, and discard delayed retries.
+            synchronized (this) {
+                brokerHeartbeatExecutorService.shutdownNow();
+            }
+        }
         this.unregisterBrokerAll();
 
         if (this.shutdownHook != null) {
@@ -1998,6 +2014,64 @@ public class BrokerController {
         if (this.liteSubscriptionRegistry != null) {
             this.liteSubscriptionRegistry.start();
         }
+
+        if (slaveWriteGuard != null) {
+            // These two executors are otherwise idle in traditional master/slave mode. HA observation
+            // must not wait for the registration lock or an unresponsive NameServer.
+            scheduleWriteRouteRefresh(slaveWriteGuard.snapshot().routeGeneration, 1);
+            syncBrokerMemberGroupExecutorService.scheduleWithFixedDelay(() -> {
+                try {
+                    slaveWriteGuard.reconcile();
+                } catch (Exception e) {
+                    LOG.error("Failed to check HA slave availability", e);
+                }
+            }, 1, 1, TimeUnit.SECONDS);
+        }
+    }
+
+    private void scheduleWriteRouteRefresh(long generation, int delaySeconds) {
+        if (shutdown) {
+            return;
+        }
+        brokerHeartbeatExecutorService.schedule(() -> {
+            try {
+                synchronized (this) {
+                    if (!shutdown && slaveWriteGuard.needsRegistration(generation)) {
+                        registerBrokerAll(false, false, true);
+                    }
+                }
+            } catch (Exception e) {
+                LOG.error("Failed to register slave write protection change", e);
+            }
+            if (slaveWriteGuard.needsRegistration(generation)) {
+                scheduleWriteRouteRefresh(generation, Math.min(30, Math.max(1, delaySeconds * 2)));
+            }
+        }, delaySeconds, TimeUnit.SECONDS);
+    }
+
+    public boolean rejectSendForSlaveOffline() {
+        return slaveWriteGuard != null && slaveWriteGuard.rejectSend();
+    }
+
+    private boolean isWriteRouteMasked() {
+        return slaveWriteGuard != null && slaveWriteGuard.snapshot().state.maskWrite();
+    }
+
+    public int getTopicRegistrationMask() {
+        return registrationMask(isWriteRouteMasked());
+    }
+
+    public int getEffectiveBrokerPermission() {
+        int permission = brokerConfig.getBrokerPermission();
+        return isWriteRouteMasked() ? permission & ~PermName.PERM_WRITE : permission;
+    }
+
+    public void addSlaveWriteProtectionInfo(Map<String, String> info) {
+        info.put("slaveWriteProtectionEnabled", String.valueOf(slaveWriteGuard != null));
+        if (slaveWriteGuard != null) {
+            info.put("effectiveBrokerPermission", String.valueOf(getEffectiveBrokerPermission()));
+            slaveWriteGuard.addRuntimeInfo(info);
+        }
     }
 
     public void start() throws Exception {
@@ -2090,15 +2164,44 @@ public class BrokerController {
         }, 1000, brokerConfig.getBrokerHeartbeatInterval(), TimeUnit.MILLISECONDS));
     }
 
-    public synchronized void registerSingleTopicAll(final TopicConfig topicConfig) {
-        TopicConfig tmpTopic = topicConfig;
-        if (!PermName.isWriteable(this.getBrokerConfig().getBrokerPermission())
-            || !PermName.isReadable(this.getBrokerConfig().getBrokerPermission())) {
-            // Copy the topic config and modify the perm
-            tmpTopic = new TopicConfig(topicConfig);
-            tmpTopic.setPerm(topicConfig.getPerm() & this.brokerConfig.getBrokerPermission());
+    private int registrationMask(boolean maskWrite) {
+        int permission = brokerConfig.getBrokerPermission();
+        // Preserve other topic bits (e.g. INHERIT) when the broker allows both reads and writes.
+        int mask = PermName.isWriteable(permission) && PermName.isReadable(permission) ? ~0 : permission;
+        return maskWrite ? mask & ~PermName.PERM_WRITE : mask;
+    }
+
+    private TopicConfig topicForRegistration(TopicConfig topicConfig, int mask) {
+        int permission = topicConfig.getPerm() & mask;
+        if (permission == topicConfig.getPerm()) {
+            return topicConfig;
         }
-        this.brokerOuterAPI.registerSingleTopicAll(this.brokerConfig.getBrokerName(), tmpTopic, 3000);
+        TopicConfig copy = new TopicConfig(topicConfig);
+        copy.setPerm(permission);
+        return copy;
+    }
+
+    private static DataVersion copyVersion(DataVersion source) {
+        DataVersion version = new DataVersion();
+        version.assignNewOne(source);
+        return version;
+    }
+
+    private Set<String> registrationTargets() {
+        List<String> addresses = brokerOuterAPI.getNameServerAddressList();
+        return addresses == null ? Collections.emptySet() : new HashSet<>(addresses);
+    }
+
+    public synchronized void registerSingleTopicAll(final TopicConfig topicConfig) {
+        if (shutdown) {
+            return;
+        }
+        TopicConfig registration = topicForRegistration(topicConfig, getTopicRegistrationMask());
+        if (slaveWriteGuard != null) {
+            this.brokerOuterAPI.registerSingleTopicAll(this.brokerConfig.getBrokerName(), registration, 3000, true);
+        } else {
+            this.brokerOuterAPI.registerSingleTopicAll(this.brokerConfig.getBrokerName(), registration, 3000);
+        }
     }
 
     public synchronized void registerIncrementBrokerData(TopicConfig topicConfig, DataVersion dataVersion) {
@@ -2111,24 +2214,11 @@ public class BrokerController {
         }
 
         TopicConfigAndMappingSerializeWrapper topicConfigSerializeWrapper = new TopicConfigAndMappingSerializeWrapper();
-        topicConfigSerializeWrapper.setDataVersion(dataVersion);
+        topicConfigSerializeWrapper.setDataVersion(slaveWriteGuard == null ? dataVersion : copyVersion(dataVersion));
 
+        int mask = getTopicRegistrationMask();
         ConcurrentMap<String, TopicConfig> topicConfigTable = topicConfigList.stream()
-            .map(topicConfig -> {
-                TopicConfig registerTopicConfig;
-                if (!PermName.isWriteable(this.getBrokerConfig().getBrokerPermission())
-                    || !PermName.isReadable(this.getBrokerConfig().getBrokerPermission())) {
-                    registerTopicConfig =
-                        new TopicConfig(topicConfig.getTopicName(),
-                            topicConfig.getReadQueueNums(),
-                            topicConfig.getWriteQueueNums(),
-                                topicConfig.getPerm()
-                                        & this.brokerConfig.getBrokerPermission(), topicConfig.getTopicSysFlag());
-                } else {
-                    registerTopicConfig = new TopicConfig(topicConfig);
-                }
-                return registerTopicConfig;
-            })
+            .map(topicConfig -> topicForRegistration(topicConfig, mask))
             .collect(Collectors.toConcurrentMap(TopicConfig::getTopicName, Function.identity()));
         topicConfigSerializeWrapper.setTopicConfigTable(topicConfigTable);
 
@@ -2147,23 +2237,33 @@ public class BrokerController {
     }
 
     public synchronized void registerBrokerAll(final boolean checkOrderConfig, boolean oneway, boolean forceRegister) {
+        SlaveAvailabilityWriteGuard.Snapshot protection = slaveWriteGuard == null ? null : slaveWriteGuard.snapshot();
+        boolean refresh = protection != null && slaveWriteGuard.needsRegistration(protection.routeGeneration);
+        Set<String> targets = protection == null ? null : registrationTargets();
+        if (refresh) {
+            if (targets.isEmpty() || shutdown) {
+                return;
+            }
+            // A forced RPC alone does not invalidate existing QueueData on the NameServer.
+            getTopicConfigManager().updateDataVersion();
+            forceRegister = true;
+            oneway = false;
+        }
+        // Avoid sending an older permission snapshot with a newer admin update's DataVersion.
+        // Split registration advances the version separately for every batch.
+        boolean split = brokerConfig.isEnableSplitRegistration();
+        DataVersion version = protection != null && !split ? copyVersion(getTopicConfigManager().getDataVersion()) : null;
+        int mask = registrationMask(protection != null && protection.state.maskWrite());
+        boolean complete = true;
         ConcurrentMap<String, TopicConfig> topicConfigMap = this.getTopicConfigManager().getTopicConfigTable();
         ConcurrentHashMap<String, TopicConfig> topicConfigTable = new ConcurrentHashMap<>();
 
         for (TopicConfig topicConfig : topicConfigMap.values()) {
-            if (!PermName.isWriteable(this.getBrokerConfig().getBrokerPermission())
-                || !PermName.isReadable(this.getBrokerConfig().getBrokerPermission())) {
-                topicConfigTable.put(topicConfig.getTopicName(),
-                    new TopicConfig(topicConfig.getTopicName(), topicConfig.getReadQueueNums(), topicConfig.getWriteQueueNums(),
-                        topicConfig.getPerm() & getBrokerConfig().getBrokerPermission()));
-            } else {
-                topicConfigTable.put(topicConfig.getTopicName(), topicConfig);
-            }
+            topicConfigTable.put(topicConfig.getTopicName(), topicForRegistration(topicConfig, mask));
 
-            if (this.brokerConfig.isEnableSplitRegistration()
-                && topicConfigTable.size() >= this.brokerConfig.getSplitRegistrationSize()) {
+            if (split && topicConfigTable.size() >= this.brokerConfig.getSplitRegistrationSize()) {
                 TopicConfigAndMappingSerializeWrapper topicConfigWrapper = this.getTopicConfigManager().buildSerializeWrapper(topicConfigTable);
-                doRegisterBrokerAll(checkOrderConfig, oneway, topicConfigWrapper);
+                complete &= registerBrokerBatch(checkOrderConfig, oneway, topicConfigWrapper, targets);
                 topicConfigTable.clear();
             }
         }
@@ -2174,22 +2274,45 @@ public class BrokerController {
 
         TopicConfigAndMappingSerializeWrapper topicConfigWrapper = this.getTopicConfigManager().
             buildSerializeWrapper(topicConfigTable, topicQueueMappingInfoMap);
-        if (this.brokerConfig.isEnableSplitRegistration() || forceRegister || needRegister(this.brokerConfig.getBrokerClusterName(),
+        if (version != null) {
+            topicConfigWrapper.setDataVersion(version);
+        }
+        if (split || forceRegister || needRegister(this.brokerConfig.getBrokerClusterName(),
             this.getBrokerAddr(),
             this.brokerConfig.getBrokerName(),
             this.brokerConfig.getBrokerId(),
             this.brokerConfig.getRegisterBrokerTimeoutMills(),
             this.brokerConfig.isInBrokerContainer())) {
-            doRegisterBrokerAll(checkOrderConfig, oneway, topicConfigWrapper);
+            complete &= registerBrokerBatch(checkOrderConfig, oneway, topicConfigWrapper, targets);
+            if (refresh && complete && targets.equals(registrationTargets())) {
+                slaveWriteGuard.registered(protection.routeGeneration);
+            }
         }
+    }
+
+    private boolean registerBrokerBatch(boolean checkOrderConfig, boolean oneway,
+        TopicConfigSerializeWrapper wrapper, Set<String> targets) {
+        if (slaveWriteGuard != null && brokerConfig.isEnableSplitRegistration()) {
+            wrapper.setDataVersion(copyVersion(wrapper.getDataVersion()));
+        }
+        if (targets == null) {
+            doRegisterBrokerAll(checkOrderConfig, oneway, wrapper);
+            return true;
+        }
+        return registerBrokerWithResults(checkOrderConfig, oneway, wrapper, targets).size() == targets.size();
     }
 
     protected void doRegisterBrokerAll(boolean checkOrderConfig, boolean oneway,
         TopicConfigSerializeWrapper topicConfigWrapper) {
+        registerBrokerWithResults(checkOrderConfig, oneway, topicConfigWrapper,
+            slaveWriteGuard == null ? null : registrationTargets());
+    }
 
+    private List<RegisterBrokerResult> registerBrokerWithResults(boolean checkOrderConfig, boolean oneway,
+        TopicConfigSerializeWrapper topicConfigWrapper, Set<String> targets) {
         if (shutdown) {
             BrokerController.LOG.info("BrokerController#doRegisterBrokerAll: broker has shutdown, no need to register any more.");
-            return;
+            return Collections.emptyList();
         }
         List<RegisterBrokerResult> registerBrokerResultList = this.brokerOuterAPI.registerBrokerAll(
             this.brokerConfig.getBrokerClusterName(),
@@ -2204,9 +2327,10 @@ public class BrokerController {
             this.brokerConfig.isEnableSlaveActingMaster(),
             this.brokerConfig.isCompressedRegister(),
             this.brokerConfig.isEnableSlaveActingMaster() ? this.brokerConfig.getBrokerNotActiveTimeoutMillis() : null,
-            this.getBrokerIdentity());
+            this.getBrokerIdentity(), targets);
 
         handleRegisterBrokerResult(registerBrokerResultList, checkOrderConfig);
+        return registerBrokerResultList;
     }
 
     protected void sendHeartbeat() {
