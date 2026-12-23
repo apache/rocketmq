@@ -26,9 +26,13 @@ import org.apache.rocketmq.auth.authorization.builder.DefaultAuthorizationContex
 import org.apache.rocketmq.auth.authorization.exception.AuthorizationException;
 import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.broker.BrokerController;
+import org.apache.rocketmq.broker.lite.LiteSubscriptionRegistry;
+import org.apache.rocketmq.broker.metrics.BrokerMetricsManager;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.MixAll;
+import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.message.MessageQueue;
+import org.apache.rocketmq.common.message.MessageRequestMode;
 import org.apache.rocketmq.remoting.netty.NettyClientConfig;
 import org.apache.rocketmq.remoting.netty.NettyDecoder;
 import org.apache.rocketmq.remoting.netty.NettyServerConfig;
@@ -37,8 +41,11 @@ import org.apache.rocketmq.remoting.protocol.RemotingSerializable;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
 import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.apache.rocketmq.remoting.protocol.body.LockBatchResponseBody;
+import org.apache.rocketmq.remoting.protocol.body.QueryAssignmentResponseBody;
 import org.apache.rocketmq.store.MessageStore;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
+import org.apache.rocketmq.store.timer.TimerMessageStore;
+import org.apache.rocketmq.store.timer.TimerMetrics;
 import org.junit.After;
 import org.junit.Rule;
 import org.junit.Test;
@@ -47,6 +54,7 @@ import org.junit.rules.TemporaryFolder;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class BrokerRemotingJsonTest {
@@ -134,6 +142,132 @@ public class BrokerRemotingJsonTest {
         assertThat(decode(body).getBody()).containsExactly(1, 2, 3);
         update("remotingJsonBase64StringAsByteArray=false");
         assertThrows(JSONException.class, () -> decode(body));
+    }
+
+    @Test
+    public void registerProducerFromSnakeCaseHeartbeat() throws Exception {
+        init(new BrokerConfig(), null);
+        ClientManageProcessor clients = new ClientManageProcessor(controller);
+        RemotingCommand heartbeat = request(RequestCode.HEART_BEAT,
+            "{\"client_id\":\"C\",\"producer_data_set\":[{\"group_name\":\"G\"}]}");
+        update("remotingJsonSupportSmartMatch=true");
+        assertThat(clients.processRequest(ctx, heartbeat).getCode()).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(controller.getProducerManager().groupOnline("G")).isTrue();
+        assertThat(controller.getProducerManager().findChannel("C")).isSameAs(channel);
+    }
+
+    @Test
+    public void validateTheSameSubscriptionAsAuthorization() throws Exception {
+        AuthConfig auth = new AuthConfig();
+        BrokerConfig config = new BrokerConfig();
+        config.setEnablePropertyFilter(false);
+        init(config, auth);
+        DefaultAuthorizationContextBuilder builder = new DefaultAuthorizationContextBuilder(auth.clone());
+        ClientManageProcessor clients = new ClientManageProcessor(controller);
+        RemotingCommand check = request(RequestCode.CHECK_CLIENT_CONFIG,
+            "{\"group\":\"G\",\"subscription_data\":{\"topic\":\"T\",\"expression_type\":\"SQL92\"}}");
+        update("remotingJsonSupportSmartMatch=true");
+        assertThat(builder.build(ctx, check)).hasSize(2);
+        RemotingCommand response = clients.processRequest(ctx, check);
+        assertThat(response.getCode()).isEqualTo(ResponseCode.SYSTEM_ERROR);
+        assertThat(response.getRemark()).contains("SQL92");
+    }
+
+    @Test
+    public void reloadUnquotedFieldNamesForBatchAck() throws Exception {
+        init(new BrokerConfig(), null);
+        AckMessageProcessor processor = controller.getAckMessageProcessor();
+        RemotingCommand ack = request(RequestCode.BATCH_ACK_MESSAGE, "{acks:[]}");
+        assertThrows(JSONException.class, () -> processor.processRequest(ctx, ack));
+        update("remotingJsonAllowUnQuotedFieldNames=true");
+        assertThat(processor.processRequest(ctx, ack).getCode()).isEqualTo(ResponseCode.NO_MESSAGE);
+        update("remotingJsonAllowUnQuotedFieldNames=false");
+        assertThrows(JSONException.class, () -> processor.processRequest(ctx, ack));
+    }
+
+    @Test
+    public void assignQueuesUsingSnakeCaseRequestMode() throws Exception {
+        BrokerConfig config = new BrokerConfig();
+        config.setServerLoadBalancerEnable(false);
+        init(config, null);
+        update("remotingJsonSupportSmartMatch=true");
+        String topic = MixAll.LMQ_PREFIX + "T";
+        controller.getTopicConfigManager().getTopicConfigTable().put(topic, new TopicConfig(topic));
+        QueryAssignmentProcessor processor = controller.getQueryAssignmentProcessor();
+        String fields = "{\"topic\":\"" + topic + "\",\"consumer_group\":\"G\",";
+        RemotingCommand mode = request(RequestCode.SET_MESSAGE_REQUEST_MODE, fields + "\"mode\":\"POP\"}");
+        assertThat(processor.processRequest(ctx, mode).getCode()).isEqualTo(ResponseCode.SUCCESS);
+        RemotingCommand query = request(RequestCode.QUERY_ASSIGNMENT, fields + "\"message_model\":\"CLUSTERING\"}");
+        RemotingCommand response = processor.processRequest(ctx, query);
+        QueryAssignmentResponseBody result = QueryAssignmentResponseBody.decode(
+            response.getBody(), QueryAssignmentResponseBody.class);
+        assertThat(result.getMessageQueueAssignments()).hasSize(1);
+        assertThat(result.getMessageQueueAssignments().iterator().next().getMode()).isEqualTo(MessageRequestMode.POP);
+    }
+
+    @Test
+    public void removeSnakeCaseLiteSubscription() throws Exception {
+        init(new BrokerConfig(), null);
+        LiteSubscriptionRegistry registry = mock(LiteSubscriptionRegistry.class);
+        LiteSubscriptionCtlProcessor processor = new LiteSubscriptionCtlProcessor(controller, registry);
+        update("remotingJsonSupportSmartMatch=true");
+        RemotingCommand remove = request(RequestCode.LITE_SUBSCRIPTION_CTL,
+            "{\"subscription_set\":[{\"client_id\":\"C\",\"group\":\"G\","
+                + "\"topic\":\"T\",\"action\":\"COMPLETE_REMOVE\"}]}");
+        assertThat(processor.processRequest(ctx, remove).getCode()).isEqualTo(ResponseCode.SUCCESS);
+        verify(registry).removeCompleteSubscription("C");
+    }
+
+    @Test
+    public void manageSnakeCaseSubscriptionGroups() throws Exception {
+        init(new BrokerConfig(), null);
+        controller.setBrokerMetricsManager(new BrokerMetricsManager(controller));
+        update("remotingJsonSupportSmartMatch=true");
+        assertAdminSuccess(RequestCode.UPDATE_AND_CREATE_SUBSCRIPTIONGROUP, "{\"group_name\":\"G1\"}");
+        assertAdminSuccess(RequestCode.UPDATE_AND_CREATE_SUBSCRIPTIONGROUP_LIST,
+            "{\"group_config_list\":[{\"group_name\":\"G2\"}]}");
+        assertThat(controller.getSubscriptionGroupManager().getSubscriptionGroupTable()).containsKeys("G1", "G2");
+        assertAdminSuccess(RequestCode.DELETE_SUBSCRIPTION_GROUP_LIST, "{\"group_name_list\":[\"G1\",\"G2\"]}");
+        assertThat(controller.getSubscriptionGroupManager().getSubscriptionGroupTable()).doesNotContainKeys("G1", "G2");
+    }
+
+    @Test
+    public void manageSnakeCaseTopics() throws Exception {
+        init(new BrokerConfig(), null);
+        controller.setBrokerMetricsManager(new BrokerMetricsManager(controller));
+        TimerMessageStore timerStore = mock(TimerMessageStore.class);
+        when(controller.getMessageStore().getTimerMessageStore()).thenReturn(timerStore);
+        when(timerStore.getTimerMetrics()).thenReturn(mock(TimerMetrics.class));
+        update("remotingJsonSupportSmartMatch=true");
+        assertAdminSuccess(RequestCode.UPDATE_AND_CREATE_TOPIC_LIST,
+            "{\"topic_config_list\":[{\"topic_name\":\"T\"}]}");
+        assertThat(controller.getTopicConfigManager().selectTopicConfig("T")).isNotNull();
+        assertAdminSuccess(RequestCode.DELETE_TOPIC_IN_BROKER_LIST, "{\"topic_list\":[\"T\"]}");
+        assertThat(controller.getTopicConfigManager().selectTopicConfig("T")).isNull();
+    }
+
+    @Test
+    public void readSnakeCaseStaticTopicMapping() throws Exception {
+        BrokerConfig config = new BrokerConfig();
+        config.setBrokerName("B");
+        init(config, null);
+        update("remotingJsonSupportSmartMatch=true");
+        RemotingCommand create = request(RequestCode.UPDATE_AND_CREATE_STATIC_TOPIC,
+            "{\"topic\":\"T\",\"bname\":\"B\",\"total_queues\":2}");
+        create.addExtField("topic", "T");
+        create.addExtField("defaultTopic", "TBW102");
+        create.addExtField("readQueueNums", "2");
+        create.addExtField("writeQueueNums", "2");
+        create.addExtField("perm", "6");
+        create.addExtField("topicFilterType", "SINGLE_TAG");
+        create.addExtField("order", "false");
+        assertThat(admin.processRequest(ctx, create).getCode()).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(controller.getTopicQueueMappingManager().getTopicQueueMapping("T").getTotalQueues()).isEqualTo(2);
+    }
+
+    private void assertAdminSuccess(int code, String body) throws Exception {
+        RemotingCommand response = admin.processRequest(ctx, request(code, body));
+        assertThat(response.getCode()).as("request %s, %s", code, response.getRemark()).isEqualTo(ResponseCode.SUCCESS);
     }
 
     private RemotingCommand read(String header) {

@@ -637,7 +637,8 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         RemotingCommand request) throws RemotingCommandException {
         long startTime = System.currentTimeMillis();
 
-        final CreateTopicListRequestBody requestBody = CreateTopicListRequestBody.decode(request.getBody(), CreateTopicListRequestBody.class);
+        final CreateTopicListRequestBody requestBody = CreateTopicListRequestBody.decode(
+            request.getBody(), CreateTopicListRequestBody.class, brokerController.getRemotingJsonConfig());
         List<TopicConfig> topicConfigList = requestBody.getTopicConfigList();
 
         StringBuilder builder = new StringBuilder();
@@ -730,7 +731,8 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
             (CreateTopicRequestHeader) request.decodeCommandCustomHeader(CreateTopicRequestHeader.class);
         LOGGER.info("Broker receive request to update or create static topic={}, caller address={}", requestHeader.getTopic(), RemotingHelper.parseChannelRemoteAddr(ctx.channel()));
 
-        final TopicQueueMappingDetail topicQueueMappingDetail = RemotingSerializable.decode(request.getBody(), TopicQueueMappingDetail.class);
+        final TopicQueueMappingDetail topicQueueMappingDetail = RemotingSerializable.decode(
+            request.getBody(), TopicQueueMappingDetail.class, brokerController.getRemotingJsonConfig());
 
         String topic = requestHeader.getTopic();
 
@@ -824,7 +826,7 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
 
         DeleteTopicListRequestBody requestBody = DeleteTopicListRequestBody.decode(
-            request.getBody(), DeleteTopicListRequestBody.class);
+            request.getBody(), DeleteTopicListRequestBody.class, brokerController.getRemotingJsonConfig());
         List<String> topicList = requestBody == null ? null : requestBody.getTopicList();
 
         if (CollectionUtils.isEmpty(topicList)) {
@@ -1682,7 +1684,8 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         LOGGER.info("AdminBrokerProcessor#updateAndCreateSubscriptionGroup called by {}",
             RemotingHelper.parseChannelRemoteAddr(ctx.channel()));
 
-        SubscriptionGroupConfig config = RemotingSerializable.decode(request.getBody(), SubscriptionGroupConfig.class);
+        SubscriptionGroupConfig config = RemotingSerializable.decode(
+            request.getBody(), SubscriptionGroupConfig.class, brokerController.getRemotingJsonConfig());
         if (null != config) {
             TopicValidator.ValidateResult result = TopicValidator.validateGroup(config.getGroupName());
             if (!result.isValid()) {
@@ -1713,7 +1716,8 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         final long startTime = System.nanoTime();
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
 
-        final SubscriptionGroupList subscriptionGroupList = SubscriptionGroupList.decode(request.getBody(), SubscriptionGroupList.class);
+        final SubscriptionGroupList subscriptionGroupList = SubscriptionGroupList.decode(
+            request.getBody(), SubscriptionGroupList.class, brokerController.getRemotingJsonConfig());
         final List<SubscriptionGroupConfig> groupConfigList = subscriptionGroupList.getGroupConfigList();
 
         final StringBuilder builder = new StringBuilder();
@@ -1852,7 +1856,7 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
 
         DeleteSubscriptionGroupListRequestBody requestBody = DeleteSubscriptionGroupListRequestBody.decode(
-            request.getBody(), DeleteSubscriptionGroupListRequestBody.class);
+            request.getBody(), DeleteSubscriptionGroupListRequestBody.class, brokerController.getRemotingJsonConfig());
         List<String> groupNameList = requestBody == null ? null : requestBody.getGroupNameList();
 
         if (CollectionUtils.isEmpty(groupNameList)) {
