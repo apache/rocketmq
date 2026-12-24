@@ -134,6 +134,19 @@ public class ClientActivityTest extends BaseActivityTest {
     }
 
     @Test
+    public void testSubscriptionSettingsDoNotMutateCancellationContext() throws Throwable {
+        ProxyContext context = createContext();
+        this.sendConsumerTelemetry(context);
+        ArgumentCaptor<ProxyContext> registered = ArgumentCaptor.forClass(ProxyContext.class);
+        verify(messagingProcessor).registerConsumer(registered.capture(), anyString(), any(), any(),
+            any(), any(), any(), anyBoolean());
+        assertThat(registered.getValue()).isNotSameAs(context);
+        assertEquals(ClientType.PUSH_CONSUMER.name(), registered.getValue().getClientType());
+        assertEquals(context.getClientID(), registered.getValue().getClientID());
+        assertThat(context.getClientType()).isNull();
+    }
+
+    @Test
     public void testProducerHeartbeat() throws Throwable {
         ProxyContext context = createContext();
 

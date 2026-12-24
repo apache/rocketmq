@@ -25,7 +25,29 @@ import java.util.Map;
 public class ProxyContext {
     public static final String INNER_ACTION_PREFIX = "Inner";
     private static final int DEFAULT_INITIAL_CAPACITY = 64;
-    private final Map<String, Object> value = new HashMap<>(DEFAULT_INITIAL_CAPACITY);
+
+    private final ProxyContext parent;
+    private final Map<String, Object> value;
+
+    public ProxyContext() {
+        this.parent = null;
+        this.value = new HashMap<>(DEFAULT_INITIAL_CAPACITY);
+    }
+
+    protected ProxyContext(ProxyContext parent) {
+        this.parent = parent;
+        // Most children override one key. Avoid resizing on the first put.
+        this.value = new HashMap<>(1, 1.0f);
+    }
+
+    /**
+     * Create a child that inherits values without copying the parent map.
+     * Finish initializing the parent before dispatch and treat it and inherited
+     * values as read-only afterwards. Each concurrent writer needs its own child.
+     */
+    public ProxyContext fork() {
+        return new ProxyContext(this);
+    }
 
     public static ProxyContext create() {
         return new ProxyContext();
@@ -39,8 +61,24 @@ public class ProxyContext {
         return createForInner(clazz.getSimpleName());
     }
 
+    /**
+     * Root contexts expose their original map. Children materialize a merged snapshot.
+     * Use withVal or a typed setter to write to a child.
+     */
     public Map<String, Object> getValue() {
-        return this.value;
+        if (parent == null) {
+            return value;
+        }
+        Map<String, Object> snapshot = new HashMap<>();
+        copyValuesTo(snapshot);
+        return snapshot;
+    }
+
+    private void copyValuesTo(Map<String, Object> target) {
+        if (parent != null) {
+            parent.copyValuesTo(target);
+        }
+        target.putAll(value);
     }
 
     public ProxyContext withVal(String key, Object val) {
@@ -48,8 +86,13 @@ public class ProxyContext {
         return this;
     }
 
+    @SuppressWarnings("unchecked")
     public <T> T getVal(String key) {
-        return (T) this.value.get(key);
+        // An explicit null hides an inherited value.
+        if (parent != null && !value.containsKey(key)) {
+            return parent.getVal(key);
+        }
+        return (T) value.get(key);
     }
 
     public ProxyContext setLocalAddress(String localAddress) {

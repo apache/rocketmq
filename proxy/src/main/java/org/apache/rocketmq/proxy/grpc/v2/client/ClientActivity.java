@@ -278,14 +278,17 @@ public class ClientActivity extends AbstractMessagingActivity {
 
     public ContextStreamObserver<TelemetryCommand> telemetry(StreamObserver<TelemetryCommand> responseObserver) {
         return new ContextStreamObserver<TelemetryCommand>() {
-            private ProxyContext proxyCtx = null;
+            private volatile ProxyContext cancelContext;
+
             @Override
             public void onNext(ProxyContext ctx, TelemetryCommand request) {
-                this.proxyCtx = ctx;
+                this.cancelContext = ctx;
                 try {
                     switch (request.getCommandCase()) {
                         case SETTINGS: {
-                            processAndWriteClientSettings(ctx, request, responseObserver);
+                            // registerConsumer writes clientType while onError can read the original context.
+                            ProxyContext settingsCtx = request.getSettings().hasSubscription() ? ctx.fork() : ctx;
+                            processAndWriteClientSettings(settingsCtx, request, responseObserver);
                             break;
                         }
                         case THREAD_STACK_TRACE: {
@@ -305,7 +308,7 @@ public class ClientActivity extends AbstractMessagingActivity {
             @Override
             public void onError(Throwable t) {
                 log.error("telemetry on error", t);
-                handleGrpcCancel(proxyCtx, t);
+                handleGrpcCancel(cancelContext, t);
             }
 
             @Override
