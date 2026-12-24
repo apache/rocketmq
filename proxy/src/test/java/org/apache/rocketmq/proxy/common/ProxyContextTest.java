@@ -39,25 +39,26 @@ public class ProxyContextTest {
         assertEquals("second", nested.getClientID());
         assertEquals("first", nested.getAction());
         assertNull(nested.getVal("key"));
-        assertTrue(nested.getValue().containsKey("key"));
-        assertNull(nested.getValue().get("key"));
+        assertTrue(first.getValue().containsKey("key"));
+        assertFalse(nested.getValue().containsKey("key"));
         assertEquals("original", root.fork().getVal("key"));
         assertEquals("root", root.getAction());
     }
 
     @Test
-    public void testChildGrowthAndSnapshot() {
+    public void testChildMapOnlyContainsLocalValues() {
         ProxyContext root = ProxyContext.create().withVal("shared", "root");
         ProxyContext child = root.fork();
+        Map<String, Object> local = child.getValue();
+        assertTrue(local.isEmpty());
+        assertEquals("root", child.getVal("shared"));
         for (int i = 0; i < 32; i++) {
             child.withVal("k" + i, i);
         }
-        Map<String, Object> snapshot = child.getValue();
-        child.withVal("k0", "updated");
-        assertEquals(0, snapshot.get("k0"));
+        assertEquals(32, local.size());
+        assertEquals(31, local.get("k31"));
+        local.put("k0", "updated");
         assertEquals("updated", child.fork().getVal("k0"));
-        assertEquals(31, snapshot.get("k31"));
-        assertEquals("root", snapshot.get("shared"));
         assertFalse(root.getValue().containsKey("k0"));
     }
 

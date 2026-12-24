@@ -62,23 +62,10 @@ public class ProxyContext {
     }
 
     /**
-     * Root contexts expose their original map. Children materialize a merged snapshot.
-     * Use withVal or a typed setter to write to a child.
+     * Returns this context's local map. Use {@link #getVal(String)} for inherited values.
      */
     public Map<String, Object> getValue() {
-        if (parent == null) {
-            return value;
-        }
-        Map<String, Object> snapshot = new HashMap<>();
-        copyValuesTo(snapshot);
-        return snapshot;
-    }
-
-    private void copyValuesTo(Map<String, Object> target) {
-        if (parent != null) {
-            parent.copyValuesTo(target);
-        }
-        target.putAll(value);
+        return this.value;
     }
 
     public ProxyContext withVal(String key, Object val) {
