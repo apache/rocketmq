@@ -25,6 +25,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.rocketmq.client.consumer.store.LocalFileOffsetStore;
+import org.apache.rocketmq.client.consumer.store.OffsetStore;
 import org.apache.rocketmq.client.consumer.store.ReadOffsetType;
 import org.apache.rocketmq.client.consumer.store.RemoteBrokerOffsetStore;
 import org.apache.rocketmq.client.impl.consumer.DefaultLitePullConsumerImpl;
@@ -43,6 +45,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 @RunWith(Parameterized.class)
@@ -65,6 +68,8 @@ public class DefaultLitePullConsumerExplicitCommitTest {
 
     private final CommitApi api;
     private final boolean persist;
+    private final MessageQueue q1 = new MessageQueue("orders", "broker-a", 1);
+    private final MessageQueue q2 = new MessageQueue("orders", "broker-a", 2);
 
     public DefaultLitePullConsumerExplicitCommitTest(CommitApi api, boolean persist) {
         this.api = api;
@@ -98,24 +103,66 @@ public class DefaultLitePullConsumerExplicitCommitTest {
         commit(consumer, Collections.emptyMap(), Collections.emptySet());
     }
 
+    @Test
+    public void testPartialCommitKeepsPendingOffset() throws Exception {
+        MessageQueue q0 = new MessageQueue("orders", "broker-a", 0);
+        DefaultLitePullConsumer consumer = new DefaultLitePullConsumer("LitePullCommitTest");
+        RemoteBrokerOffsetStore store = spy(new RemoteBrokerOffsetStore(mock(MQClientInstance.class), "LitePullCommitTest"));
+        doNothing().when(store).updateConsumeOffsetToBroker(any(MessageQueue.class), anyLong(), anyBoolean());
+        DefaultLitePullConsumerImpl impl = prepareConsumer(consumer, store, Arrays.asList(q0, q1, q2));
+
+        consumer.commit(Collections.singletonMap(q0, 10L), false);
+        commitTwoQueues(consumer, impl);
+
+        verify(store, times(persist ? 1 : 0)).updateConsumeOffsetToBroker(q1, 20L, true);
+        verify(store, times(persist ? 1 : 0)).updateConsumeOffsetToBroker(q2, 30L, true);
+        // The periodic task and shutdown() report the remaining offsets through this method.
+        impl.persistConsumerOffset();
+        verify(store).updateConsumeOffsetToBroker(q0, 10L, true);
+    }
+
+    @Test
+    public void testLocalStoreCommitPersistsQueuesTogether() throws Exception {
+        DefaultLitePullConsumer consumer = new DefaultLitePullConsumer("LitePullCommitTest");
+        LocalFileOffsetStore store = mock(LocalFileOffsetStore.class);
+        commitTwoQueues(consumer, prepareConsumer(consumer, store, Arrays.asList(q1, q2)));
+
+        verify(store).updateOffset(q1, 20L, false);
+        verify(store).updateOffset(q2, 30L, false);
+        verify(store, times(persist ? 1 : 0)).persistAll(new HashSet<>(Arrays.asList(q1, q2)));
+        verify(store, never()).persist(any(MessageQueue.class));
+    }
+
+    private void commitTwoQueues(DefaultLitePullConsumer consumer, DefaultLitePullConsumerImpl impl) {
+        Map<MessageQueue, Long> offsets = new LinkedHashMap<>();
+        offsets.put(q1, 20L);
+        offsets.put(q2, 30L);
+        offsets.forEach(impl.getAssignedMessageQueue()::updateConsumeOffset);
+        commit(consumer, offsets, offsets.keySet());
+    }
+
+    private DefaultLitePullConsumerImpl prepareConsumer(DefaultLitePullConsumer consumer, OffsetStore store,
+        Collection<MessageQueue> queues) throws Exception {
+        consumer.assign(queues);
+        DefaultLitePullConsumerImpl impl = (DefaultLitePullConsumerImpl) FieldUtils.readDeclaredField(
+            consumer, "defaultLitePullConsumerImpl", true);
+        // Keep assignment and the offset cache real while avoiding background pull tasks.
+        FieldUtils.writeDeclaredField(impl, "offsetStore", store, true);
+        FieldUtils.writeDeclaredField(impl, "serviceState", ServiceState.RUNNING, true);
+        return impl;
+    }
+
     private void assertCommit(String namespace, String topic, String internalTopic, boolean bothForms) throws Exception {
         DefaultLitePullConsumer consumer = new DefaultLitePullConsumer(namespace, "LitePullCommitTest", null);
         MessageQueue queue = new MessageQueue(topic, "broker-a", 0);
         MessageQueue internalQueue = new MessageQueue(internalTopic, "broker-a", 0);
         Set<MessageQueue> queues = new HashSet<>(Collections.singleton(queue));
-        consumer.assign(Collections.unmodifiableSet(queues));
-
-        DefaultLitePullConsumerImpl impl = (DefaultLitePullConsumerImpl) FieldUtils.readDeclaredField(
-            consumer, "defaultLitePullConsumerImpl", true);
-        assertThat(impl.getAssignedMessageQueue().getAssignedMessageQueues()).containsExactly(internalQueue);
-        impl.getAssignedMessageQueue().updateConsumeOffset(internalQueue, 1L);
-
         RemoteBrokerOffsetStore store = spy(new RemoteBrokerOffsetStore(mock(MQClientInstance.class), "LitePullCommitTest"));
         doNothing().when(store).updateConsumeOffsetToBroker(any(MessageQueue.class), anyLong(), anyBoolean());
+        DefaultLitePullConsumerImpl impl = prepareConsumer(consumer, store, Collections.unmodifiableSet(queues));
+        assertThat(impl.getAssignedMessageQueue().getAssignedMessageQueues()).containsExactly(internalQueue);
+        impl.getAssignedMessageQueue().updateConsumeOffset(internalQueue, 1L);
         store.updateOffset(internalQueue, 0L, false);
-        // Keep assignment and the offset cache real while avoiding background pull tasks.
-        FieldUtils.writeDeclaredField(impl, "offsetStore", store, true);
-        FieldUtils.writeDeclaredField(impl, "serviceState", ServiceState.RUNNING, true);
 
         Map<MessageQueue, Long> offsets = new LinkedHashMap<>();
         long callerOffset = bothForms ? 2L : 1L;
