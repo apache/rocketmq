@@ -58,6 +58,7 @@ public class ProcessQueue {
     private volatile long lastConsumeTimestamp = System.currentTimeMillis();
     private volatile boolean locked = false;
     private volatile long lastLockTimestamp = System.currentTimeMillis();
+    private volatile long initTimestamp = 0;
     private volatile boolean consuming = false;
     private volatile long msgAccCnt = 0;
 
@@ -391,6 +392,17 @@ public class ProcessQueue {
         } catch (InterruptedException e) {
             log.error("rollback exception", e);
         }
+    }
+
+    /**
+     * @return when the initialization of an orderly queue started, which may be later than the grant of its lock
+     */
+    long getInitTimestamp() {
+        return initTimestamp;
+    }
+
+    void setInitTimestamp(long initTimestamp) {
+        this.initTimestamp = initTimestamp;
     }
 
     public long getLastLockTimestamp() {

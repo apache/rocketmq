@@ -115,7 +115,9 @@ public class RebalancePushImpl extends RebalanceImpl {
     private boolean tryRemoveOrderMessageQueue(final MessageQueue mq, final ProcessQueue pq) {
         try {
             // unlock & remove when no message is consuming or UNLOCK_DELAY_TIME_MILLS timeout (Backwards compatibility)
-            boolean forceUnlock = pq.isDropped() && System.currentTimeMillis() > pq.getLastLockTimestamp() + UNLOCK_DELAY_TIME_MILLS;
+            // an initial lock is granted in a batch, waiting for other queues of the batch must not shorten the delay
+            long unlockDelayStart = Math.max(pq.getLastLockTimestamp(), pq.getInitTimestamp());
+            boolean forceUnlock = pq.isDropped() && now() > unlockDelayStart + UNLOCK_DELAY_TIME_MILLS;
             if (forceUnlock || pq.getConsumeLock().writeLock().tryLock(500, TimeUnit.MILLISECONDS)) {
                 try {
                     RebalancePushImpl.this.defaultMQPushConsumerImpl.getOffsetStore().persist(mq);
