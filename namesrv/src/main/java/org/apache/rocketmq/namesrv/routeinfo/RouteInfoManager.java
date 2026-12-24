@@ -102,7 +102,7 @@ public class RouteInfoManager {
     }
 
     public boolean submitUnRegisterBrokerRequest(UnRegisterBrokerRequestHeader unRegisterRequest) {
-        return this.unRegisterService.submit(unRegisterRequest);
+        return this.unRegisterService.submit(new BrokerUnregistration(unRegisterRequest, null));
     }
 
     // For test only
@@ -569,18 +569,33 @@ public class RouteInfoManager {
     }
 
     public void unRegisterBroker(Set<UnRegisterBrokerRequestHeader> unRegisterRequests) {
+        Set<BrokerUnregistration> unregistrations = new HashSet<>();
+        for (final UnRegisterBrokerRequestHeader unRegisterRequest : unRegisterRequests) {
+            unregistrations.add(new BrokerUnregistration(unRegisterRequest, null));
+        }
+        executeUnregistrations(unregistrations);
+    }
+
+    void executeUnregistrations(Set<BrokerUnregistration> unregistrations) {
         try {
             Set<String> removedBroker = new HashSet<>();
             Set<String> reducedBroker = new HashSet<>();
             Map<String, BrokerStatusChangeInfo> needNotifyBrokerMap = new HashMap<>();
 
             this.lock.writeLock().lockInterruptibly();
-            for (final UnRegisterBrokerRequestHeader unRegisterRequest : unRegisterRequests) {
+            for (final BrokerUnregistration unregistration : unregistrations) {
+                final UnRegisterBrokerRequestHeader unRegisterRequest = unregistration.getRequest();
                 final String brokerName = unRegisterRequest.getBrokerName();
                 final String clusterName = unRegisterRequest.getClusterName();
                 final String brokerAddr = unRegisterRequest.getBrokerAddr();
 
                 BrokerAddrInfo brokerAddrInfo = new BrokerAddrInfo(clusterName, brokerAddr);
+
+                if (unregistration.isStale(this.brokerLiveTable.get(brokerAddrInfo))) {
+                    log.info("unregisterBroker, skip because the broker has registered again with a new channel, {}",
+                        brokerAddrInfo);
+                    continue;
+                }
 
                 BrokerLiveInfo brokerLiveInfo = this.brokerLiveTable.remove(brokerAddrInfo);
                 log.info("unregisterBroker, remove from brokerLiveTable {}, {}",
@@ -807,9 +822,11 @@ public class RouteInfoManager {
                 long last = next.getValue().getLastUpdateTimestamp();
                 long timeoutMillis = next.getValue().getHeartbeatTimeoutMillis();
                 if ((last + timeoutMillis) < System.currentTimeMillis()) {
-                    RemotingHelper.closeChannel(next.getValue().getChannel());
+                    // Keep the channel that expired, the broker may register again with a new one from here on
+                    Channel expiredChannel = next.getValue().getChannel();
+                    RemotingHelper.closeChannel(expiredChannel);
                     log.warn("The broker channel expired, {} {}ms", next.getKey(), timeoutMillis);
-                    this.onChannelDestroy(next.getKey());
+                    this.onChannelDestroy(next.getKey(), expiredChannel);
                 }
             }
         } catch (Exception e) {
@@ -817,7 +834,7 @@ public class RouteInfoManager {
         }
     }
 
-    public void onChannelDestroy(BrokerAddrInfo brokerAddrInfo) {
+    public void onChannelDestroy(BrokerAddrInfo brokerAddrInfo, Channel channel) {
         UnRegisterBrokerRequestHeader unRegisterRequest = new UnRegisterBrokerRequestHeader();
         boolean needUnRegister = false;
         if (brokerAddrInfo != null) {
@@ -834,7 +851,7 @@ public class RouteInfoManager {
         }
 
         if (needUnRegister) {
-            boolean result = this.submitUnRegisterBrokerRequest(unRegisterRequest);
+            boolean result = this.unRegisterService.submit(new BrokerUnregistration(unRegisterRequest, channel));
             log.info("the broker's channel destroyed, submit the unregister request at once, " +
                 "broker info: {}, submit result: {}", unRegisterRequest, result);
         }
@@ -867,7 +884,7 @@ public class RouteInfoManager {
         }
 
         if (needUnRegister) {
-            boolean result = this.submitUnRegisterBrokerRequest(unRegisterRequest);
+            boolean result = this.unRegisterService.submit(new BrokerUnregistration(unRegisterRequest, channel));
             log.info("the broker's channel destroyed, submit the unregister request at once, " +
                 "broker info: {}, submit result: {}", unRegisterRequest, result);
         }
@@ -1238,6 +1255,31 @@ class BrokerLiveInfo {
     public String toString() {
         return "BrokerLiveInfo [lastUpdateTimestamp=" + lastUpdateTimestamp + ", dataVersion=" + dataVersion
             + ", channel=" + channel + ", haServerAddr=" + haServerAddr + "]";
+    }
+}
+
+/**
+ * An unregister request waiting to be executed, with the channel whose destruction caused it. The channel is null when
+ * the unregistration was requested explicitly, such a request always applies to the current registration.
+ */
+class BrokerUnregistration {
+    private final UnRegisterBrokerRequestHeader request;
+    private final Channel destroyedChannel;
+
+    public BrokerUnregistration(UnRegisterBrokerRequestHeader request, Channel destroyedChannel) {
+        this.request = request;
+        this.destroyedChannel = destroyedChannel;
+    }
+
+    public UnRegisterBrokerRequestHeader getRequest() {
+        return request;
+    }
+
+    /**
+     * Returns true if the broker has registered again with another channel since the channel was destroyed.
+     */
+    public boolean isStale(BrokerLiveInfo current) {
+        return destroyedChannel != null && current != null && current.getChannel() != destroyedChannel;
     }
 }
 
