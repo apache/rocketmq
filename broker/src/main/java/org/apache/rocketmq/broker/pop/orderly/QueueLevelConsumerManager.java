@@ -128,27 +128,20 @@ public class QueueLevelConsumerManager extends ConfigManager implements Consumer
         List<Long> msgQueueOffsetList, StringBuilder orderInfoBuilder) {
         // init orderInfo map
         String key = buildKey(topic, group);
-        ConcurrentHashMap<Integer/*queueId*/, OrderInfo> qs = table.get(key);
-        if (qs == null) {
-            qs = new ConcurrentHashMap<>(16);
-            ConcurrentHashMap<Integer/*queueId*/, OrderInfo> old = table.putIfAbsent(key, qs);
-            if (old != null) {
-                qs = old;
+        OrderInfo orderInfo = new OrderInfo(attemptId, popTime, invisibleTime, msgQueueOffsetList, System.currentTimeMillis(), 0);
+        // Establish the container and install the lease atomically on the outer key, so a concurrent
+        // reclaim of a completed batch can never detach the map this new batch is written into.
+        table.compute(key, (k, qs) -> {
+            if (qs == null) {
+                qs = new ConcurrentHashMap<>(16);
             }
-        }
-
-        // create or merge orderInfo
-        OrderInfo orderInfo = qs.get(queueId);
-
-        if (orderInfo != null) { // merge order info
-            OrderInfo newOrderInfo = new OrderInfo(attemptId, popTime, invisibleTime, msgQueueOffsetList, System.currentTimeMillis(), 0);
-            newOrderInfo.mergeOffsetConsumedCount(orderInfo.attemptId, orderInfo.offsetList, orderInfo.offsetConsumedCount);
-
-            orderInfo = newOrderInfo;
-        } else { // create order info
-            orderInfo = new OrderInfo(attemptId, popTime, invisibleTime, msgQueueOffsetList, System.currentTimeMillis(), 0);
-        }
-        qs.put(queueId, orderInfo);
+            OrderInfo prev = qs.get(queueId);
+            if (prev != null) {
+                orderInfo.mergeOffsetConsumedCount(prev.attemptId, prev.offsetList, prev.offsetConsumedCount);
+            }
+            qs.put(queueId, orderInfo);
+            return qs;
+        });
 
         // calculate minConsumedTimes and build orderCountInfo
         Map<Long, Integer> offsetConsumedCount = orderInfo.offsetConsumedCount;
@@ -195,18 +188,12 @@ public class QueueLevelConsumerManager extends ConfigManager implements Consumer
      */
     @Override
     public boolean checkBlock(String attemptId, String topic, String group, int queueId, long invisibleTime) {
-        String key = buildKey(topic, group);
-        ConcurrentHashMap<Integer/*queueId*/, OrderInfo> qs = table.get(key);
+        // Pure query: do not create an empty container on miss; only update() establishes leases.
+        ConcurrentHashMap<Integer/*queueId*/, OrderInfo> qs = table.get(buildKey(topic, group));
         if (qs == null) {
-            qs = new ConcurrentHashMap<>(16);
-            ConcurrentHashMap<Integer/*queueId*/, OrderInfo> old = table.putIfAbsent(key, qs);
-            if (old != null) {
-                qs = old;
-            }
+            return false;
         }
-
         OrderInfo orderInfo = qs.get(queueId);
-
         if (orderInfo == null) {
             return false;
         }
@@ -379,8 +366,13 @@ public class QueueLevelConsumerManager extends ConfigManager implements Consumer
             }
 
             if (qs.isEmpty()) {
-                iterator.remove();
-                log.info("Order table is empty, Clean order info, {}:{}", topicAtGroup, qs);
+                table.computeIfPresent(topicAtGroup, (key, current) -> {
+                    if (current == qs && current.isEmpty()) {
+                        log.info("Order table is empty, Clean order info, {}:{}", key, current);
+                        return null;
+                    }
+                    return current;
+                });
                 continue;
             }
 

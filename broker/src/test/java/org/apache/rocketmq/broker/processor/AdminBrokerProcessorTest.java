@@ -1840,6 +1840,49 @@ public class AdminBrokerProcessorTest {
     }
 
     @Test
+    public void testResetOffset_LiteTopicRejectsNonZeroQueue() throws Exception {
+        String liteTopic = LiteUtil.toLmqName("parent", "channel");
+        String group = "group";
+        brokerController.getTopicConfigManager().getTopicConfigTable().put(liteTopic,
+            new TopicConfig(liteTopic, 1, 1, PermName.PERM_READ | PermName.PERM_WRITE));
+        brokerController.getSubscriptionGroupManager().getSubscriptionGroupTable().put(group, new SubscriptionGroupConfig());
+
+        ResetOffsetRequestHeader header = createRequestHeader(liteTopic, group, -1, false, 0, 1);
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.INVOKE_BROKER_TO_RESET_OFFSET, header);
+        request.makeCustomHeaderToNet();
+        RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
+
+        assertThat(response.getCode()).isEqualTo(ResponseCode.INVALID_PARAMETER);
+        assertThat(response.getBody()).isNull();
+        verify(messageStore, never()).getMaxOffsetInQueue(liteTopic, 1);
+        assertThat(brokerController.getConsumerOffsetManager().hasOffsetReset(liteTopic, group, 1)).isFalse();
+    }
+
+    @Test
+    public void testResetOffset_LiteTopicAcceptsQueueZeroAndAllQueues() throws Exception {
+        String liteTopic = LiteUtil.toLmqName("parent", "channel");
+        String group = "group";
+        brokerController.getTopicConfigManager().getTopicConfigTable().put(liteTopic,
+            new TopicConfig(liteTopic, 1, 1, PermName.PERM_READ | PermName.PERM_WRITE));
+        brokerController.getSubscriptionGroupManager().getSubscriptionGroupTable().put(group, new SubscriptionGroupConfig());
+        when(messageStore.getMaxOffsetInQueue(liteTopic, 0)).thenReturn(10L);
+
+        ResetOffsetRequestHeader header = createRequestHeader(liteTopic, group, -1, false, 5, 0);
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.INVOKE_BROKER_TO_RESET_OFFSET, header);
+        request.makeCustomHeaderToNet();
+        RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
+        assertThat(response.getCode()).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(brokerController.getConsumerOffsetManager().queryOffset(group, liteTopic, 0)).isEqualTo(5L);
+
+        header = createRequestHeader(liteTopic, group, -1, false, -1, -1);
+        request = RemotingCommand.createRequestCommand(RequestCode.INVOKE_BROKER_TO_RESET_OFFSET, header);
+        request.makeCustomHeaderToNet();
+        response = adminBrokerProcessor.processRequest(handlerContext, request);
+        assertThat(response.getCode()).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(brokerController.getConsumerOffsetManager().queryOffset(group, liteTopic, 0)).isEqualTo(10L);
+    }
+
+    @Test
     public void testGetConsumerStatus() throws RemotingCommandException {
         GetConsumerStatusRequestHeader requestHeader = new GetConsumerStatusRequestHeader();
         requestHeader.setGroup("group");

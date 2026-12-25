@@ -31,6 +31,7 @@ import org.apache.rocketmq.common.utils.NetworkUtil;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.proxy.common.utils.ProxyUtils;
+import org.apache.rocketmq.proxy.processor.channel.RemoteChannel;
 import org.apache.rocketmq.remoting.exception.RemotingCommandException;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
@@ -146,6 +147,14 @@ public class ProxyClientRemotingProcessor extends ClientRemotingProcessor {
         Channel channel = channelInfo.getChannel();
         if (channel == null) {
             log.warn("notifyUnsubscribeLite channel is null. {}", requestHeader);
+            return null;
+        }
+        if (channel instanceof RemoteChannel) {
+            // The client is connected to another proxy, and SimpleChannel reports a successful write while
+            // dropping the message, so the notification never reaches the client. The broker re-notifies on
+            // every full subscription sync until the client converges.
+            log.warn("notifyUnsubscribeLite dropped, client channel is remote. remoteProxyIp={}, {}",
+                ((RemoteChannel) channel).getRemoteProxyIp(), requestHeader);
             return null;
         }
         channel.writeAndFlush(request);

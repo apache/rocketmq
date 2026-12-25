@@ -24,6 +24,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.lite.LiteMetadataUtil;
 import org.apache.rocketmq.broker.offset.ConsumerOffsetManager;
+import org.apache.rocketmq.broker.offset.MemoryConsumerOrderInfoManager;
 import org.apache.rocketmq.broker.pop.PopConsumerLockService;
 import org.apache.rocketmq.broker.pop.PopConsumerService;
 import org.apache.rocketmq.broker.pop.orderly.ConsumerOrderInfoManager;
@@ -667,7 +668,7 @@ public class AckMessageProcessor implements NettyRequestProcessor {
         long invisibleTime = ExtraInfoUtil.getInvisibleTime(extraInfo);
 
         ConsumerOffsetManager consumerOffsetManager = this.brokerController.getConsumerOffsetManager();
-        ConsumerOrderInfoManager consumerOrderInfoManager =
+        MemoryConsumerOrderInfoManager consumerOrderInfoManager =
             brokerController.getPopLiteMessageProcessor().getConsumerOrderInfoManager();
         PopConsumerLockService consumerLockService = this.brokerController.getPopLiteMessageProcessor().getLockService();
 
@@ -681,9 +682,15 @@ public class AckMessageProcessor implements NettyRequestProcessor {
         }
 
         long dispatchOffset = -1L;
+        boolean timelyReclaim = this.brokerController.getBrokerConfig().isLiteOrderInfoReclaimEnable();
         try {
             oldOffset = consumerOffsetManager.queryOffset(group, lmqName, 0);
             if (ackOffset < oldOffset) {
+                return response;
+            }
+            if (timelyReclaim && !consumerOrderInfoManager.isPopTimeMatched(lmqName, group, 0, popTime)) {
+                // Expired handle: the lease was reclaimed after a full ack, released, or reset. Succeed
+                // without committing the offset, so an old handle can never advance or skip the position.
                 return response;
             }
             long nextOffset = consumerOrderInfoManager.commitAndNext(lmqName, group, 0, ackOffset, popTime);
@@ -691,6 +698,11 @@ public class AckMessageProcessor implements NettyRequestProcessor {
                 // admin related feature
                 if (!consumerOffsetManager.hasOffsetReset(lmqName, group, 0)) {
                     consumerOffsetManager.commitOffset("AckLiteHost", group, lmqName, 0, nextOffset);
+                    if (timelyReclaim) {
+                        // The offset commit completed normally: drop this batch only if the queue still
+                        // holds the fully acknowledged batch of this pop; a newer batch is kept.
+                        consumerOrderInfoManager.removeIfAllAck(lmqName, group, 0, popTime);
+                    }
                 }
 
                 if (!consumerOrderInfoManager.checkBlock(null, lmqName, group, 0, invisibleTime)) {

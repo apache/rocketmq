@@ -1654,6 +1654,7 @@ public class DefaultMessageStore implements MessageStore {
             }
 
             if (this.brokerConfig.isAutoDeleteUnusedStats()) {
+                this.storeStatsService.onTopicDeleted(topic);
                 if (!MixAll.isLmq(topic)) {
                     this.brokerStatsManager.onTopicDeleted(topic);
                 }

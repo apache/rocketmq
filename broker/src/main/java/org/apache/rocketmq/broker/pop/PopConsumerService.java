@@ -452,7 +452,7 @@ public class PopConsumerService extends ServiceThread {
         for (int i = 0; i < topicConfig.getReadQueueNums(); i++) {
             long index = (brokerController.getBrokerConfig().isPriorityOrderAsc() ?
                 topicConfig.getReadQueueNums() - 1 - i : i) + requestCount;
-            int current = (int) index % topicConfig.getReadQueueNums();
+            int current = (int) (index % topicConfig.getReadQueueNums());
             future = this.getMessageAsync(future, clientHost, groupId,
                 topicId, current, batchSize, filter, retryType);
         }
@@ -1047,7 +1047,7 @@ public class PopConsumerService extends ServiceThread {
                     ck.setBrokerName(brokerConfig.getBrokerName());
                     ck.addDiff(0);
                     ck.setRePutTimes(String.valueOf(record.getAttemptTimes()));
-                    int reviveQueueId = (int) record.getOffset() % brokerConfig.getReviveQueueNum();
+                    int reviveQueueId = (int) (record.getOffset() % brokerConfig.getReviveQueueNum());
                     MessageExtBrokerInner ckMsg =
                         brokerController.getPopMessageProcessor().buildCkMsg(ck, reviveQueueId);
                     brokerController.getMessageStore().asyncPutMessage(ckMsg).join();
