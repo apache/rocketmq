@@ -768,10 +768,10 @@ public class QueueLevelConsumerManager extends ConfigManager implements Consumer
             // merge offsetConsumedCount
             for (int i = 0; i < offsetList.size(); i++) {
                 long queueOffset = this.getQueueOffset(i);
-                if (preQueueOffsetSet.contains(queueOffset)) { // offset has be consumed
+                if (preQueueOffsetSet.contains(queueOffset)) {
                     int count = 1;
                     Integer preCount = prevOffsetConsumedCount.get(queueOffset);
-                    if (preCount != null) { // consumeTimes +1
+                    if (preCount != null) {
                         count = preCount + 1;
                     }
                     offsetConsumedCount.put(queueOffset, count);
