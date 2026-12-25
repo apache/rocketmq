@@ -22,6 +22,7 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -175,6 +176,106 @@ public class TimerWheelTest {
             assertEquals(9, replacement.getSlot(delayedTime + precisionMs).firstPos);
         } finally {
             replacement.shutdown();
+        }
+    }
+
+    @Test
+    public void dirtySlotSnapshotCopyTest() throws Exception {
+        String path = baseDir + "_dirty";
+        long firstTime = defaultDelay + precisionMs;
+        long secondTime = defaultDelay + 2 * precisionMs;
+        TimerWheel wheel = new TimerWheel(path, slotsTotal, precisionMs, -1, true);
+        try {
+            wheel.putSlot(firstTime, 1, 2, 3, 4);
+            wheel.putSlot(secondTime, 5, 6, 7, 8);
+            wheel.copyForSnapshot();
+            assertEquals(slotsTotal * 2, wheel.getLastSnapshotCopiedSlots());
+
+            // no writes since the freeze: the snapshot buffer stays valid without a memcpy
+            wheel.copyForSnapshot();
+            assertEquals(0, wheel.getLastSnapshotCopiedSlots());
+            wheel.backup(100);
+
+            // only the slot written after the freeze is refreshed
+            wheel.putSlot(secondTime, 9, 10, 11, 12);
+            wheel.copyForSnapshot();
+            assertEquals(1, wheel.getLastSnapshotCopiedSlots());
+            wheel.backup(200);
+
+            TimerWheel first = new TimerWheel(path, slotsTotal, precisionMs, 100);
+            try {
+                Slot unchanged = first.getSlot(firstTime);
+                assertEquals(1, unchanged.firstPos);
+                assertEquals(4, unchanged.magic);
+                assertEquals(5, first.getSlot(secondTime).firstPos);
+            } finally {
+                first.shutdown();
+            }
+
+            TimerWheel second = new TimerWheel(path, slotsTotal, precisionMs, 200);
+            try {
+                assertEquals(1, second.getSlot(firstTime).firstPos);
+                Slot updated = second.getSlot(secondTime);
+                assertEquals(9, updated.firstPos);
+                assertEquals(12, updated.magic);
+            } finally {
+                second.shutdown();
+            }
+
+            // a dense dirty set falls back to the sequential full-wheel copy
+            for (int i = 0; i < slotsTotal * 2 / 2; i++) {
+                wheel.putSlot(defaultDelay + (i + 1) * (long) precisionMs, i, i, i, i);
+            }
+            wheel.copyForSnapshot();
+            assertEquals(slotsTotal * 2, wheel.getLastSnapshotCopiedSlots());
+        } finally {
+            wheel.shutdown();
+            StoreTestUtils.deleteFile(path);
+            StoreTestUtils.deleteFile(path + ".100");
+            StoreTestUtils.deleteFile(path + ".200");
+        }
+    }
+
+    @Test
+    public void snapshotCopyAfterFailedSegmentForceTest() throws Exception {
+        int bigSlots = 40000;
+        String path = baseDir + "_failed_force";
+        FailingForceTimerWheel wheel = new FailingForceTimerWheel(path, bigSlots, precisionMs);
+        try {
+            long base = System.currentTimeMillis() / precisionMs * precisionMs;
+            long highSlotTime = base + 33000L * precisionMs;
+            wheel.putSlot(highSlotTime, 1, 2, 3, 4);
+            wheel.copyForSnapshot();
+            wheel.backup(100);
+
+            wheel.failNextForce();
+            wheel.putSlot(highSlotTime, 5, 6, 7, 8);
+            wheel.copyForSnapshot();
+            assertThrows(IOException.class, () -> wheel.backup(200));
+
+            // A failed segment force leaves the snapshot limit at the end of that segment.
+            // The next sparse freeze must still update a slot beyond that limit.
+            wheel.putSlot(highSlotTime, 9, 10, 11, 12);
+            wheel.copyForSnapshot();
+            assertEquals(1, wheel.getLastSnapshotCopiedSlots());
+            wheel.backup(300);
+
+            TimerWheel snapshot = new TimerWheel(path, bigSlots, precisionMs, 300);
+            try {
+                Slot slot = snapshot.getSlot(highSlotTime);
+                assertEquals(9, slot.firstPos);
+                assertEquals(11, slot.num);
+                assertEquals(12, slot.magic);
+            } finally {
+                snapshot.shutdown();
+            }
+        } finally {
+            wheel.shutdown();
+            StoreTestUtils.deleteFile(path);
+            StoreTestUtils.deleteFile(path + ".100");
+            StoreTestUtils.deleteFile(path + ".200");
+            StoreTestUtils.deleteFile(path + ".200.tmp");
+            StoreTestUtils.deleteFile(path + ".300");
         }
     }
 
@@ -333,6 +434,27 @@ public class TimerWheelTest {
         baseReader.shutdown();
         wheel.shutdown();
         StoreTestUtils.deleteFile(dir);
+    }
+
+    private static class FailingForceTimerWheel extends TimerWheel {
+        private boolean failNextForce;
+
+        FailingForceTimerWheel(String fileName, int slotsTotal, int precisionMs) throws IOException {
+            super(fileName, slotsTotal, precisionMs, -1, true);
+        }
+
+        void failNextForce() {
+            this.failNextForce = true;
+        }
+
+        @Override
+        void forceSnapshotSegment(FileChannel fileChannel) throws IOException {
+            if (failNextForce) {
+                failNextForce = false;
+                throw new IOException("injected segment force failure");
+            }
+            super.forceSnapshotSegment(fileChannel);
+        }
     }
 
     @After
