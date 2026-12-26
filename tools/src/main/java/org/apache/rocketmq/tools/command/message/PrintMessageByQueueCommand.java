@@ -205,8 +205,10 @@ public class PrintMessageByQueueCommand implements SubCommand {
                     long nextOffset = pullResult.getNextBeginOffset();
                     switch (pullResult.getPullStatus()) {
                         case FOUND:
-                            calculateByTag(pullResult.getMsgFoundList(), tagCalmap, calByTag);
-                            printMessage(pullResult.getMsgFoundList(), charsetName, printMsg, printBody);
+                            List<MessageExt> messages = PrintMessageSubCommand.messagesBeforeOffset(
+                                pullResult.getMsgFoundList(), maxOffset);
+                            calculateByTag(messages, tagCalmap, calByTag);
+                            printMessage(messages, charsetName, printMsg, printBody);
                             break;
                         case NO_MATCHED_MSG:
                             if (nextOffset <= offset) {
