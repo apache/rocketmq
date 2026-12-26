@@ -150,8 +150,8 @@ public class StatisticsBrief {
                 slotNumLeft -= slotNum;
             }
         }
-        // MAX_VALUE: the last slot
-        return Integer.MAX_VALUE;
+        // The overflow slot has no upper bound below the maximum observed sample.
+        return Long.MAX_VALUE;
     }
 
     private int getSlotIndex(long num) {
