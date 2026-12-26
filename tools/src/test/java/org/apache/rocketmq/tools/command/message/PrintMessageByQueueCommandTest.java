@@ -117,7 +117,42 @@ public class PrintMessageByQueueCommandTest {
         Assert.assertEquals(Collections.singletonList(0L), consumer.requestedOffsets);
     }
 
-    private static String runTagScan(ScriptedConsumer consumer) throws Exception {
+    @Test
+    public void testEndOffsetLimitsBothOutputAndTagCount() throws Exception {
+        MessageExt last = message(4, "last");
+        MessageExt atEnd = message(5, "at-end");
+        MessageExt later = message(9, "later");
+        ScriptedConsumer consumer = new ScriptedConsumer(
+            new PullResult(PullStatus.FOUND, 10, 0, 33, Arrays.asList(last, atEnd, later)));
+
+        String output = runTagScan(consumer, "-e", "5000", "-p", "true");
+
+        Assert.assertTrue(output.contains("MSGID: last"));
+        Assert.assertFalse(output.contains("MSGID: at-end"));
+        Assert.assertFalse(output.contains("MSGID: later"));
+        Assert.assertTrue(output.replaceAll("\\s+", " ").contains("Tag: TagA Count: 1"));
+    }
+
+    @Test
+    public void testFirstMatchingTagBeyondEndOffsetIsNotCounted() throws Exception {
+        ScriptedConsumer consumer = new ScriptedConsumer(
+            new PullResult(PullStatus.FOUND, 10, 0, 33, Collections.singletonList(message(9, "later"))));
+
+        String output = runTagScan(consumer, "-e", "5000", "-p", "true");
+
+        Assert.assertFalse(output.contains("Tag:"));
+        Assert.assertFalse(output.contains("MSGID:"));
+    }
+
+    private static MessageExt message(long offset, String id) {
+        MessageExt message = new MessageExt();
+        message.setQueueOffset(offset);
+        message.setMsgId(id);
+        message.setTags("TagA");
+        return message;
+    }
+
+    private static String runTagScan(ScriptedConsumer consumer, String... extraArgs) throws Exception {
         PrintMessageByQueueCommand command = new PrintMessageByQueueCommand() {
             @Override
             DefaultMQPullConsumer createConsumer(RPCHook rpcHook) {
@@ -125,8 +160,10 @@ public class PrintMessageByQueueCommandTest {
             }
         };
         Options options = command.buildCommandlineOptions(new Options());
-        CommandLine arguments = new DefaultParser().parse(options,
-            new String[] {"-t", "TestTopic", "-a", "broker-a", "-i", "0", "-s", "TagA", "-f", "true"});
+        List<String> args = new ArrayList<>(Arrays.asList(
+            "-t", "TestTopic", "-a", "broker-a", "-i", "0", "-s", "TagA", "-f", "true"));
+        Collections.addAll(args, extraArgs);
+        CommandLine arguments = new DefaultParser().parse(options, args.toArray(new String[0]));
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         PrintStream original = System.out;
         try (PrintStream captured = new PrintStream(output, true, "UTF-8")) {
@@ -164,6 +201,12 @@ public class PrintMessageByQueueCommandTest {
         @Override
         public long maxOffset(MessageQueue queue) {
             return 33;
+        }
+
+        @Override
+        public long searchOffset(MessageQueue queue, long timestamp) {
+            Assert.assertEquals(5000L, timestamp);
+            return 5;
         }
 
         @Override

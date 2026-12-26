@@ -46,6 +46,16 @@ public class PrintMessageSubCommand implements SubCommand {
         return timestamp;
     }
 
+    static List<MessageExt> messagesBeforeOffset(List<MessageExt> messages, long maxOffset) {
+        // A filtered pull can skip offsets, so limiting the batch size alone
+        // cannot keep matches within the requested queue range.
+        int end = messages.size();
+        while (end > 0 && messages.get(end - 1).getQueueOffset() >= maxOffset) {
+            end--;
+        }
+        return end == messages.size() ? messages : messages.subList(0, end);
+    }
+
     public static void printMessage(final List<MessageExt> msgs, final String charsetName, boolean printBody) {
         for (MessageExt msg : msgs) {
             try {
@@ -160,7 +170,8 @@ public class PrintMessageSubCommand implements SubCommand {
                         offset = pullResult.getNextBeginOffset();
                         switch (pullResult.getPullStatus()) {
                             case FOUND:
-                                printMessage(pullResult.getMsgFoundList(), charsetName, printBody);
+                                printMessage(messagesBeforeOffset(pullResult.getMsgFoundList(), maxOffset),
+                                    charsetName, printBody);
                                 break;
                             case NO_MATCHED_MSG:
                                 System.out.printf("%s no matched msg. status=%s, offset=%s%n", mq, pullResult.getPullStatus(), offset);
