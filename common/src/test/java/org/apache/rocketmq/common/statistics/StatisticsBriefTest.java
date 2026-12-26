@@ -79,6 +79,17 @@ public class StatisticsBriefTest {
     }
 
     @Test
+    public void testTp999PreservesLongSamplesInOverflowSlot() {
+        StatisticsBrief brief = new StatisticsBrief(new long[][] {{1000, 10}});
+        long value = 3_000_000_000L;
+        for (int i = 0; i < 1000; i++) {
+            brief.sample(value);
+        }
+
+        assertEquals(value, brief.tp999());
+    }
+
+    @Test
     public void testValidBoundaryAndSamplingBehavior() {
         // Aligns with BrokerStatsManager metadata where first bucket allows slotNum == rangeMax (width 1 per slot).
         StatisticsBrief brief = new StatisticsBrief(new long[][] {{10, 10}, {100, 10}});
