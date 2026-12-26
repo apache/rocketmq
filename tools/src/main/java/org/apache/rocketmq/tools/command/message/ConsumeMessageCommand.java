@@ -216,12 +216,13 @@ public class ConsumeMessageCommand implements SubCommand {
     }
 
     private void pullMessageByQueue(MessageQueue mq, long minOffset, long maxOffset) {
+        // maxOffset is the next offset to be written, not a message in this snapshot.
         READQ:
-        for (long offset = minOffset; offset <= maxOffset; ) {
+        for (long offset = minOffset; offset < maxOffset; ) {
             PullResult pullResult = null;
             try {
                 long remaining = maxOffset - offset;
-                int maxNums = remaining >= PULL_BATCH_SIZE ? PULL_BATCH_SIZE : (int) (remaining + 1);
+                int maxNums = (int) Math.min(remaining, PULL_BATCH_SIZE);
                 pullResult = defaultMQPullConsumer.pull(mq, "*", offset, maxNums);
             } catch (Exception e) {
                 e.printStackTrace();
@@ -267,9 +268,12 @@ public class ConsumeMessageCommand implements SubCommand {
                 if (timeValueEnd > 0) {
                     maxOffset = defaultMQPullConsumer.searchOffset(mq, timeValueEnd);
                 }
+                if (minOffset >= maxOffset) {
+                    continue;
+                }
                 if (maxOffset - minOffset > countLeft) {
                     System.out.printf("The older %d message of the %d queue will be provided\n", countLeft, mq.getQueueId());
-                    maxOffset = minOffset + countLeft - 1;
+                    maxOffset = minOffset + countLeft;
                     countLeft = 0;
                 } else {
                     countLeft = countLeft - (maxOffset - minOffset);
@@ -293,14 +297,14 @@ public class ConsumeMessageCommand implements SubCommand {
             if (timeValueEnd > 0) {
                 maxOffset = defaultMQPullConsumer.searchOffset(mq, timeValueEnd);
             }
-            if (offset > maxOffset) {
+            if (offset >= maxOffset) {
                 System.out.printf("%s no matched msg, offset=%s\n", mq, offset);
                 return;
             }
             minOffset = minOffset > offset ? minOffset : offset;
             if (maxOffset - minOffset > messageCount) {
                 System.out.printf("The oldler %d message will be provided\n", messageCount);
-                maxOffset = minOffset + messageCount - 1;
+                maxOffset = minOffset + messageCount;
             }
 
             pullMessageByQueue(mq, minOffset, maxOffset);
