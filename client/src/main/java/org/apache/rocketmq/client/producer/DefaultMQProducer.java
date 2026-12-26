@@ -162,6 +162,8 @@ public class DefaultMQProducer extends ClientConfig implements MQProducer {
      * Instance for batching message automatically
      */
     private ProduceAccumulator produceAccumulator = null;
+    // Guarded by this. Release only the accumulator that this producer successfully started.
+    private ProduceAccumulator startedAccumulator;
 
     /**
      * Indicate whether to block message when asynchronous sending traffic is too heavy.
@@ -372,10 +374,13 @@ public class DefaultMQProducer extends ClientConfig implements MQProducer {
      */
     @Override
     public void start() throws MQClientException {
-        this.setProducerGroup(withNamespace(this.producerGroup));
-        this.defaultMQProducerImpl.start();
-        if (this.produceAccumulator != null) {
-            this.produceAccumulator.start();
+        synchronized (this) {
+            this.setProducerGroup(withNamespace(this.producerGroup));
+            this.defaultMQProducerImpl.start();
+            if (produceAccumulator != null && startedAccumulator == null) {
+                produceAccumulator.start();
+                startedAccumulator = produceAccumulator;
+            }
         }
         if (enableTrace) {
             try {
@@ -410,9 +415,14 @@ public class DefaultMQProducer extends ClientConfig implements MQProducer {
      */
     @Override
     public void shutdown() {
-        this.defaultMQProducerImpl.shutdown();
-        if (this.produceAccumulator != null) {
-            this.produceAccumulator.shutdown();
+        ProduceAccumulator accumulatorToRelease;
+        synchronized (this) {
+            this.defaultMQProducerImpl.shutdown();
+            accumulatorToRelease = startedAccumulator;
+            startedAccumulator = null;
+        }
+        if (accumulatorToRelease != null) {
+            accumulatorToRelease.shutdown();
         }
         if (null != traceDispatcher) {
             traceDispatcher.shutdown();
