@@ -2624,7 +2624,21 @@ public class CommitLog implements Swappable {
         }
     }
 
+    /**
+     * Ops entry point: apply {@code mode} to <b>all existing</b> CommitLog files.
+     * Called by AdminBrokerProcessor#setCommitLogReadaheadMode when an admin issues the
+     * readahead-mode command — the processor flips the {@code dataReadAheadEnable}
+     * config (which governs <i>future</i> files rolled by the write path) and invokes
+     * this scan in the same request to change the <i>current</i> files at once.
+     *
+     * <p>Only {@link LibC#MADV_NORMAL} and {@link LibC#MADV_RANDOM} make sense here
+     * (the caller validates them). Skipped entirely on Windows (no madvise semantics);
+     * the whole loop is best-effort — a per-file madvise failure only logs.
+     *
+     * @param mode the madvise advice to apply to every mapped file in the queue
+     */
     public void scanFileAndSetReadMode(int mode) {
+        // madvise has no meaning on Windows
         if (MixAll.isWindows()) {
             log.info("windows os stop scanFileAndSetReadMode");
             return;
@@ -2639,12 +2653,40 @@ public class CommitLog implements Swappable {
         }
     }
 
+    /**
+     * Thin JNA wrapper over libc {@code madvise} (see store/util/LibC): sets the kernel
+     * page-readahead policy on the mapped file's <b>entire</b> mmap region. The address
+     * is taken straight from the cached DirectByteBuffer, and the length is the full
+     * file size (default 1GB) — not just the written part, since the advice binds to
+     * the VMA range.
+     *
+     * <p>Why MADV_RANDOM on a file that is about to be <i>appended</i> sequentially:
+     * the kernel treats regular write page-faults on a VMA as a locality hint too and
+     * speculatively pre-faults the unwritten tail, wasting IO and polluting the page
+     * cache that should hold hot data. The write path calls this on every freshly
+     * rolled file once {@code isCloseReadAhead()} holds (non-Windows and
+     * {@code dataReadAheadEnable=false}, off by default).
+     *
+     * <p>Note the trade-off: being a VMA-wide setting, MADV_RANDOM also suppresses
+     * readahead for <i>readers</i> of the same file — most notably HA catch-up
+     * transfers, which stream large sequential ranges; the admin command backed by
+     * {@link #scanFileAndSetReadMode} is the escape hatch to flip back to MADV_NORMAL.
+     *
+     * <p>Best-effort by design: a non-zero return only logs an error (e.g. EINVAL when
+     * the mapping has been swapped/unmapped) and no caller consumes the result.
+     *
+     * @param mappedFile the file whose mmap region gets the advice; null logs an error
+     * @param mode       {@link LibC#MADV_NORMAL} or {@link LibC#MADV_RANDOM}
+     * @return the raw madvise return code (0 = success), for logging only
+     */
     private int setFileReadMode(MappedFile mappedFile, int mode) {
         if (null == mappedFile) {
             log.error("setFileReadMode mappedFile is null");
             return -1;
         }
+        // base address of the mmap region, straight from the cached buffer
         final long address = PlatformDependent.directBufferAddress(mappedFile.getMappedByteBuffer());
+        // advice covers the whole mapped size, not just what has been written so far
         int madvise = LibC.INSTANCE.madvise(new Pointer(address), new NativeLong(mappedFile.getFileSize()), mode);
         if (madvise != 0) {
             log.error("setFileReadMode error fileName: {}, madvise: {}, mode:{}", mappedFile.getFileName(), madvise, mode);
