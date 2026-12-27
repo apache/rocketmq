@@ -557,7 +557,9 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
                         return -1;
                     }
                 } else if (lc == Short.class) {
-                    if (rc == Integer.class) {
+                    if (rc == Byte.class) {
+                        rv = Short.valueOf(((Number) rv).shortValue());
+                    } else if (rc == Integer.class) {
                         lv = Integer.valueOf(((Number) lv).intValue());
                     } else if (rc == Long.class) {
                         lv = Long.valueOf(((Number) lv).longValue());
@@ -571,7 +573,9 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
                         return -1;
                     }
                 } else if (lc == Integer.class) {
-                    if (rc == Long.class) {
+                    if (rc == Byte.class || rc == Short.class) {
+                        rv = Integer.valueOf(((Number) rv).intValue());
+                    } else if (rc == Long.class) {
                         lv = Long.valueOf(((Number) lv).longValue());
                     } else if (rc == Float.class) {
                         lv = new Float(((Number) lv).floatValue());
@@ -583,7 +587,7 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
                         return -1;
                     }
                 } else if (lc == Long.class) {
-                    if (rc == Integer.class) {
+                    if (rc == Byte.class || rc == Short.class || rc == Integer.class) {
                         rv = Long.valueOf(((Number) rv).longValue());
                     } else if (rc == Float.class) {
                         lv = new Float(((Number) lv).floatValue());
@@ -595,9 +599,7 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
                         return -1;
                     }
                 } else if (lc == Float.class) {
-                    if (rc == Integer.class) {
-                        rv = new Float(((Number) rv).floatValue());
-                    } else if (rc == Long.class) {
+                    if (rc == Byte.class || rc == Short.class || rc == Integer.class || rc == Long.class) {
                         rv = new Float(((Number) rv).floatValue());
                     } else if (rc == Double.class) {
                         lv = new Double(((Number) lv).doubleValue());
@@ -607,12 +609,9 @@ public abstract class ComparisonExpression extends BinaryExpression implements B
                         return -1;
                     }
                 } else if (lc == Double.class) {
-                    if (rc == Integer.class) {
+                    if (rc == Byte.class || rc == Short.class || rc == Integer.class
+                        || rc == Long.class || rc == Float.class) {
                         rv = new Double(((Number) rv).doubleValue());
-                    } else if (rc == Long.class) {
-                        rv = new Double(((Number) rv).doubleValue());
-                    } else if (rc == Float.class) {
-                        rv = new Float(((Number) rv).doubleValue());
                     } else if (convertStringExpressions && rc == String.class) {
                         rv = Double.valueOf((String) rv);
                     } else {
