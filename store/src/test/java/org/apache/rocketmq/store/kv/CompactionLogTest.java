@@ -245,6 +245,11 @@ public class CompactionLogTest {
         when(dest.getLog()).thenReturn(destMFQ);
         List<MappedFile> destFiles = Lists.newArrayList();
         when(destMFQ.getMappedFiles()).thenReturn(destFiles);
+        SparseConsumeQueue destCq = mock(SparseConsumeQueue.class);
+        MappedFileQueue destCqMFQ = mock(MappedFileQueue.class);
+        when(dest.getCQ()).thenReturn(destCq);
+        when(destCq.getMappedFileQueue()).thenReturn(destCqMFQ);
+        when(destCqMFQ.getMappedFiles()).thenReturn(Lists.newArrayList());
 
         List<MappedFile> srcFiles = Lists.newArrayList();
         String fileName = logPath + File.separator + COMPACTING_SUB_FOLDER + File.separator + String.format("%010d", 0);
@@ -254,7 +259,13 @@ public class CompactionLogTest {
         when(srcMFQ.getMappedFiles()).thenReturn(srcFiles);
         CompactionLog.TopicPartitionLog src = mock(CompactionLog.TopicPartitionLog.class);
         when(src.getLog()).thenReturn(srcMFQ);
+        SparseConsumeQueue srcCq = mock(SparseConsumeQueue.class);
+        MappedFileQueue srcCqMFQ = mock(MappedFileQueue.class);
+        when(src.getCQ()).thenReturn(srcCq);
+        when(srcCq.getMappedFileQueue()).thenReturn(srcCqMFQ);
+        when(srcCqMFQ.getMappedFiles()).thenReturn(Lists.newArrayList());
 
+        FieldUtils.writeField(clog, "putMessageLock", new PutMessageSpinLock(), true);
         FieldUtils.writeField(clog, "readMessageLock", new PutMessageSpinLock(), true);
 
         clog.replaceFiles(Lists.newArrayList(), dest, src);
