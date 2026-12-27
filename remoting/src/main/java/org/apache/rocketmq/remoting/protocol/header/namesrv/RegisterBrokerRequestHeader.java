@@ -43,6 +43,13 @@ public class RegisterBrokerRequestHeader implements CommandCustomHeader {
     private String haServerAddr;
     @CFNotNull
     private Long brokerId;
+    /**
+     * set by broker:
+     *  if enableActingMaster: BrokerConfig.brokerNotActiveTimeoutMillis
+     *  else: null
+     * reset by nameserver:
+     *  if null: RouteInfoManager.DEFAULT_BROKER_CHANNEL_EXPIRED_TIME
+     */
     @CFNullable
     private Long heartbeatTimeoutMillis;
     @CFNullable

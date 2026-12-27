@@ -320,18 +320,49 @@ public class MappedFileQueue implements Swappable {
         return 0;
     }
 
+    /**
+     * Return the last (newest) mapped file, lazily rolling to a fresh one when needed:
+     * a new file is created only if the queue is empty or the last file is already
+     * {@link MappedFile#isFull()}; otherwise the existing tail is returned as-is. With
+     * {@code needCreate=false} no file is ever created (the tail may then be full, or
+     * null on an empty queue — callers like {@link #howMuchFallBehind} just read from
+     * whatever comes back). Creation goes through {@link #tryCreateMappedFile}, which
+     * delegates to the AllocateMappedFileService pre-allocation (blocking up to 5s for
+     * the requested file while the one after it is queued in advance); a creation
+     * failure returns null.
+     *
+     * <p>Note that {@code startOffset} only participates in the calculation when the
+     * queue is empty: it is rounded down to a mappedFileSize boundary to decide the
+     * start offset (and file name) of the very first file. Once a tail file exists, the
+     * next offset is derived from it — which is why the CommitLog write path can pass 0
+     * on END_OF_FILE retries, while the HA append path passes the real offset to
+     * bootstrap an empty follower queue at the leader's position.
+     *
+     * <p>Not thread-safe by itself: concurrent rolling is prevented by the caller's
+     * write lock (e.g. CommitLog#putMessageLock), not by this method.
+     *
+     * @param startOffset logical offset the returned file should cover; only used to
+     *                    align the first file of an empty queue
+     * @param needCreate  whether a new file may be created when the queue is empty or
+     *                    the tail file is full
+     * @return the last mapped file, or null if the queue is empty and no file was
+     *         created (needCreate=false) or creation failed
+     */
     public MappedFile getLastMappedFile(final long startOffset, boolean needCreate) {
         long createOffset = -1;
         MappedFile mappedFileLast = getLastMappedFile();
 
+        // empty queue: align the first file down to a file-size boundary
         if (mappedFileLast == null) {
             createOffset = startOffset - (startOffset % this.mappedFileSize);
         }
 
+        // tail is full: roll to the next file offset (startOffset plays no role here)
         if (mappedFileLast != null && mappedFileLast.isFull()) {
             createOffset = mappedFileLast.getFileFromOffset() + this.mappedFileSize;
         }
 
+        // lazy rolling: create only when allowed, otherwise hand back the raw tail
         if (createOffset != -1 && needCreate) {
             return tryCreateMappedFile(createOffset);
         }
@@ -396,14 +427,39 @@ public class MappedFileQueue implements Swappable {
         return mappedFile;
     }
 
+    /**
+     * Convenience delegate to {@link #getLastMappedFile(long, boolean)} with
+     * {@code needCreate=true}: make sure a usable tail file exists that covers
+     * {@code startOffset}, creating one if the queue is empty or the tail is full.
+     * Used by the HA append path (CommitLog#appendData, which needs the empty-queue
+     * alignment for a cold-start follower) and by the various queues (ConsumeQueue,
+     * TimerLog, CompactionLog...) to bring up the file for a target offset.
+     *
+     * @param startOffset the logical offset the returned file should cover
+     * @return the last mapped file, or null if creation failed
+     */
     public MappedFile getLastMappedFile(final long startOffset) {
         return getLastMappedFile(startOffset, true);
     }
 
+    /**
+     * Return the newest mapped file without ever creating one. The result may be null
+     * (empty queue) or a file that is already full — write paths must detect that via
+     * {@link #isEmptyOrCurrentFileFull()} / {@link #shouldRoll(int)} and roll
+     * explicitly. This is the hot getter: a CommitLog message put reads its target file
+     * from here once per message, under the putMessageLock.
+     *
+     * <p>The while/catch is a retry against concurrent expired-file removal:
+     * {@code mappedFiles} is a CopyOnWriteArrayList, so {@code isEmpty()} and
+     * {@code get(size()-1)} are not atomic and the index can go stale between them.
+     * The commented-out {@code //continue} is an upstream quirk — falling through to
+     * the re-evaluated loop condition has exactly the same effect.
+     */
     public MappedFile getLastMappedFile() {
         MappedFile mappedFileLast = null;
         while (!this.mappedFiles.isEmpty()) {
             try {
+                // may race with a concurrent remove -> IndexOutOfBoundsException below
                 mappedFileLast = this.mappedFiles.get(this.mappedFiles.size() - 1);
                 break;
             } catch (IndexOutOfBoundsException e) {
@@ -686,17 +742,30 @@ public class MappedFileQueue implements Swappable {
     }
 
     /**
-     * Finds a mapped file by offset.
+     * Locate the mapped file containing the given physical offset.
      *
-     * @param offset Offset.
-     * @param returnFirstOnNotFound If the mapped file is not found, then return the first one.
-     * @return Mapped file or null (when not found and returnFirstOnNotFound is <code>false</code>).
+     * <p>The lookup strategy:
+     * <ol>
+     *   <li><b>Index-based</b> (O(1)) — computes the index from the offset
+     *       and the first file's offset and accesses the list directly</li>
+     *   <li><b>Iteration</b> (O(n)) — falls back to a linear scan when the
+     *       index-based result does not match the expected range</li>
+     *   <li>return first if returnFirstOnNotFound is true</li>
+     *   <li>return null if not found</li>
+     * </ol>
+     *
+     * @param offset               physical offset to find
+     * @param returnFirstOnNotFound if {@code true}, returns the first mapped
+     *                              file when the offset is outside the range
+     * @return the mapped file, or {@code null} if not found and
+     *         {@code returnFirstOnNotFound} is {@code false}
      */
     public MappedFile findMappedFileByOffset(final long offset, final boolean returnFirstOnNotFound) {
         try {
             MappedFile firstMappedFile = this.getFirstMappedFile();
             MappedFile lastMappedFile = this.getLastMappedFile();
             if (firstMappedFile != null && lastMappedFile != null) {
+                // offset is not in range of [firstOffset, lastOffset]
                 if (offset < firstMappedFile.getFileFromOffset() || offset >= lastMappedFile.getFileFromOffset() + this.mappedFileSize) {
                     LOG_ERROR.warn("Offset not matched. Request offset: {}, firstOffset: {}, lastOffset: {}, mappedFileSize: {}, mappedFiles count: {}",
                         offset,
@@ -705,6 +774,7 @@ public class MappedFileQueue implements Swappable {
                         this.mappedFileSize,
                         this.mappedFiles.size());
                 } else {
+                    // get file by index
                     int index = (int) ((offset / this.mappedFileSize) - (firstMappedFile.getFileFromOffset() / this.mappedFileSize));
                     MappedFile targetFile = null;
                     try {
@@ -717,6 +787,7 @@ public class MappedFileQueue implements Swappable {
                         return targetFile;
                     }
 
+                    // iterate to find file
                     for (MappedFile tmpMappedFile : this.mappedFiles) {
                         if (offset >= tmpMappedFile.getFileFromOffset()
                             && offset < tmpMappedFile.getFileFromOffset() + this.mappedFileSize) {
