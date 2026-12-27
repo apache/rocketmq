@@ -9,11 +9,13 @@ Its long-running [`comment`](../../tree/comment) branch annotates the upstream s
 English comments on the classes and methods that matter for understanding how the broker works —
 **without changing any code logic**.
 
-The annotations are written for readers who want to learn RocketMQ internals from the code itself:
-they explain *why* a method exists, who actually calls it, what the parameters and return values
-mean in real deployment modes (master/slave HA, DLedger, controller, RocksDB store, Pop/LiteTopic…),
-and where the known pitfalls are. Every statement is verified against the current source before it
-is committed — call sites, config defaults and edge-case behavior included.
+It is one of three sibling projects:
+
+| Project | What it is |
+|---|---|
+| **[RocketMQ-wolf](https://github.com/wolforest/rocketmq-wolf)** | The refactored branch — production-ready, 10W+ optimizations, 1,200+ days of maintenance |
+| **RocketMQ-comment** (this repo) | The official branch + pure-annotation version |
+| **[Clean-RocketMQ](https://github.com/wolforest/clean-rocketmq)** · [wolfmq.com](https://wolfmq.com) | Rewritten from scratch — the legacy and evolution of RocketMQ |
 
 ---
 
@@ -88,9 +90,6 @@ reviewable at any time.
 ## Related
 
 - [Apache RocketMQ](https://github.com/apache/rocketmq) — the upstream project
-- [Clean-RocketMQ](https://github.com/wolforest/clean-rocketmq) · [wolfmq.com](https://wolfmq.com)
-  — the next-generation rework of this study effort: a minimal, readable message queue built
-  from what was learned here
 
 ## License
 
