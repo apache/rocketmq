@@ -1424,35 +1424,113 @@ public class DefaultMessageStore implements MessageStore {
         return 0;
     }
 
+    /**
+     * Read raw CommitLog data starting at a physical offset,
+     * the read-side counterpart of {@link #appendToCommitLog}.
+     * Delegates to {@link CommitLog#getData}, which locates the mapped file
+     * containing {@code offset} and returns a {@link SelectMappedBufferResult}
+     * wrapping the mmap buffer from that position to the file's readable end.
+     * (the committed read position, so unwritten tail bytes are never exposed)
+     * — a zero-copy view, not a single decoded message.
+     *
+     * <p>Typical callers:
+     * <ul>
+     *   <li>the HA connections on the leader side (DefaultHAConnection /
+     *       AutoSwitchHAConnection), which grab a chunk from nextTransferFromWhere and
+     *       stream a bounded part of it down to followers;</li>
+     *   <li>{@link #isOffsetAligned}, which parses the message at the offset to check
+     *       it is a valid record start;</li>
+     *   <li>TimerMessageStore, reading messages out of the wheel.</li>
+     * </ul>
+     *
+     * <p>The buffer holds a reference on the underlying MappedFile, so the caller must
+     * call {@code release()} when done; reading is not blocked if the file is being
+     * concurrently deleted, the result is just null.
+     *
+     * @param offset the physical offset in CommitLog to read from
+     * @return a buffer from offset to the readable end of its mapped file, or null if
+     *         the store is shut down, no mapped file covers the offset (e.g. the file
+     *         has been deleted), or the file reference could not be acquired
+     */
     @Override
     public SelectMappedBufferResult getCommitLogData(final long offset) {
+        // (the warn message below still mentions the old name "getPhyQueueData")
         if (this.shutdown) {
             LOGGER.warn("message store has shutdown, so getPhyQueueData is forbidden");
             return null;
         }
 
+        // slice the mmap buffer from offset to the file's readable end
         return this.commitLog.getData(offset);
     }
 
+    /**
+     * Bulk variant of {@link #getCommitLogData}: read {@code size} raw CommitLog bytes
+     * starting at a physical offset, transparently spanning mapped-file boundaries.
+     * Delegates to {@link CommitLog#getBulkData}, which loops over the mapped files
+     * covering the range and returns one zero-copy {@link SelectMappedBufferResult}
+     * slice per file (each bounded by the file's readable end; the requested size is
+     * clamped to the log's max offset first, with a warn).
+     *
+     * <p>Its only production caller is {@link #calcDeltaChecksum}, the replica data
+     * consistency check introduced with the slave-acting-master (RIP-32) work: it
+     * reads the [from, to) range, decodes the messages, re-encodes them in a
+     * normalized form and hashes the result.
+     *
+     * <p>Every element holds a reference on its underlying MappedFile, so the caller
+     * must call {@code release()} on each one when done.
+     *
+     * @param offset the physical offset in CommitLog to read from
+     * @param size   the number of bytes to read
+     * @return the slices covering the range, or null if the store is shut down
+     *         (note: {@link #calcDeltaChecksum} does not null-check this)
+     */
     @Override
     public List<SelectMappedBufferResult> getBulkCommitLogData(final long offset, final int size) {
+        // reject reads once the store is shutting down
         if (this.shutdown) {
             LOGGER.warn("message store has shutdown, so getBulkCommitLogData is forbidden");
             return null;
         }
 
+        // collect one slice per mapped file until size bytes are covered
         return this.commitLog.getBulkData(offset, size);
     }
 
+    /**
+     * Append raw CommitLog bytes that were received from another node,
+     * bypassing the producer write path ({@link #asyncPutMessage}).
+     *
+     * <p>This is the entry point used by the HA replication clients
+     * (DefaultHAClient for master/slave, AutoSwitchHAClient for controller mode)
+     * when a follower writes the leader's CommitLog data chunks
+     * it has received over the HA connection.
+     *
+     * <p>The data is not a self-describing message batch here: it is appended verbatim
+     * at {@code startOffset}, which must exactly match the follower's current max
+     * physical offset (the HA clients verify that before calling). The actual write is
+     * delegated to {@link CommitLog#appendData}, which takes the same putMessageLock as
+     * normal puts and appends into the mapped file.
+     *
+     * @param startOffset the physical offset in CommitLog where this chunk begins
+     * @param data        the buffer holding the raw CommitLog bytes
+     * @param dataStart   offset within {@code data} where the chunk starts
+     * @param dataLength  length of the chunk to append
+     * @return true if the chunk was appended; false if the store is shut down or the append failed
+     */
     @Override
     public boolean appendToCommitLog(long startOffset, byte[] data, int dataStart, int dataLength) {
+        // reject appends once the store is shutting down
         if (this.shutdown) {
             LOGGER.warn("message store has shutdown, so appendToCommitLog is forbidden");
             return false;
         }
 
+        // append the raw bytes received from the leader into CommitLog at startOffset
         boolean result = this.commitLog.appendData(startOffset, data, dataStart, dataLength);
         if (result) {
+            // wake the dispatcher now so the replicated data is built into
+            // ConsumeQueue/IndexFile without waiting for the next poll cycle
             this.reputMessageService.wakeup();
         } else {
             LOGGER.error(
