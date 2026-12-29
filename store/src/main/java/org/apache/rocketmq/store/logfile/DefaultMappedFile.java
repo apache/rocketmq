@@ -65,11 +65,9 @@ public class DefaultMappedFile extends AbstractMappedFile {
     public static final int OS_PAGE_SIZE = 1024 * 4;
     public static final Unsafe UNSAFE = getUnsafe();
     public static final int UNSAFE_PAGE_SIZE = UNSAFE == null ? OS_PAGE_SIZE : UNSAFE.pageSize();
+    static final int MINCORE_CHUNK_PAGES = 1024;
 
     protected static final Logger log = LoggerFactory.getLogger(LoggerName.STORE_LOGGER_NAME);
-
-    private static final int RUNTIME_PAGE_SIZE = initRuntimePageSize();
-    private static final boolean JNA_AVAILABLE = initJnaAvailable();
 
     protected static final AtomicLong TOTAL_MAPPED_VIRTUAL_MEMORY = new AtomicLong(0);
 
@@ -130,29 +128,30 @@ public class DefaultMappedFile extends AbstractMappedFile {
         FLUSHED_POSITION_UPDATER = AtomicIntegerFieldUpdater.newUpdater(DefaultMappedFile.class, "flushedPosition");
     }
 
-    private static boolean initJnaAvailable() {
-        if (SystemUtils.IS_OS_WINDOWS) {
-            return false;
-        }
-        try {
-            return LibC.INSTANCE != null && LibC.INSTANCE.getpagesize() > 0;
-        } catch (Throwable t) {
-            log.warn("JNA LibC is unavailable on this platform, DefaultMappedFile#isLoaded will fallback to true", t);
-            return false;
-        }
-    }
+    private static final class PageCacheEnv {
+        private static final int PAGE_SIZE;
+        private static final boolean JNA_AVAILABLE;
 
-    private static int initRuntimePageSize() {
-        int fallback = UNSAFE_PAGE_SIZE > 0 ? UNSAFE_PAGE_SIZE : OS_PAGE_SIZE;
-        if (SystemUtils.IS_OS_WINDOWS) {
-            return fallback;
-        }
-        try {
-            int pageSize = LibC.INSTANCE.getpagesize();
-            return pageSize > 0 ? pageSize : fallback;
-        } catch (Throwable t) {
-            log.warn("Failed to obtain OS page size via LibC.getpagesize(), fallback to {}", fallback, t);
-            return fallback;
+        static {
+            int fallback = UNSAFE_PAGE_SIZE > 0 ? UNSAFE_PAGE_SIZE : OS_PAGE_SIZE;
+            int pageSize = fallback;
+            boolean jnaAvailable = false;
+            if (!SystemUtils.IS_OS_WINDOWS) {
+                try {
+                    if (LibC.INSTANCE != null) {
+                        int libcPageSize = LibC.INSTANCE.getpagesize();
+                        if (libcPageSize > 0) {
+                            pageSize = libcPageSize;
+                            jnaAvailable = true;
+                        }
+                    }
+                } catch (Throwable t) {
+                    log.warn("JNA LibC is unavailable on this platform, fallback pageSize={} and DefaultMappedFile#isLoaded will return true",
+                        fallback, t);
+                }
+            }
+            PAGE_SIZE = pageSize;
+            JNA_AVAILABLE = jnaAvailable;
         }
     }
 
@@ -1079,20 +1078,58 @@ public class DefaultMappedFile extends AbstractMappedFile {
         return LibC.INSTANCE.mincore(new Pointer(alignedAddr), new NativeLong(alignedLength), vec);
     }
 
+    int getLastError() {
+        return PageCacheEnv.JNA_AVAILABLE ? Native.getLastError() : 0;
+    }
+
     boolean isMincoreAvailable() {
-        return JNA_AVAILABLE;
+        return PageCacheEnv.JNA_AVAILABLE;
     }
 
     int getPageSize() {
-        return RUNTIME_PAGE_SIZE;
+        return PageCacheEnv.PAGE_SIZE;
     }
 
     long directBufferAddress(MappedByteBuffer mbb) {
-        if (JNA_AVAILABLE) {
+        if (PageCacheEnv.JNA_AVAILABLE) {
             Pointer base = Native.getDirectBufferPointer(mbb);
             return base == null ? 0L : Pointer.nativeValue(base);
         }
         return PlatformDependent.directBufferAddress(mbb);
+    }
+
+    boolean isRangeLoaded(long baseAddr, long position, int size, int pageSize) {
+        long startAddr = baseAddr + position;
+        long addrOffset = Long.remainderUnsigned(startAddr, pageSize);
+        long alignedAddr = startAddr - addrOffset;
+        long alignedLength = addrOffset + size;
+        long totalPages = (alignedLength + pageSize - 1L) / pageSize;
+        byte[] vec = new byte[(int) Math.min(totalPages, MINCORE_CHUNK_PAGES)];
+
+        long chunkAddr = alignedAddr;
+        long remainingBytes = alignedLength;
+        long remainingPages = totalPages;
+        while (remainingPages > 0) {
+            int chunkPages = (int) Math.min(remainingPages, MINCORE_CHUNK_PAGES);
+            long maxChunkBytes = (long) chunkPages * pageSize;
+            long chunkBytes = Math.min(remainingBytes, maxChunkBytes);
+            int ret = mincore(chunkAddr, chunkBytes, vec);
+            if (ret != 0) {
+                int errno = getLastError();
+                log.warn("mincore failed for file {} position {} size {} alignedLength {} chunkBytes {} pageSize {} ret {} errno {}",
+                    this.fileName, position, size, alignedLength, chunkBytes, pageSize, ret, errno);
+                return false;
+            }
+            for (int i = 0; i < chunkPages; i++) {
+                if ((vec[i] & 0x01) == 0) {
+                    return false;
+                }
+            }
+            chunkAddr += maxChunkBytes;
+            remainingBytes -= chunkBytes;
+            remainingPages -= chunkPages;
+        }
+        return true;
     }
 
     @Override
@@ -1104,12 +1141,6 @@ public class DefaultMappedFile extends AbstractMappedFile {
         if (position < 0 || size < 0) {
             return false;
         }
-        if (size == 0) {
-            return true;
-        }
-        if (!isMincoreAvailable()) {
-            return true;
-        }
         if (!this.hold()) {
             return false;
         }
@@ -1117,6 +1148,12 @@ public class DefaultMappedFile extends AbstractMappedFile {
             MappedByteBuffer mbb = this.mappedByteBuffer;
             if (mbb == null || position > mbb.capacity() || size > mbb.capacity() - position) {
                 return false;
+            }
+            if (size == 0) {
+                return true;
+            }
+            if (!isMincoreAvailable()) {
+                return true;
             }
             int pageSize = getPageSize();
             if (pageSize <= 0) {
@@ -1127,24 +1164,7 @@ public class DefaultMappedFile extends AbstractMappedFile {
                 log.warn("Failed to resolve direct buffer address for file {}", this.fileName);
                 return false;
             }
-            long startAddr = baseAddr + position;
-            long addrOffset = Long.remainderUnsigned(startAddr, pageSize);
-            long alignedAddr = startAddr - addrOffset;
-            long alignedLength = addrOffset + size;
-            int pages = (int) ((alignedLength + pageSize - 1L) / pageSize);
-            byte[] vec = new byte[pages];
-            int ret = mincore(alignedAddr, alignedLength, vec);
-            if (ret != 0) {
-                log.warn("mincore failed for file {} position {} size {} alignedLength {} ret {}",
-                    this.fileName, position, size, alignedLength, ret);
-                return false;
-            }
-            for (int i = 0; i < pages; i++) {
-                if ((vec[i] & 0x01) == 0) {
-                    return false;
-                }
-            }
-            return true;
+            return isRangeLoaded(baseAddr, position, size, pageSize);
         } catch (Throwable t) {
             log.warn("Check page cache residency via mincore failed for file {} position {} size {}",
                 this.fileName, position, size, t);
