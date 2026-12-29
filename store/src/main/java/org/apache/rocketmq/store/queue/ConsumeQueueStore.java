@@ -542,7 +542,8 @@ public class ConsumeQueueStore extends AbstractConsumeQueueStore {
                 if (magicCode == CommitLog.BLANK_MAGIC_CODE) {
                     startReadOffset += bb.getInt(bb.position());
                     continue;
-                } else if (magicCode != MessageDecoder.MESSAGE_MAGIC_CODE) {
+                } else if (magicCode != MessageDecoder.MESSAGE_MAGIC_CODE
+                    && magicCode != MessageDecoder.MESSAGE_MAGIC_CODE_V2) {
                     throw new RuntimeException("Unknown magicCode: " + magicCode);
                 }
 
