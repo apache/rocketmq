@@ -81,6 +81,48 @@ public class ProcessQueueTest {
     }
 
     @Test
+    public void testCachedSizeAfterReplacingAndRemovingMessage() {
+        ProcessQueue pq = new ProcessQueue();
+        pq.putMessage(createMessageList(2));
+        MessageExt replacement = createMessageList(1).get(0);
+        replacement.setBody(new byte[300]);
+        pq.putMessage(Collections.singletonList(replacement));
+
+        assertThat(pq.getMsgCount().get()).isEqualTo(2);
+        assertThat(pq.getMsgSize().get()).isEqualTo(300 + 123);
+        assertThat(pq.removeMessage(Collections.singletonList(replacement))).isEqualTo(1);
+        assertThat(pq.getMsgSize().get()).isEqualTo(123);
+    }
+
+    @Test
+    public void testRemoveUsesSizeOfCachedMessageAtOffset() {
+        ProcessQueue pq = new ProcessQueue();
+        pq.putMessage(createMessageList(2));
+        MessageExt other = createMessageList(1).get(0);
+        other.setBody(new byte[300]);
+        pq.removeMessage(Collections.singletonList(other));
+
+        assertThat(pq.getMsgCount().get()).isEqualTo(1);
+        assertThat(pq.getMsgSize().get()).isEqualTo(123);
+    }
+
+    @Test
+    public void testReplaceNullBodyAndCommit() {
+        ProcessQueue pq = new ProcessQueue();
+        List<MessageExt> messages = createMessageList(2);
+        MessageExt empty = createMessageList(1).get(0);
+        empty.setBody(null);
+        pq.putMessage(Lists.list(messages.get(0), messages.get(1), empty));
+        assertThat(pq.getMsgSize().get()).isEqualTo(123);
+
+        pq.putMessage(Collections.singletonList(messages.get(0)));
+        assertThat(pq.getMsgSize().get()).isEqualTo(246);
+        pq.takeMessages(1);
+        assertThat(pq.commit()).isEqualTo(1);
+        assertThat(pq.getMsgSize().get()).isEqualTo(123);
+    }
+
+    @Test
     public void testContainsMessage() {
         ProcessQueue pq = new ProcessQueue();
         final List<MessageExt> messageList = createMessageList(2);
