@@ -245,6 +245,50 @@ public class FlatMessageFileTest {
     }
 
     @Test
+    public void testBinarySearchInQueueByTimeAfterMessagesExpired() {
+        storeConfig.setCommitLogRollingMinimumSize(1);
+        storeConfig.setTieredBackendServiceProvider(PosixFileSegment.class.getName());
+        flatFileFactory = new FlatFileFactory(metadataStore, storeConfig, executor);
+
+        // offset 50 to 59, store time 1000, 1100, ... 1900, a new commit log file starts at offset 57
+        MessageQueue mq = new MessageQueue("TopicTest", "BrokerName", 1);
+        FlatMessageFile flatFile = new FlatMessageFile(flatFileFactory, MessageStoreUtil.toFilePath(mq));
+        flatFile.initOffset(50);
+        for (int i = 0; i < 10; i++) {
+            if (i == 7) {
+                Assert.assertTrue(flatFile.commitAsync().join());
+                Assert.assertTrue(flatFile.rollingFile(0));
+            }
+            long timestamp = 1000 + i * 100;
+            ByteBuffer buffer = MessageFormatUtilTest.buildMockedMessageBuffer();
+            buffer.putLong(MessageFormatUtil.QUEUE_OFFSET_POSITION, 50 + i);
+            buffer.putLong(MessageFormatUtil.STORE_TIMESTAMP_POSITION, timestamp);
+            Assert.assertEquals(AppendResult.SUCCESS, flatFile.appendCommitLog(buffer));
+            Assert.assertEquals(AppendResult.SUCCESS, flatFile.appendConsumeQueue(new DispatchRequest(
+                mq.getTopic(), mq.getQueueId(), (long) MessageFormatUtilTest.MSG_LEN * i,
+                MessageFormatUtilTest.MSG_LEN, 0, timestamp, 50 + i,
+                "", "", 0, 0, null)));
+        }
+        Assert.assertTrue(flatFile.commitAsync().join());
+
+        // delete the first commit log file, the only consume queue file is still in use
+        flatFile.destroyExpiredFile(1700);
+        Assert.assertEquals(1, flatFile.consumeQueue.getFileSegmentList().size());
+        Assert.assertEquals(57, flatFile.getConsumeQueueMinOffset());
+
+        for (BoundaryType boundaryType : BoundaryType.values()) {
+            Assert.assertEquals(57, flatFile.getQueueOffsetByTimeAsync(1000, boundaryType).join().longValue());
+            Assert.assertEquals(57, flatFile.getQueueOffsetByTimeAsync(1700, boundaryType).join().longValue());
+            Assert.assertEquals(58, flatFile.getQueueOffsetByTimeAsync(1701, boundaryType).join().longValue());
+            Assert.assertEquals(58, flatFile.getQueueOffsetByTimeAsync(1800, boundaryType).join().longValue());
+            Assert.assertEquals(59, flatFile.getQueueOffsetByTimeAsync(1900, boundaryType).join().longValue());
+            Assert.assertEquals(60, flatFile.getQueueOffsetByTimeAsync(1901, boundaryType).join().longValue());
+        }
+
+        flatFile.destroy();
+    }
+
+    @Test
     public void testCommitLock() {
         String topic = "CommitLogTest";
         FlatMessageFile flatFile = new FlatMessageFile(flatFileFactory, topic, 0);
