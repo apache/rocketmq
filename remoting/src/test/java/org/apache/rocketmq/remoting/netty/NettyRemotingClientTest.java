@@ -19,16 +19,20 @@ package org.apache.rocketmq.remoting.netty;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.local.LocalChannel;
+import io.netty.util.concurrent.ImmediateEventExecutor;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.net.ConnectException;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import org.apache.rocketmq.common.ServiceThread;
 import org.apache.rocketmq.remoting.ChannelEventListener;
 import org.apache.rocketmq.remoting.InvokeCallback;
@@ -52,6 +56,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.AssertionsForClassTypes.catchThrowable;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -381,5 +386,32 @@ public class NettyRemotingClientTest {
         Method method = NettyRemotingClient.class.getDeclaredMethod("getProxy", String.class);
         method.setAccessible(true);
         return (Map.Entry<String, SocksProxyConfig>) method.invoke(client, addr);
+    }
+
+    @Test
+    public void testInvokeFailsWhenGoAwayReconnectHasNoRemoteAddress() {
+        String addr = "127.0.0.1:10911";
+        EmbeddedChannel channel = new EmbeddedChannel();
+        EmbeddedChannel reconnect = new EmbeddedChannel();
+        try {
+            reconnect.close();
+            assertThat(reconnect.remoteAddress()).isNull();
+            ConnectException cause = new ConnectException("Connection refused");
+            doReturn(channel.newSucceededFuture(), reconnect.newFailedFuture(cause)).when(remotingClient).doConnect(addr);
+            remotingClient.setCallbackExecutor(ImmediateEventExecutor.INSTANCE);
+
+            RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.PULL_MESSAGE, null);
+            CompletableFuture<RemotingCommand> future = remotingClient.invoke(addr, request, 1000);
+            RemotingCommand response = RemotingCommand.createResponseCommand(ResponseCode.GO_AWAY, null);
+            response.setOpaque(request.getOpaque());
+            remotingClient.processResponseCommand(null, response);
+
+            ExecutionException error = assertThrows(ExecutionException.class, () -> future.get(2, TimeUnit.SECONDS));
+            assertThat(error.getCause()).isInstanceOf(RemotingConnectException.class).hasCause(cause);
+        } finally {
+            remotingClient.shutdown();
+            channel.finishAndReleaseAll();
+            reconnect.finishAndReleaseAll();
+        }
     }
 }

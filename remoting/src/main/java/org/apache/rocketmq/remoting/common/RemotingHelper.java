@@ -366,7 +366,8 @@ public class RemotingHelper {
             if (future.isSuccess()) {
                 completableFuture.complete(null);
             } else {
-                completableFuture.completeExceptionally(new RemotingConnectException(channelFuture.channel().remoteAddress().toString(), future.cause()));
+                completableFuture.completeExceptionally(
+                    new RemotingConnectException(parseChannelRemoteAddr(future.channel()), future.cause()));
             }
         });
         return completableFuture;
