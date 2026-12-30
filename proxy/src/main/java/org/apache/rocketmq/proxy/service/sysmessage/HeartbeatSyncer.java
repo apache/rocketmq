@@ -32,10 +32,13 @@ import org.apache.rocketmq.common.thread.ThreadPoolMonitor;
 import org.apache.rocketmq.proxy.common.channel.ChannelHelper;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.config.ProxyConfig;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
 import org.apache.rocketmq.proxy.processor.channel.RemoteChannel;
 import org.apache.rocketmq.proxy.service.admin.AdminService;
 import org.apache.rocketmq.proxy.service.route.TopicRouteService;
 import org.apache.rocketmq.remoting.RPCHook;
+import org.apache.rocketmq.remoting.netty.AttributeKeys;
 import org.apache.rocketmq.remoting.protocol.heartbeat.ConsumeType;
 import org.apache.rocketmq.remoting.protocol.heartbeat.MessageModel;
 import org.apache.rocketmq.remoting.protocol.heartbeat.SubscriptionData;
@@ -44,6 +47,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -141,7 +145,8 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
             if (args[0] instanceof ClientChannelInfo) {
                 ClientChannelInfo clientChannelInfo = (ClientChannelInfo) args[0];
                 if (ChannelHelper.isRemote(clientChannelInfo.getChannel())) {
-                    remoteChannelMap.remove(buildKey(group, clientChannelInfo.getChannel()));
+                    Channel channel = clientChannelInfo.getChannel();
+                    remoteChannelMap.remove(buildKey(group, channel), channel);
                 } else {
                     onConsumerUnRegister(group, clientChannelInfo);
                 }
@@ -149,16 +154,35 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
         }
     }
 
+    private boolean shouldBroadcast(ClientChannelInfo info) {
+        return info != null && !(info.getRegistration() instanceof GrpcClientChannel.LocalConsumerRegistration)
+            && !ChannelHelper.isRemote(info.getChannel());
+    }
+
+    private RemoteChannel snapshotChannel(ClientChannelInfo info, boolean registering) {
+        if (!(info.getChannel() instanceof GrpcClientChannel) || info.getRegistration() == null) {
+            return RemoteChannel.create(info.getChannel());
+        }
+        GrpcClientChannel channel = (GrpcClientChannel) info.getChannel();
+        // Registration queues this task before the registering stream publishes its Settings.
+        synchronized (GrpcChannelManager.sessionLock(channel.getSessionKey())) {
+            if (info.getRegistration() != channel.getRegistration() || registering && !channel.isOpen()) {
+                return null;
+            }
+            return RemoteChannel.create(channel);
+        }
+    }
+
     public void onConsumerRegister(String consumerGroup, ClientChannelInfo clientChannelInfo,
         ConsumeType consumeType, MessageModel messageModel, ConsumeFromWhere consumeFromWhere,
         Set<SubscriptionData> subList) {
-        if (clientChannelInfo == null || ChannelHelper.isRemote(clientChannelInfo.getChannel())) {
+        if (!shouldBroadcast(clientChannelInfo)) {
             return;
         }
         try {
             this.threadPoolExecutor.submit(() -> {
                 try {
-                    RemoteChannel remoteChannel = RemoteChannel.create(clientChannelInfo.getChannel());
+                    RemoteChannel remoteChannel = snapshotChannel(clientChannelInfo, true);
                     if (remoteChannel == null) {
                         return;
                     }
@@ -191,13 +215,13 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
     }
 
     public void onConsumerUnRegister(String consumerGroup, ClientChannelInfo clientChannelInfo) {
-        if (clientChannelInfo == null || ChannelHelper.isRemote(clientChannelInfo.getChannel())) {
+        if (!shouldBroadcast(clientChannelInfo)) {
             return;
         }
         try {
             this.threadPoolExecutor.submit(() -> {
                 try {
-                    RemoteChannel remoteChannel = RemoteChannel.create(clientChannelInfo.getChannel());
+                    RemoteChannel remoteChannel = snapshotChannel(clientChannelInfo, false);
                     if (remoteChannel == null) {
                         return;
                     }
@@ -242,14 +266,27 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
                 }
 
                 RemoteChannel decodedChannel = RemoteChannel.decode(data.getChannelData());
-                String key = buildKey(data.getGroup(), decodedChannel);
-                RemoteChannel channel;
-                if (data.getHeartbeatType().equals(HeartbeatType.REGISTER)) {
-                    channel = remoteChannelMap.computeIfAbsent(key, k -> decodedChannel);
-                } else {
-                    channel = remoteChannelMap.getOrDefault(key, decodedChannel);
+                if (decodedChannel == null || data.getHeartbeatType() == null) {
+                    continue;
                 }
-                channel.setExtendAttribute(decodedChannel.getChannelExtendAttribute());
+                String key = buildKey(data.getGroup(), decodedChannel);
+                boolean registering = data.getHeartbeatType() == HeartbeatType.REGISTER;
+                if (decodedChannel.getSessionId() != null) {
+                    decodedChannel.attr(AttributeKeys.CLIENT_ID_KEY).set(data.getClientId());
+                }
+                RemoteChannel channel = registering ? remoteChannelMap.computeIfAbsent(key, k -> decodedChannel)
+                    : remoteChannelMap.getOrDefault(key, decodedChannel);
+                // Only Settings may change within a remote session. Never borrow a prior heartbeat's owner.
+                if (!Objects.equals(channel.getSessionId(), decodedChannel.getSessionId())
+                    || !Objects.equals(channel.getSessionKeyHash(), decodedChannel.getSessionKeyHash())
+                    || !Objects.equals(channel.getInstanceId(), decodedChannel.getInstanceId())
+                    || channel.getSessionId() != null
+                    && !Objects.equals(channel.attr(AttributeKeys.CLIENT_ID_KEY).get(), data.getClientId())) {
+                    continue;
+                }
+                if (registering || channel.getSessionId() == null) {
+                    channel.setExtendAttribute(decodedChannel.getChannelExtendAttribute());
+                }
                 processHeartbeatData(data, channel);
                 ClientChannelInfo clientChannelInfo = new ClientChannelInfo(
                     channel,
@@ -258,7 +295,7 @@ public class HeartbeatSyncer extends AbstractSystemMessageSyncer {
                     data.getVersion()
                 );
                 log.debug("start process remote channel. data:{}, clientChannelInfo:{}", data, clientChannelInfo);
-                if (data.getHeartbeatType().equals(HeartbeatType.REGISTER)) {
+                if (registering) {
                     this.consumerManager.registerConsumer(
                         data.getGroup(),
                         clientChannelInfo,

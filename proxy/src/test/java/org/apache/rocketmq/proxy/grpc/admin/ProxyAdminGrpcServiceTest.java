@@ -62,6 +62,7 @@ import apache.rocketmq.v2.VerifyMessageResponse;
 import com.alibaba.fastjson2.JSON;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.Timestamp;
+import com.google.protobuf.util.JsonFormat;
 import io.grpc.stub.StreamObserver;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -76,6 +77,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
+import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.broker.client.ConsumerManager;
 import org.apache.rocketmq.client.producer.SendResult;
 import org.apache.rocketmq.common.KeyBuilder;
@@ -93,6 +95,8 @@ import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
 import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
 import org.apache.rocketmq.proxy.grpc.v2.common.GrpcClientSettingsManager;
 import org.apache.rocketmq.proxy.processor.MessagingProcessor;
+import org.apache.rocketmq.proxy.processor.channel.ChannelProtocolType;
+import org.apache.rocketmq.proxy.processor.channel.RemoteChannel;
 import org.apache.rocketmq.proxy.service.ServiceManager;
 import org.apache.rocketmq.proxy.service.admin.AdminService;
 import org.apache.rocketmq.proxy.service.relay.ProxyRelayRequest;
@@ -328,10 +332,24 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
 
     /** Registers the client as a local channel reachable through the consumer manager. */
     private void stubLocalClient() {
-        when(serviceManager.getConsumerManager()).thenReturn(consumerManager);
-        when(consumerManager.findChannel(GROUP, CLIENT_ID))
-            .thenReturn(new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, 0));
+        stubGroup().getChannelInfoTable().put(channel, new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, 0));
         when(channel.isActive()).thenReturn(true);
+    }
+
+    private ConsumerGroupInfo stubGroup() {
+        ConsumerGroupInfo group = new ConsumerGroupInfo(GROUP);
+        when(serviceManager.getConsumerManager()).thenReturn(consumerManager);
+        when(consumerManager.getConsumerGroupInfo(GROUP)).thenReturn(group);
+        return group;
+    }
+
+    private ClientChannelInfo addRemote(ConsumerGroupInfo group, String instanceId) throws Exception {
+        Settings settings = settings(ClientType.SIMPLE_CONSUMER, GROUP, TOPIC, "remoteTag");
+        RemoteChannel remote = new RemoteChannel("peer", "127.0.0.1:1234", ADDRESS_A,
+            ChannelProtocolType.GRPC_V2, JsonFormat.printer().print(settings), "remote-session", instanceId);
+        ClientChannelInfo info = new ClientChannelInfo(remote, CLIENT_ID, LanguageCode.JAVA, 0);
+        group.getChannelInfoTable().put(remote, info);
+        return info;
     }
 
     /**
@@ -524,10 +542,10 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
 
     @Test
     public void describeSubscriptionPrefersClientSettingsTest() {
-        stubClusterInfo(ADDRESS_A);
-        when(adminService.getConsumerConnectionList(eq(ADDRESS_A), eq(GROUP), anyLong()))
-            .thenReturn(CompletableFuture.completedFuture(consumerConnection(CLIENT_ID, "192.168.1.5:43210", TOPIC)));
-        when(grpcClientSettingsManager.getRawClientSettings(CLIENT_ID))
+        stubClusterInfo();
+        stubGroup().getChannelInfoTable().put(channel, new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, 0));
+        when(channel.getSessionKey()).thenReturn(CLIENT_ID + "#User:A");
+        when(grpcClientSettingsManager.getRawClientSettings(CLIENT_ID + "#User:A"))
             .thenReturn(settings(ClientType.SIMPLE_CONSUMER, GROUP, TOPIC, "tagFromSettings"));
 
         SimpleObserver<DescribeSubscriptionResponse> observer = new SimpleObserver<>();
@@ -539,6 +557,40 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
         assertEquals(1, observer.value.getClientSubscriptionInfoCount());
         assertEquals("tagFromSettings",
             observer.value.getClientSubscriptionInfo(0).getSubscriptionInfo().getExpression().getExpression());
+    }
+
+    @Test
+    public void duplicateIdsKeepDistinctLocalAndRemoteSettings() throws Exception {
+        stubClusterInfo();
+        ConsumerGroupInfo group = stubGroup();
+        group.getChannelInfoTable().put(channel, new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, 0));
+        when(channel.getSessionKey()).thenReturn(CLIENT_ID + "#User:A");
+        when(grpcClientSettingsManager.getRawClientSettings(CLIENT_ID + "#User:A"))
+            .thenReturn(settings(ClientType.SIMPLE_CONSUMER, GROUP, TOPIC, "localTag"));
+        when(channel.getInstanceId()).thenReturn("instanceA");
+        addRemote(group, "instanceB");
+        SimpleObserver<DescribeSubscriptionResponse> subscriptions = new SimpleObserver<>();
+        service.describeSubscription(DescribeSubscriptionRequest.newBuilder().setGroup(resource(GROUP)).build(), subscriptions);
+        assertEquals(2, subscriptions.value.getClientSubscriptionInfoCount());
+        Set<String> expressions = new HashSet<>();
+        for (DescribeSubscriptionResponse.ClientSubscriptionInfo info : subscriptions.value.getClientSubscriptionInfoList()) {
+            assertEquals(CLIENT_ID, info.getClientInfo().getClientId());
+            expressions.add(info.getSubscriptionInfo().getExpression().getExpression());
+        }
+        assertEquals(new HashSet<>(Arrays.asList("localTag", "remoteTag")), expressions);
+        SimpleObserver<ListConsumerConnectionResponse> list = new SimpleObserver<>();
+        service.listConsumerConnection(ListConsumerConnectionRequest.newBuilder().setGroup(resource(GROUP)).build(), list);
+        assertEquals(2, list.value.getClientInfoCount());
+        list.value.getClientInfoList().forEach(client -> assertEquals(CLIENT_ID, client.getClientId()));
+        service.listConsumerConnection(ListConsumerConnectionRequest.newBuilder().setGroup(resource(GROUP))
+            .setDeploymentName("instanceA").build(), list);
+        assertEquals(1, list.value.getClientInfoCount());
+        service.describeSubscription(DescribeSubscriptionRequest.newBuilder().setGroup(resource(GROUP))
+            .setDeploymentName("instanceB").build(), subscriptions);
+        assertEquals(1, subscriptions.value.getClientSubscriptionInfoCount());
+        assertEquals("remoteTag", subscriptions.value.getClientSubscriptionInfo(0)
+            .getSubscriptionInfo().getExpression().getExpression());
+        verify(grpcClientSettingsManager, never()).getRawClientSettings(CLIENT_ID);
     }
 
     // ------------------------------------------------------------------ 5. DeleteSubscription
@@ -708,6 +760,46 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
 
         assertNotNull(observer.value);
         assertEquals(Code.BAD_REQUEST, observer.value.getStatus().getCode());
+    }
+
+    @Test
+    public void brokerConnectionsDeduplicateRemotingClientsAcrossPorts() {
+        stubClusterInfo(ADDRESS_A, ADDRESS_B);
+        when(adminService.getConsumerConnectionList(eq(ADDRESS_A), eq(GROUP), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(consumerConnection(CLIENT_ID, "127.0.0.1:41001", TOPIC)));
+        when(adminService.getConsumerConnectionList(eq(ADDRESS_B), eq(GROUP), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(consumerConnection(CLIENT_ID, "127.0.0.1:41002", TOPIC)));
+
+        SimpleObserver<ListConsumerConnectionResponse> list = new SimpleObserver<>();
+        service.listConsumerConnection(ListConsumerConnectionRequest.newBuilder().setGroup(resource(GROUP)).build(), list);
+        assertEquals(Code.OK, list.value.getStatus().getCode());
+        assertEquals(1, list.value.getClientInfoCount());
+        assertEquals(CLIENT_ID, list.value.getClientInfo(0).getClientId());
+        SimpleObserver<DescribeSubscriptionResponse> subscriptions = new SimpleObserver<>();
+        service.describeSubscription(DescribeSubscriptionRequest.newBuilder().setGroup(resource(GROUP)).build(), subscriptions);
+        assertEquals(Code.OK, subscriptions.value.getStatus().getCode());
+        assertEquals(1, subscriptions.value.getClientSubscriptionInfoCount());
+    }
+
+    @Test
+    public void brokerMergeDistinguishesGrpcFromRemotingConnections() throws Exception {
+        stubClusterInfo(ADDRESS_A);
+        ConsumerGroupInfo group = stubGroup();
+        addRemote(group, "instanceA");
+        RemoteChannel remoting = new RemoteChannel("peer", "127.0.0.2:41001", ADDRESS_A,
+            ChannelProtocolType.REMOTING, null);
+        group.getChannelInfoTable().put(remoting, new ClientChannelInfo(remoting, "remoting", LanguageCode.JAVA, 1));
+        ConsumerConnection broker = consumerConnection(CLIENT_ID, "127.0.0.1:41002", TOPIC);
+        broker.getConnectionSet().addAll(consumerConnection("remoting", "127.0.0.2:41002").getConnectionSet());
+        when(adminService.getConsumerConnectionList(eq(ADDRESS_A), eq(GROUP), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(broker));
+
+        SimpleObserver<ListConsumerConnectionResponse> list = new SimpleObserver<>();
+        service.listConsumerConnection(ListConsumerConnectionRequest.newBuilder().setGroup(resource(GROUP)).build(), list);
+        assertEquals(Code.OK, list.value.getStatus().getCode());
+        assertEquals(3, list.value.getClientInfoCount());
+        assertEquals(2, list.value.getClientInfoList().stream().filter(client -> CLIENT_ID.equals(client.getClientId())).count());
+        assertEquals(1, list.value.getClientInfoList().stream().filter(client -> "remoting".equals(client.getClientId())).count());
     }
 
     @Test
@@ -1036,8 +1128,13 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
     }
 
     @Test
-    public void printThreadStackTraceForwardsToOwningProxyTest() {
-        when(forwarder.forwardIfRemote(eq(GROUP), eq(CLIENT_ID), any(), any())).thenReturn(true);
+    public void printThreadStackTraceForwardsToOwningProxyTest() throws Exception {
+        ConsumerGroupInfo group = stubGroup();
+        GrpcClientChannel.LocalConsumerRegistration local = new GrpcClientChannel.LocalConsumerRegistration(
+            GROUP, ClientType.PUSH_CONSUMER, "connection");
+        group.getChannelInfoTable().put(channel, new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, 0, local));
+        ClientChannelInfo target = addRemote(group, null);
+        when(forwarder.forwardToOwner(eq(GROUP), eq(target), any(), any())).thenReturn(true);
 
         SimpleObserver<PrintThreadStackTraceResponse> observer = new SimpleObserver<>();
         service.printThreadStackTrace(PrintThreadStackTraceRequest.newBuilder()
@@ -1099,7 +1196,8 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
             new ProxyRelayResult<>(ResponseCode.REQUEST_CODE_NOT_SUPPORTED,
                 "gRPC v2 protocol cannot report consumer running info without jstack, "
                     + "retry with jstackEnable=true", null));
-        when(grpcClientSettingsManager.getRawClientSettings(CLIENT_ID))
+        when(channel.getSessionKey()).thenReturn(CLIENT_ID + "#User:A");
+        when(grpcClientSettingsManager.getRawClientSettings(CLIENT_ID + "#User:A"))
             .thenReturn(settings(ClientType.SIMPLE_CONSUMER, GROUP, TOPIC, "tagA"));
 
         SimpleObserver<GetConsumerRunningInfoResponse> observer = new SimpleObserver<>();
@@ -1113,6 +1211,83 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
         assertTrue(observer.value.getStatus().getMessage().contains("only subscriptions are available"));
         assertEquals("tagA", observer.value.getConsumerRunningInfo()
             .getSubscriptionsMap().get(TOPIC).getExpression());
+    }
+
+    @Test
+    public void duplicateClientIdRequiresUniqueTargetBeforeForwarding() throws Exception {
+        ConsumerGroupInfo group = stubGroup();
+        group.getChannelInfoTable().put(channel, new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, 0));
+        when(channel.getInstanceId()).thenReturn("instanceA");
+        ClientChannelInfo remote = addRemote(group, "instanceB");
+        GetConsumerRunningInfoRequest.Builder request = GetConsumerRunningInfoRequest.newBuilder()
+            .setGroup(resource(GROUP)).setClientId(CLIENT_ID);
+        SimpleObserver<GetConsumerRunningInfoResponse> observer = new SimpleObserver<>();
+        service.getConsumerRunningInfo(request.build(), observer);
+        assertEquals(Code.BAD_REQUEST, observer.value.getStatus().getCode());
+        assertTrue(observer.value.getStatus().getMessage().contains("not unique"));
+        SimpleObserver<PrintThreadStackTraceResponse> stack = new SimpleObserver<>();
+        service.printThreadStackTrace(PrintThreadStackTraceRequest.newBuilder()
+            .setGroup(resource(GROUP)).setClientId(CLIENT_ID).build(), stack);
+        assertEquals(Code.BAD_REQUEST, stack.value.getStatus().getCode());
+        SimpleObserver<VerifyMessageResponse> verifyResult = new SimpleObserver<>();
+        service.verifyMessage(VerifyMessageRequest.newBuilder().setGroup(resource(GROUP)).setClientId(CLIENT_ID)
+            .setTopic(resource(TOPIC)).setMessageId("test-msg").build(), verifyResult);
+        assertEquals(Code.BAD_REQUEST, verifyResult.value.getStatus().getCode());
+        verify(forwarder, never()).forwardToOwner(any(), any(), any(), any());
+        verify(channel, never()).writeAndFlush(any());
+
+        SimpleObserver<GetConsumerRunningInfoResponse> direct = new SimpleObserver<>();
+        assertTrue(new ProxyAdminForwarder(serviceManager).forwardIfRemote(GROUP, CLIENT_ID, direct,
+            (stub, response) -> { throw new AssertionError("ambiguous target"); }));
+        assertTrue(direct.error.getMessage().contains("not unique"));
+
+        service.getConsumerRunningInfo(request.setDeploymentName("instanceB").build(), observer);
+        verify(forwarder).forwardToOwner(eq(GROUP), eq(remote), any(), any());
+        assertEquals(Code.OK, observer.value.getStatus().getCode());
+        assertEquals("remoteTag", observer.value.getConsumerRunningInfo().getSubscriptionsMap().get(TOPIC).getExpression());
+    }
+
+    @Test
+    public void duplicateRemotingConnectionsKeepFirstMatchUnlessGrpcAlsoMatches() throws Exception {
+        ConsumerGroupInfo group = stubGroup();
+        for (String address : Arrays.asList(ADDRESS_A, ADDRESS_B)) {
+            RemoteChannel remote = new RemoteChannel("peer", address, ADDRESS_A, ChannelProtocolType.REMOTING, null);
+            group.getChannelInfoTable().put(remote, new ClientChannelInfo(remote, CLIENT_ID, LanguageCode.JAVA, 0));
+        }
+        assertEquals(group.findChannel(CLIENT_ID), ProxyAdminForwarder.findUniqueClient(group, null, CLIENT_ID));
+        addRemote(group, null);
+        SimpleObserver<GetConsumerRunningInfoResponse> observer = new SimpleObserver<>();
+        service.getConsumerRunningInfo(GetConsumerRunningInfoRequest.newBuilder()
+            .setGroup(resource(GROUP)).setClientId(CLIENT_ID).build(), observer);
+        assertEquals(Code.BAD_REQUEST, observer.value.getStatus().getCode());
+        verify(forwarder, never()).forwardToOwner(any(), any(), any(), any());
+    }
+
+    @Test
+    public void missingGroupIgnoresLocalConsumerRegistration() {
+        when(channel.getClientId()).thenReturn(CLIENT_ID);
+        when(channel.getRegistration()).thenReturn(new GrpcClientChannel.LocalConsumerRegistration(
+            GROUP, ClientType.PUSH_CONSUMER, "connection"));
+        when(grpcChannelManager.getClientChannels()).thenReturn(Collections.singletonList(channel));
+        SimpleObserver<PrintThreadStackTraceResponse> observer = new SimpleObserver<>();
+        service.printThreadStackTrace(PrintThreadStackTraceRequest.newBuilder().setClientId(CLIENT_ID).build(), observer);
+        assertEquals(Code.NOT_FOUND, observer.value.getStatus().getCode());
+        verify(forwarder).forwardToOwner(eq(""), eq(null), any(), any());
+        verify(channel, never()).writeAndFlush(any());
+    }
+
+    @Test
+    public void missingGroupMatchesOnlyUniqueLocalChannel() {
+        GrpcClientChannel other = mock(GrpcClientChannel.class);
+        when(channel.getClientId()).thenReturn(CLIENT_ID);
+        when(other.getClientId()).thenReturn(CLIENT_ID);
+        when(grpcChannelManager.getClientChannels()).thenReturn(Arrays.asList(channel, other));
+        SimpleObserver<GetConsumerRunningInfoResponse> observer = new SimpleObserver<>();
+        service.getConsumerRunningInfo(GetConsumerRunningInfoRequest.newBuilder().setClientId(CLIENT_ID).build(), observer);
+        assertEquals(Code.BAD_REQUEST, observer.value.getStatus().getCode());
+        verify(forwarder, never()).forwardToOwner(any(), any(), any(), any());
+        verify(channel, never()).writeAndFlush(any());
+        verify(other, never()).writeAndFlush(any());
     }
 
     @Test
@@ -1144,7 +1319,7 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
     @Test
     public void verifyMessageSuccessTest() throws Exception {
         stubRoute(false, ADDRESS_A);
-        stubLocalClient();
+        registerDirectClient(stubGroup(), channel, "first");
         when(adminService.queryMessage(anyString(), anyString(), anyString(), anyInt(), anyLong(), anyLong(),
             anyBoolean(), anyBoolean(), anyLong()))
             .thenReturn(CompletableFuture.completedFuture(Collections.singletonList(messageExt("UNIQ-9"))));
@@ -1181,7 +1356,7 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
     @Test
     public void verifyMessageReportsCorruptedOnFailureTest() throws Exception {
         stubRoute(false, ADDRESS_A);
-        stubLocalClient();
+        registerDirectClient(stubGroup(), channel, "first");
         when(adminService.queryMessage(anyString(), anyString(), anyString(), anyInt(), anyLong(), anyLong(),
             anyBoolean(), anyBoolean(), anyLong()))
             .thenReturn(CompletableFuture.completedFuture(Collections.singletonList(messageExt("UNIQ-9"))));
@@ -1203,6 +1378,107 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
         assertEquals(Code.MESSAGE_CORRUPTED, observer.value.getStatus().getCode());
         assertTrue(observer.value.getStatus().getMessage().contains("failed to consume message UNIQ-9"));
         assertTrue(observer.value.getStatus().getMessage().contains("consume crashed"));
+    }
+
+    private void registerDirectClient(ConsumerGroupInfo group, GrpcClientChannel client, String principal) {
+        Object registration = new Object();
+        when(client.getSessionKey()).thenReturn(CLIENT_ID + "#User:" + principal);
+        when(client.getRegistration()).thenReturn(registration);
+        when(client.transactionCheckLock()).thenReturn(new Object());
+        when(client.isOpen()).thenReturn(true);
+        group.getChannelInfoTable().put(client, new ClientChannelInfo(client, CLIENT_ID, LanguageCode.JAVA, 0, registration));
+    }
+
+    private SimpleObserver<VerifyMessageResponse> startVerification(CompletableFuture<List<MessageExt>> query) throws Exception {
+        stubRoute(false, ADDRESS_A);
+        when(adminService.queryMessage(anyString(), anyString(), anyString(), anyInt(), anyLong(), anyLong(),
+            anyBoolean(), anyBoolean(), anyLong())).thenReturn(query);
+        SimpleObserver<VerifyMessageResponse> observer = new SimpleObserver<>();
+        service.verifyMessage(VerifyMessageRequest.newBuilder().setGroup(resource(GROUP)).setClientId(CLIENT_ID)
+            .setTopic(resource(TOPIC)).setMessageId("UNIQ-9").build(), observer);
+        assertFalse(observer.completed);
+        return observer;
+    }
+
+    @Test
+    public void verifyMessageUsesReconnectedClientInRecreatedGroup() throws Exception {
+        GrpcClientChannel first = mock(GrpcClientChannel.class);
+        registerDirectClient(stubGroup(), first, "first");
+        CompletableFuture<List<MessageExt>> query = new CompletableFuture<>();
+        SimpleObserver<VerifyMessageResponse> observer = startVerification(query);
+        registerDirectClient(stubGroup(), channel, "first");
+        ConsumeMessageDirectlyResult result = new ConsumeMessageDirectlyResult();
+        result.setConsumeResult(CMResult.CR_SUCCESS);
+        answerRelayWith(RequestCode.CONSUME_MESSAGE_DIRECTLY, new ProxyRelayResult<>(ResponseCode.SUCCESS, "ok", result));
+        query.complete(Collections.singletonList(messageExt("UNIQ-9")));
+        assertTrue(observer.completed);
+        assertEquals(Code.OK, observer.value.getStatus().getCode());
+        verify(first, never()).writeAndFlush(any());
+        verify(channel).writeAndFlush(any());
+    }
+
+    @Test
+    public void verifyMessageRechecksUniquenessAndSessionAfterQuery() throws Exception {
+        ConsumerGroupInfo group = stubGroup();
+        registerDirectClient(group, channel, "first");
+        CompletableFuture<List<MessageExt>> ambiguous = new CompletableFuture<>();
+        CompletableFuture<List<MessageExt>> replaced = new CompletableFuture<>();
+        SimpleObserver<VerifyMessageResponse> ambiguousResponse = startVerification(ambiguous);
+        SimpleObserver<VerifyMessageResponse> replacedResponse = startVerification(replaced);
+        GrpcClientChannel other = mock(GrpcClientChannel.class);
+        registerDirectClient(group, other, "other");
+        ambiguous.complete(Collections.singletonList(messageExt("UNIQ-9")));
+        assertEquals(Code.BAD_REQUEST, ambiguousResponse.value.getStatus().getCode());
+        group.getChannelInfoTable().remove(channel);
+        replaced.complete(Collections.singletonList(messageExt("UNIQ-9")));
+        assertEquals(Code.MESSAGE_CORRUPTED, replacedResponse.value.getStatus().getCode());
+        verify(channel, never()).writeAndFlush(any());
+        verify(other, never()).writeAndFlush(any());
+    }
+
+    @Test
+    public void verifyMessageDoesNotEncodeForAnOfflineClient() throws Exception {
+        ConsumerGroupInfo group = stubGroup();
+        registerDirectClient(group, channel, "first");
+        CompletableFuture<List<MessageExt>> query = new CompletableFuture<>();
+        SimpleObserver<VerifyMessageResponse> observer = startVerification(query);
+        group.getChannelInfoTable().clear();
+        MessageExt message = messageExt("UNIQ-9");
+        message.setStoreSize(123);
+        query.complete(Collections.singletonList(message));
+        assertEquals(Code.MESSAGE_CORRUPTED, observer.value.getStatus().getCode());
+        assertEquals(123, message.getStoreSize());
+        verify(channel, never()).writeAndFlush(any());
+    }
+
+    @Test
+    public void verifyMessageSkipsUnboundOrStaleRegistration() throws Exception {
+        registerDirectClient(stubGroup(), channel, "first");
+        CompletableFuture<List<MessageExt>> disconnected = new CompletableFuture<>();
+        CompletableFuture<List<MessageExt>> stale = new CompletableFuture<>();
+        SimpleObserver<VerifyMessageResponse> disconnectedResponse = startVerification(disconnected);
+        SimpleObserver<VerifyMessageResponse> staleResponse = startVerification(stale);
+        when(channel.isOpen()).thenReturn(false, true);
+        disconnected.complete(Collections.singletonList(messageExt("UNIQ-9")));
+        when(channel.getRegistration()).thenReturn(new Object());
+        stale.complete(Collections.singletonList(messageExt("UNIQ-9")));
+        assertEquals(Code.MESSAGE_CORRUPTED, disconnectedResponse.value.getStatus().getCode());
+        assertEquals(Code.MESSAGE_CORRUPTED, staleResponse.value.getStatus().getCode());
+        verify(channel, never()).writeAndFlush(any());
+    }
+
+    @Test
+    public void directMessageRechecksMembershipAfterEncoding() throws Exception {
+        ConsumerGroupInfo group = stubGroup();
+        registerDirectClient(group, channel, "first");
+        ClientChannelInfo initial = group.findChannel(CLIENT_ID);
+        assertFalse(ProxyAdminForwarder.writeDirectMessage(group, null, CLIENT_ID, initial, () -> {
+            assertFalse(Thread.holdsLock(channel.transactionCheckLock()));
+            group.getChannelInfoTable().remove(channel);
+            return ProxyRelayRequest.createRequestCommand(RequestCode.CONSUME_MESSAGE_DIRECTLY,
+                new ConsumeMessageDirectlyResultRequestHeader(), new CompletableFuture<>());
+        }));
+        verify(channel, never()).writeAndFlush(any());
     }
 
     @Test
@@ -1421,16 +1697,16 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
     @Test
     public void getProxyRuntimeStatsCountsLitePushConsumerAsConsumerTest() {
         GrpcClientChannel consumerChannel = mock(GrpcClientChannel.class);
-        when(consumerChannel.getClientId()).thenReturn(CLIENT_ID);
+        when(consumerChannel.getSessionKey()).thenReturn(CLIENT_ID + "#User:A");
         GrpcClientChannel producerChannel = mock(GrpcClientChannel.class);
-        when(producerChannel.getClientId()).thenReturn("producer-1");
+        when(producerChannel.getSessionKey()).thenReturn(CLIENT_ID + "#User:B");
         GrpcClientChannel litePushChannel = mock(GrpcClientChannel.class);
-        when(litePushChannel.getClientId()).thenReturn("lite-push-1");
+        when(litePushChannel.getSessionKey()).thenReturn("lite-push-1");
         when(grpcChannelManager.getClientChannels())
             .thenReturn(Arrays.asList(consumerChannel, producerChannel, litePushChannel));
-        when(grpcClientSettingsManager.getRawClientSettings(CLIENT_ID))
+        when(grpcClientSettingsManager.getRawClientSettings(CLIENT_ID + "#User:A"))
             .thenReturn(settings(ClientType.SIMPLE_CONSUMER, GROUP, TOPIC, "*"));
-        when(grpcClientSettingsManager.getRawClientSettings("producer-1"))
+        when(grpcClientSettingsManager.getRawClientSettings(CLIENT_ID + "#User:B"))
             .thenReturn(settings(ClientType.PRODUCER, GROUP, TOPIC, "*"));
         when(grpcClientSettingsManager.getRawClientSettings("lite-push-1"))
             .thenReturn(settings(ClientType.LITE_PUSH_CONSUMER, GROUP, TOPIC, "*"));
@@ -1452,7 +1728,7 @@ public class ProxyAdminGrpcServiceTest extends InitConfigTest {
     @Test
     public void getProxyRuntimeStatsSkipsChannelsWithoutSettingsTest() {
         GrpcClientChannel unknownChannel = mock(GrpcClientChannel.class);
-        when(unknownChannel.getClientId()).thenReturn("unknown");
+        when(unknownChannel.getSessionKey()).thenReturn("unknown");
         when(grpcChannelManager.getClientChannels()).thenReturn(Collections.singletonList(unknownChannel));
 
         SimpleObserver<GetProxyRuntimeStatsResponse> observer = new SimpleObserver<>();

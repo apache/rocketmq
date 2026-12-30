@@ -25,7 +25,9 @@ import java.util.concurrent.CompletableFuture;
 import org.apache.rocketmq.common.consumer.ReceiptHandle;
 import org.apache.rocketmq.common.message.MessageClientIDSetter;
 import org.apache.rocketmq.proxy.common.MessageReceiptHandle;
+import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.grpc.v2.BaseActivityTest;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.junit.Before;
@@ -35,6 +37,8 @@ import org.mockito.ArgumentCaptor;
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class ForwardMessageToDLQActivityTest extends BaseActivityTest {
@@ -48,28 +52,63 @@ public class ForwardMessageToDLQActivityTest extends BaseActivityTest {
     }
 
     @Test
+    public void missingChannelStopsDeadLetterForwarding() throws Exception {
+        assertMissingChannel(createContext());
+    }
+
+    @Test
+    public void sameClientIdUnderAnotherPrincipalCannotSupplyChannel() throws Exception {
+        ProxyContext other = createContext();
+        other.bindGrpcSession("other");
+        grpcChannelManager.createChannel(other, CLIENT_ID);
+        ProxyContext ctx = createContext();
+        ctx.bindGrpcSession("current");
+        assertMissingChannel(ctx);
+    }
+
+    private void assertMissingChannel(ProxyContext ctx) throws Exception {
+        ForwardMessageToDeadLetterQueueRequest request = ForwardMessageToDeadLetterQueueRequest.newBuilder()
+            .setTopic(Resource.newBuilder().setName("topic"))
+            .setGroup(Resource.newBuilder().setName("group"))
+            .setMessageId(MessageClientIDSetter.createUniqID())
+            .setReceiptHandle(buildReceiptHandle("topic", System.currentTimeMillis(), 3000))
+            .build();
+        CompletableFuture<ForwardMessageToDeadLetterQueueResponse> response =
+            forwardMessageToDLQActivity.forwardMessageToDeadLetterQueue(ctx, request);
+        verify(messagingProcessor, never()).removeReceiptHandle(any(), any(), any(), any(), any());
+        verify(messagingProcessor, never()).forwardMessageToDeadLetterQueue(any(), any(), any(), any(), any(), any());
+        assertEquals(Code.INTERNAL_SERVER_ERROR, response.get().getStatus().getCode());
+    }
+
+    @Test
     public void testForwardMessageToDeadLetterQueue() throws Throwable {
+        ProxyContext ctx = createContext();
+        ctx.bindGrpcSession("current");
+        GrpcClientChannel channel = grpcChannelManager.createChannel(ctx, CLIENT_ID);
+        String messageId = MessageClientIDSetter.createUniqID();
         ArgumentCaptor<ReceiptHandle> receiptHandleCaptor = ArgumentCaptor.forClass(ReceiptHandle.class);
         when(this.messagingProcessor.forwardMessageToDeadLetterQueue(any(), receiptHandleCaptor.capture(), anyString(), anyString(), anyString(), any()))
             .thenReturn(CompletableFuture.completedFuture(RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, "")));
 
         String handleStr = buildReceiptHandle("topic", System.currentTimeMillis(), 3000);
         ForwardMessageToDeadLetterQueueResponse response = this.forwardMessageToDLQActivity.forwardMessageToDeadLetterQueue(
-            createContext(),
+            ctx,
             ForwardMessageToDeadLetterQueueRequest.newBuilder()
                 .setTopic(Resource.newBuilder().setName("topic").build())
                 .setGroup(Resource.newBuilder().setName("group").build())
-                .setMessageId(MessageClientIDSetter.createUniqID())
+                .setMessageId(messageId)
                 .setReceiptHandle(handleStr)
                 .build()
         ).get();
 
         assertEquals(Code.OK, response.getStatus().getCode());
+        verify(messagingProcessor).removeReceiptHandle(ctx, channel, "group", messageId, handleStr);
         assertEquals(handleStr, receiptHandleCaptor.getValue().getReceiptHandle());
     }
 
     @Test
     public void testForwardMessageToDeadLetterQueueWhenHasMappingHandle() throws Throwable {
+        grpcChannelManager.createChannel(createContext(), CLIENT_ID);
         ArgumentCaptor<ReceiptHandle> receiptHandleCaptor = ArgumentCaptor.forClass(ReceiptHandle.class);
         when(this.messagingProcessor.forwardMessageToDeadLetterQueue(any(), receiptHandleCaptor.capture(), anyString(), anyString(), anyString(), any()))
             .thenReturn(CompletableFuture.completedFuture(RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, "")));

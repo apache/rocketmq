@@ -19,6 +19,7 @@ package org.apache.rocketmq.broker.processor;
 import io.netty.channel.ChannelHandlerContext;
 import java.util.Objects;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.broker.BrokerController;
 
 import org.apache.rocketmq.broker.transaction.OperationResult;
@@ -237,6 +238,12 @@ public class EndTransactionProcessor implements NettyRequestProcessor {
     private RemotingCommand checkPrepareMessage(MessageExt msgExt, EndTransactionRequestHeader requestHeader) {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
         if (msgExt != null) {
+            AuthConfig config = brokerController.getAuthConfig();
+            if (config != null && config.requiresTransactionTopic() && StringUtils.isBlank(requestHeader.getTopic())) {
+                response.setCode(ResponseCode.NO_PERMISSION);
+                response.setRemark("The transaction topic is required");
+                return response;
+            }
             if (StringUtils.isNotBlank(requestHeader.getTopic())
                 && !Objects.equals(requestHeader.getTopic(),
                 msgExt.getProperty(MessageConst.PROPERTY_REAL_TOPIC))) {

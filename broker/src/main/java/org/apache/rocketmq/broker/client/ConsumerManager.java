@@ -366,22 +366,19 @@ public class ConsumerManager {
                 Entry<Channel, ClientChannelInfo> nextChannel = itChannel.next();
                 ClientChannelInfo clientChannelInfo = nextChannel.getValue();
                 long diff = System.currentTimeMillis() - clientChannelInfo.getLastUpdateTimestamp();
-                if (diff > channelExpiredTimeout) {
+                if (diff > channelExpiredTimeout && consumerGroupInfo.removeChannel(clientChannelInfo, channelExpiredTimeout)) {
                     LOGGER.warn(
                         "SCAN: remove expired channel from ConsumerManager consumerTable. channel={}, consumerGroup={}",
                         RemotingHelper.parseChannelRemoteAddr(clientChannelInfo.getChannel()), group);
-                    if (channelInfoTable.remove(nextChannel.getKey(), clientChannelInfo)) {
-                        callConsumerIdsChangeListener(ConsumerGroupEvent.CLIENT_UNREGISTER, group, clientChannelInfo, consumerGroupInfo.getSubscribeTopics());
-                    }
+                    callConsumerIdsChangeListener(ConsumerGroupEvent.CLIENT_UNREGISTER, group, clientChannelInfo, consumerGroupInfo.getSubscribeTopics());
                     RemotingHelper.closeChannel(clientChannelInfo.getChannel());
                 }
             }
 
-            if (channelInfoTable.isEmpty()) {
+            if (channelInfoTable.isEmpty() && consumerTable.remove(group, consumerGroupInfo)) {
                 LOGGER.warn(
                     "SCAN: remove expired channel from ConsumerManager consumerTable, all clear, consumerGroup={}",
                     group);
-                it.remove();
             }
         }
         removeExpireConsumerGroupInfo();

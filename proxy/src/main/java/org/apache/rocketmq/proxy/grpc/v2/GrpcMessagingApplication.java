@@ -49,6 +49,7 @@ import com.google.protobuf.GeneratedMessageV3;
 import io.grpc.Context;
 import io.grpc.stub.StreamObserver;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -174,13 +175,17 @@ public class GrpcMessagingApplication extends MessagingServiceGrpc.MessagingServ
 
     protected <V, T> void addExecutor(ExecutorService executor, ProxyContext context, V request, Runnable runnable,
         StreamObserver<T> responseObserver, Function<Status, T> statusResponseCreator) {
+        executePipeline(context, request);
+        executor.submit(new GrpcTask<>(runnable, context, request, responseObserver, statusResponseCreator.apply(flowLimitStatus())));
+    }
+
+    private void executePipeline(ProxyContext context, Object request) {
         if (request instanceof GeneratedMessageV3) {
             requestPipeline.execute(context, GrpcConstants.METADATA.get(Context.current()), (GeneratedMessageV3) request);
             validateContext(context);
         } else {
             log.error("[BUG]grpc request pipe is not been executed");
         }
-        executor.submit(new GrpcTask<>(runnable, context, request, responseObserver, statusResponseCreator.apply(flowLimitStatus())));
     }
 
     protected <V, T> void writeResponse(ProxyContext context, V request, T response, StreamObserver<T> responseObserver,
@@ -424,6 +429,30 @@ public class GrpcMessagingApplication extends MessagingServiceGrpc.MessagingServ
         }
     }
 
+    protected boolean closeTelemetry(ContextStreamObserver<TelemetryCommand> stream, Throwable cause) {
+        synchronized (stream) {
+            if (stream.isClosed()) {
+                return false;
+            }
+            stream.onError(cause);
+            return true;
+        }
+    }
+
+    protected void addTelemetryTask(ProxyContext context, TelemetryCommand command,
+        ContextStreamObserver<TelemetryCommand> stream, StreamObserver<TelemetryCommand> responseObserver,
+        Function<Status, TelemetryCommand> statusResponseCreator) {
+        executePipeline(context, command);
+        // submit wraps the task in a FutureTask, hiding the stream from the rejection handler.
+        clientManagerThreadPoolExecutor.execute(new GrpcTask<TelemetryCommand, TelemetryCommand>(
+            () -> stream.onNext(context, command), context, command, responseObserver, statusResponseCreator.apply(flowLimitStatus())) {
+            @Override
+            protected boolean onRejected() {
+                return closeTelemetry(stream, new RejectedExecutionException("Telemetry task rejected"));
+            }
+        });
+    }
+
     @Override
     public StreamObserver<TelemetryCommand> telemetry(StreamObserver<TelemetryCommand> responseObserver) {
         Function<Status, TelemetryCommand> statusResponseCreator = status -> TelemetryCommand.newBuilder().setStatus(status).build();
@@ -433,14 +462,11 @@ public class GrpcMessagingApplication extends MessagingServiceGrpc.MessagingServ
             public void onNext(TelemetryCommand value) {
                 ProxyContext context = createContext();
                 try {
-                    addExecutor(clientManagerThreadPoolExecutor,
-                        context,
-                        value,
-                        () -> responseTelemetryCommand.onNext(context, value),
-                        responseObserver,
-                        statusResponseCreator);
+                    addTelemetryTask(context, value, responseTelemetryCommand, responseObserver, statusResponseCreator);
                 } catch (Throwable t) {
-                    writeResponse(context, value, null, responseObserver, t, statusResponseCreator);
+                    if (closeTelemetry(responseTelemetryCommand, t)) {
+                        writeResponse(context, value, null, responseObserver, t, statusResponseCreator);
+                    }
                 }
             }
 
@@ -492,6 +518,10 @@ public class GrpcMessagingApplication extends MessagingServiceGrpc.MessagingServ
         public void run() {
             this.runnable.run();
         }
+
+        protected boolean onRejected() {
+            return true;
+        }
     }
 
     protected class GrpcTaskRejectedExecutionHandler implements RejectedExecutionHandler {
@@ -505,7 +535,9 @@ public class GrpcMessagingApplication extends MessagingServiceGrpc.MessagingServ
             if (r instanceof GrpcTask) {
                 try {
                     GrpcTask grpcTask = (GrpcTask) r;
-                    writeResponse(grpcTask.context, grpcTask.request, grpcTask.executeRejectResponse, grpcTask.streamObserver, null, null);
+                    if (grpcTask.onRejected()) {
+                        writeResponse(grpcTask.context, grpcTask.request, grpcTask.executeRejectResponse, grpcTask.streamObserver, null, null);
+                    }
                 } catch (Throwable t) {
                     log.warn("write rejected error response failed", t);
                 }

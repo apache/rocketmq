@@ -17,6 +17,7 @@
 package org.apache.rocketmq.broker.processor;
 
 import io.netty.channel.ChannelHandlerContext;
+import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.metrics.BrokerMetricsManager;
 import org.apache.rocketmq.broker.transaction.OperationResult;
@@ -182,6 +183,34 @@ public class EndTransactionProcessorTest {
         RemotingCommand request = createEndTransactionMsgCommand(MessageSysFlag.TRANSACTION_ROLLBACK_TYPE, false);
         RemotingCommand response = endTransactionProcessor.processRequest(handlerContext, request);
         assertThat(response.getCode()).isEqualTo(ResponseCode.ILLEGAL_OPERATION);
+    }
+
+    @Test
+    public void strictAuthorizationRequiresTopicForCommitAndRollback() throws RemotingCommandException {
+        AuthConfig config = new AuthConfig();
+        config.setAuthorizationEnabled(true);
+        when(brokerController.getAuthConfig()).thenReturn(config);
+        when(transactionMsgService.commitMessage(any())).thenReturn(createResponse(ResponseCode.SUCCESS));
+        when(transactionMsgService.rollbackMessage(any())).thenReturn(createResponse(ResponseCode.SUCCESS));
+        for (int action : new int[] {MessageSysFlag.TRANSACTION_COMMIT_TYPE, MessageSysFlag.TRANSACTION_ROLLBACK_TYPE}) {
+            for (String topic : new String[] {null, " "}) {
+                RemotingCommand request = createEndTransactionMsgCommand(action, true, topic);
+                assertThat(endTransactionProcessor.processRequest(handlerContext, request).getCode())
+                    .isEqualTo(ResponseCode.NO_PERMISSION);
+            }
+        }
+        verify(messageStore, never()).putMessage(any(MessageExtBrokerInner.class));
+        verify(transactionMsgService, never()).deletePrepareMessage(any(MessageExt.class));
+        when(messageStore.putMessage(any(MessageExtBrokerInner.class)))
+            .thenReturn(new PutMessageResult(PutMessageStatus.PUT_OK, createAppendMessageResult(AppendMessageStatus.PUT_OK)));
+        for (boolean enabled : new boolean[] {true, false}) {
+            config.setAuthorizationEnabled(enabled);
+            config.setStrictTransactionAuthorizationEnabled(!enabled);
+            for (int action : new int[] {MessageSysFlag.TRANSACTION_COMMIT_TYPE, MessageSysFlag.TRANSACTION_ROLLBACK_TYPE}) {
+                RemotingCommand compatible = createEndTransactionMsgCommand(action, true, null);
+                assertThat(endTransactionProcessor.processRequest(handlerContext, compatible).getCode()).isEqualTo(ResponseCode.SUCCESS);
+            }
+        }
     }
 
     @Test

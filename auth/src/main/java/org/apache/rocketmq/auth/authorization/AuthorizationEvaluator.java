@@ -30,12 +30,14 @@ import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 public class AuthorizationEvaluator {
 
     private final AuthorizationStrategy authorizationStrategy;
+    private final AuthConfig authConfig;
 
     public AuthorizationEvaluator(AuthConfig authConfig) {
         this(authConfig, null);
     }
 
     public AuthorizationEvaluator(AuthConfig authConfig, Supplier<?> metadataService) {
+        this.authConfig = authConfig;
         this.authorizationStrategy = AuthorizationFactory.getStrategy(authConfig, metadataService);
     }
 
@@ -43,6 +45,7 @@ public class AuthorizationEvaluator {
      * Visible for testing: allows injecting a stub strategy.
      */
     AuthorizationEvaluator(AuthorizationStrategy authorizationStrategy) {
+        this.authConfig = new AuthConfig();
         this.authorizationStrategy = authorizationStrategy;
     }
 
@@ -58,7 +61,7 @@ public class AuthorizationEvaluator {
             contexts.forEach(this.authorizationStrategy::evaluate);
             return;
         }
-        if (!AuthorizationCompatibility.matches(request)) {
+        if (!AuthorizationCompatibility.matches(request, authConfig)) {
             throw new AuthorizationException("authorization context is empty.");
         }
     }

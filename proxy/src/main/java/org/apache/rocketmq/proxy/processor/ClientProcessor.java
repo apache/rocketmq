@@ -22,6 +22,8 @@ import io.netty.channel.Channel;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
@@ -96,16 +98,29 @@ public class ClientProcessor extends AbstractProcessor {
         Set<SubscriptionData> subList,
         boolean updateSubscription
     ) {
-        messageModel = validateLiteConsumer(ctx, consumerGroup, messageModel, subList);
-        this.serviceManager.getConsumerManager().registerConsumer(
+        prepareConsumerRegistration(ctx, consumerGroup, consumeType, messageModel, consumeFromWhere, subList,
+            updateSubscription).accept(clientChannelInfo);
+    }
+
+    public Consumer<ClientChannelInfo> prepareConsumerRegistration(ProxyContext ctx, String consumerGroup,
+        ConsumeType consumeType, MessageModel messageModel, ConsumeFromWhere consumeFromWhere,
+        Set<SubscriptionData> subList, boolean updateSubscription) {
+        MessageModel model = validateLiteConsumer(ctx, consumerGroup, messageModel, subList);
+        return info -> this.serviceManager.getConsumerManager().registerConsumer(
             consumerGroup,
-            clientChannelInfo,
+            info,
             consumeType,
-            messageModel,
+            model,
             consumeFromWhere,
             subList,
             false,
             updateSubscription);
+    }
+
+    public Supplier<CompletableFuture<Void>> prepareLiteSubscriptionRemoval(ProxyContext ctx,
+        LiteSubscriptionDTO subscription, long timeoutMillis) throws Exception {
+        validateLiteBindTopic(ctx, subscription.getGroup(), subscription.getTopic());
+        return serviceManager.getLiteSubscriptionService().prepareSyncLiteSubscription(ctx, subscription, timeoutMillis);
     }
 
     public CompletableFuture<Void> syncLiteSubscription(ProxyContext ctx,

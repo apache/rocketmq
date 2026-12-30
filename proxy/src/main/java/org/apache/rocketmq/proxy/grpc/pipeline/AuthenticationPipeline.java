@@ -56,6 +56,7 @@ public class AuthenticationPipeline implements RequestPipeline {
                 && authConfig.isAuthenticationRequired(authenticationContext.getRpcCode())) {
                 putAuthenticatedIdentity(headers, authenticationContext);
             }
+            context.bindGrpcSession(getSessionPrincipal(authenticationContext, headers));
         } catch (AuthenticationException ex) {
             throw ex;
         } catch (Throwable ex) {
@@ -74,6 +75,10 @@ public class AuthenticationPipeline implements RequestPipeline {
      */
     protected AuthenticationContext newContext(ProxyContext context, Metadata headers, GeneratedMessageV3 request) {
         return AuthenticationFactory.newContext(authConfig, headers, request);
+    }
+
+    protected String getSessionPrincipal(AuthenticationContext context, Metadata headers) {
+        return headers == null ? null : headers.get(GrpcConstants.AUTHORIZATION_AK);
     }
 
     private void putAuthenticatedIdentity(Metadata metadata, AuthenticationContext authenticationContext) {

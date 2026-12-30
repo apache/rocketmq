@@ -20,19 +20,36 @@ package org.apache.rocketmq.proxy.processor.channel;
 import com.google.common.base.MoreObjects;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelId;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.proxy.service.channel.SimpleChannel;
 
 public class RemoteChannel extends SimpleChannel implements ChannelExtendAttributeGetter {
     protected final ChannelProtocolType type;
     protected final String remoteProxyIp;
+    private final String sessionId;
+    private final String instanceId;
+    private final String sessionKeyHash;
     protected volatile String extendAttribute;
 
     public RemoteChannel(String remoteProxyIp, String remoteAddress, String localAddress, ChannelProtocolType type, String extendAttribute) {
+        this(remoteProxyIp, remoteAddress, localAddress, type, extendAttribute, null, null);
+    }
+
+    public RemoteChannel(String remoteProxyIp, String remoteAddress, String localAddress, ChannelProtocolType type,
+        String extendAttribute, String sessionId, String instanceId) {
+        this(remoteProxyIp, remoteAddress, localAddress, type, extendAttribute, sessionId, instanceId, null);
+    }
+
+    public RemoteChannel(String remoteProxyIp, String remoteAddress, String localAddress, ChannelProtocolType type,
+        String extendAttribute, String sessionId, String instanceId, String sessionKeyHash) {
         super(null,
-            new RemoteChannelId(remoteProxyIp, remoteAddress, localAddress, type),
+            new RemoteChannelId(remoteProxyIp, remoteAddress, localAddress, type, sessionId),
             remoteAddress, localAddress);
         this.type = type;
         this.remoteProxyIp = remoteProxyIp;
+        this.sessionId = StringUtils.isBlank(sessionId) ? null : sessionId;
+        this.instanceId = instanceId;
+        this.sessionKeyHash = StringUtils.trimToNull(sessionKeyHash);
         this.extendAttribute = extendAttribute;
     }
 
@@ -41,7 +58,13 @@ public class RemoteChannel extends SimpleChannel implements ChannelExtendAttribu
         private final String id;
 
         public RemoteChannelId(String remoteProxyIp, String remoteAddress, String localAddress, ChannelProtocolType type) {
-            this.id = remoteProxyIp + "@" + remoteAddress + "@" + localAddress + "@" + type;
+            this(remoteProxyIp, remoteAddress, localAddress, type, null);
+        }
+
+        public RemoteChannelId(String remoteProxyIp, String remoteAddress, String localAddress, ChannelProtocolType type,
+            String sessionId) {
+            this.id = remoteProxyIp + "@" + remoteAddress + "@" + localAddress + "@" + type
+                + (StringUtils.isBlank(sessionId) ? "" : "@" + sessionId);
         }
 
         @Override
@@ -89,6 +112,18 @@ public class RemoteChannel extends SimpleChannel implements ChannelExtendAttribu
             return ((RemoteChannelConverter) channel).toRemoteChannel();
         }
         return null;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public String getSessionKeyHash() {
+        return sessionKeyHash;
+    }
+
+    public String getInstanceId() {
+        return instanceId;
     }
 
     public String getRemoteProxyIp() {

@@ -21,6 +21,8 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
 import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.broker.client.ConsumerIdsChangeListener;
@@ -338,6 +340,12 @@ public interface MessagingProcessor extends StartAndShutdown {
         long timeoutMillis
     );
 
+    /** Prepare a removal from stored Settings before taking the session lock for dispatch. */
+    default Supplier<CompletableFuture<Void>> prepareLiteSubscriptionRemoval(ProxyContext ctx,
+        LiteSubscriptionDTO subscription, long timeoutMillis) throws Exception {
+        return () -> syncLiteSubscription(ctx, subscription, timeoutMillis);
+    }
+
     CompletableFuture<Void> syncLiteSubscription(
         ProxyContext ctx,
         LiteSubscriptionDTO liteSubscriptionDTO,
@@ -371,6 +379,13 @@ public interface MessagingProcessor extends StartAndShutdown {
     void registerProducerListener(
         ProducerChangeListener producerChangeListener
     );
+
+    default Consumer<ClientChannelInfo> prepareConsumerRegistration(ProxyContext ctx, String consumerGroup,
+        ConsumeType consumeType, MessageModel messageModel, ConsumeFromWhere consumeFromWhere,
+        Set<SubscriptionData> subList, boolean updateSubscription) {
+        return info -> registerConsumer(ctx, consumerGroup, info, consumeType, messageModel, consumeFromWhere,
+            subList, updateSubscription);
+    }
 
     void registerConsumer(
         ProxyContext ctx,

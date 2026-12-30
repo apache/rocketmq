@@ -22,13 +22,35 @@ import java.util.HashSet;
 import java.util.Set;
 
 import com.google.common.hash.Hashing;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageExt;
+import org.apache.rocketmq.common.topic.TopicValidator;
 
 import static org.apache.rocketmq.common.message.MessageDecoder.NAME_VALUE_SEPARATOR;
 import static org.apache.rocketmq.common.message.MessageDecoder.PROPERTY_SEPARATOR;
 
 public class MessageUtils {
+
+    public static boolean matchesStoredTopic(MessageExt message, String requestTopic) {
+        if (message == null || StringUtils.isBlank(requestTopic)) {
+            return false;
+        }
+        String topic = message.getTopic();
+        if (StringUtils.isBlank(topic)) {
+            return false;
+        }
+        if (topic.equals(requestTopic)) {
+            return true;
+        }
+        if (!MixAll.isLmq(requestTopic) || !MixAll.topicAllowsLMQ(topic) || TopicValidator.isNotAllowedSendTopic(topic)) {
+            return false;
+        }
+        String dispatch = message.getProperty(MessageConst.PROPERTY_INNER_MULTI_DISPATCH);
+        return ArrayUtils.contains(StringUtils.split(dispatch, MixAll.LMQ_DISPATCH_SEPARATOR), requestTopic);
+    }
 
     public static int getShardingKeyIndex(String shardingKey, int indexSize) {
         return Math.abs(Hashing.murmur3_32().hashBytes(shardingKey.getBytes(StandardCharsets.UTF_8)).asInt() % indexSize);

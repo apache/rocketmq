@@ -21,6 +21,8 @@ public class ContextVariable {
     public static final String REMOTE_ADDRESS = "remote-address";
     public static final String LOCAL_ADDRESS = "local-address";
     public static final String CLIENT_ID = "client-id";
+    public static final String SESSION_KEY = "session-key";
+    public static final String SESSION_PRINCIPAL = "session-principal";
     public static final String CHANNEL = "channel";
     public static final String LANGUAGE = "language";
     public static final String CLIENT_VERSION = "client-version";

@@ -26,4 +26,8 @@ public interface ContextStreamObserver<V> {
     void onError(Throwable t);
 
     void onCompleted();
+
+    default boolean isClosed() {
+        return false;
+    }
 }

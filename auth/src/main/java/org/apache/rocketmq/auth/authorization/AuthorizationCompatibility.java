@@ -23,6 +23,7 @@ import apache.rocketmq.v2.TelemetryCommand;
 import com.google.protobuf.GeneratedMessageV3;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
 import org.apache.rocketmq.remoting.protocol.heartbeat.HeartbeatData;
@@ -33,7 +34,7 @@ final class AuthorizationCompatibility {
     private AuthorizationCompatibility() {
     }
 
-    static boolean matches(RemotingCommand request) {
+    static boolean matches(RemotingCommand request, AuthConfig config) {
         if (request == null) {
             return false;
         }
@@ -44,7 +45,7 @@ final class AuthorizationCompatibility {
                 case RequestCode.UNREGISTER_CLIENT:
                     return isProducerUnregister(request);
                 case RequestCode.END_TRANSACTION:
-                    return isHistoricalTopicAbsent(request);
+                    return config != null && !config.requiresTransactionTopic() && isHistoricalTopicAbsent(request);
                 default:
                     return false;
             }

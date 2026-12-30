@@ -16,6 +16,7 @@
  */
 package org.apache.rocketmq.proxy.grpc.v2.channel;
 
+import apache.rocketmq.v2.ClientType;
 import apache.rocketmq.v2.NotifyUnsubscribeLiteCommand;
 import apache.rocketmq.v2.PrintThreadStackTraceCommand;
 import apache.rocketmq.v2.RecoverOrphanedTransactionCommand;
@@ -24,6 +25,7 @@ import apache.rocketmq.v2.TelemetryCommand;
 import apache.rocketmq.v2.VerifyMessageCommand;
 import com.google.common.base.MoreObjects;
 import com.google.common.collect.ComparisonChain;
+import com.google.common.hash.Hashing;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.TextFormat;
 import com.google.protobuf.util.JsonFormat;
@@ -31,9 +33,12 @@ import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelId;
+import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.rocketmq.broker.transaction.TransactionCheckChannel;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
@@ -60,29 +65,50 @@ import org.apache.rocketmq.remoting.protocol.header.ConsumeMessageDirectlyResult
 import org.apache.rocketmq.remoting.protocol.header.GetConsumerRunningInfoRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.NotifyUnsubscribeLiteRequestHeader;
 
-public class GrpcClientChannel extends ProxyChannel implements ChannelExtendAttributeGetter, RemoteChannelConverter {
+public class GrpcClientChannel extends ProxyChannel implements ChannelExtendAttributeGetter, RemoteChannelConverter, TransactionCheckChannel {
     private static final Logger log = LoggerFactory.getLogger(LoggerName.PROXY_LOGGER_NAME);
 
     private final GrpcChannelManager grpcChannelManager;
     private final GrpcClientSettingsManager grpcClientSettingsManager;
 
-    private final AtomicReference<StreamObserver<TelemetryCommand>> telemetryCommandRef = new AtomicReference<>();
+    private static final class Binding {
+        final StreamObserver<TelemetryCommand> observer;
+        final String principal;
+        final String remoteAddress;
+
+        Binding(StreamObserver<TelemetryCommand> observer, String principal, String remoteAddress) {
+            this.observer = observer;
+            this.principal = principal;
+            this.remoteAddress = remoteAddress;
+        }
+    }
+
+    private final AtomicReference<Binding> telemetryCommandRef = new AtomicReference<>();
+    private final String sessionKeyHash;
+    private final String sessionId = UUID.randomUUID().toString();
+    private volatile Object registration;
     private final Object telemetryWriteLock = new Object();
     private final String clientId;
 
     public GrpcClientChannel(ProxyRelayService proxyRelayService, GrpcClientSettingsManager grpcClientSettingsManager,
         GrpcChannelManager grpcChannelManager, ProxyContext ctx, String clientId) {
-        super(proxyRelayService, null, new GrpcChannelId(clientId),
+        this(proxyRelayService, grpcClientSettingsManager, grpcChannelManager, ctx, clientId, ctx.getSessionPrincipal() != null);
+    }
+
+    protected GrpcClientChannel(ProxyRelayService proxyRelayService, GrpcClientSettingsManager grpcClientSettingsManager,
+        GrpcChannelManager grpcChannelManager, ProxyContext ctx, String clientId, boolean includeSessionHash) {
+        super(proxyRelayService, null, new GrpcChannelId(Objects.toString(ctx.getSessionKey(), clientId)),
             ctx.getRemoteAddress(),
             ctx.getLocalAddress());
         this.grpcChannelManager = grpcChannelManager;
         this.grpcClientSettingsManager = grpcClientSettingsManager;
         this.clientId = clientId;
+        this.sessionKeyHash = includeSessionHash ? sessionKeyHash(getSessionKey()) : null;
     }
 
     @Override
     public String getChannelExtendAttribute() {
-        Settings settings = this.grpcClientSettingsManager.getRawClientSettings(this.clientId);
+        Settings settings = this.grpcClientSettingsManager.getRawClientSettings(getSessionKey());
         if (settings == null) {
             return null;
         }
@@ -121,7 +147,10 @@ public class GrpcClientChannel extends ProxyChannel implements ChannelExtendAttr
             this.getRemoteAddress(),
             this.getLocalAddress(),
             ChannelProtocolType.GRPC_V2,
-            this.getChannelExtendAttribute());
+            this.getChannelExtendAttribute(),
+            sessionId,
+            getInstanceId(),
+            sessionKeyHash);
     }
 
     protected static class GrpcChannelId implements ChannelId {
@@ -158,12 +187,117 @@ public class GrpcClientChannel extends ProxyChannel implements ChannelExtendAttr
         }
     }
 
-    public void setClientObserver(StreamObserver<TelemetryCommand> future) {
-        this.telemetryCommandRef.set(future);
+    public String getSessionId() {
+        return sessionId;
     }
 
-    protected void clearClientObserver(StreamObserver<TelemetryCommand> future) {
-        this.telemetryCommandRef.compareAndSet(future, null);
+    public String getSessionKey() {
+        return id().asLongText();
+    }
+
+    public static String sessionKeyHash(String key) {
+        return Hashing.sha256().hashString(key, StandardCharsets.UTF_8).toString();
+    }
+
+    public String getSessionKeyHash() {
+        return sessionKeyHash;
+    }
+
+    public String getInstanceId() {
+        return null;
+    }
+
+    public Object getRegistration() {
+        return registration;
+    }
+
+    public static final class LocalConsumerRegistration {
+        public final String group;
+        public final ClientType type;
+        public final String connection;
+        public volatile boolean registered;
+        public volatile boolean heartbeat;
+        private volatile String pendingConnection;
+        private volatile long pendingUntil;
+
+        public LocalConsumerRegistration(String group, ClientType type, String connection) {
+            this.group = group;
+            this.type = type;
+            this.connection = connection;
+        }
+
+        public void rememberReconnect(String connection) {
+            pendingUntil = System.currentTimeMillis() + ConfigurationManager.getProxyConfig().getChannelExpiredTimeout();
+            pendingConnection = connection;
+        }
+
+        public boolean hasPendingHeartbeat(String connection) {
+            return connection.equals(pendingConnection) && System.currentTimeMillis() < pendingUntil;
+        }
+    }
+
+    public void registerLocalConsumer(LocalConsumerRegistration registration) {
+        this.registration = registration;
+    }
+
+    @Override
+    public Channel transactionCheckTransport() {
+        return this;
+    }
+
+    @Override
+    public Object transactionCheckLock() {
+        return telemetryWriteLock;
+    }
+
+    @Override
+    public Object transactionCheckBinding() {
+        return telemetryCommandRef.get();
+    }
+
+    @Override
+    public String transactionCheckPrincipal() {
+        Binding binding = telemetryCommandRef.get();
+        return binding == null ? null : binding.principal;
+    }
+
+    @Override
+    public String transactionCheckRemoteAddress() {
+        Binding binding = telemetryCommandRef.get();
+        return binding == null ? null : binding.remoteAddress;
+    }
+
+    public void setClientObserver(StreamObserver<TelemetryCommand> observer) {
+        setClientObserver(observer, null, null, new Object());
+    }
+
+    public void setClientObserver(StreamObserver<TelemetryCommand> observer, String principal, ProxyContext context,
+        Object registration) {
+        synchronized (telemetryWriteLock) {
+            Binding current = telemetryCommandRef.get();
+            this.registration = registration;
+            if (current == null || current.observer != observer || !Objects.equals(current.principal, principal)) {
+                telemetryCommandRef.set(new Binding(observer, principal,
+                    context == null ? getRemoteAddress() : context.getRemoteAddress()));
+            }
+        }
+    }
+
+    void unbind() {
+        synchronized (telemetryWriteLock) {
+            telemetryCommandRef.set(null);
+        }
+    }
+
+    protected void clearClientObserver(StreamObserver<TelemetryCommand> observer) {
+        tryClearClientObserver(observer);
+    }
+
+    public boolean tryClearClientObserver(StreamObserver<TelemetryCommand> observer) {
+        synchronized (telemetryWriteLock) {
+            Binding current = telemetryCommandRef.get();
+            return current != null && current.observer == observer && telemetryCommandRef.compareAndSet(current, null);
+        }
     }
 
     @Override
@@ -277,22 +411,17 @@ public class GrpcClientChannel extends ProxyChannel implements ChannelExtendAttr
     }
 
     public void writeTelemetryCommand(TelemetryCommand command) {
-        StreamObserver<TelemetryCommand> observer = this.telemetryCommandRef.get();
-        if (observer == null) {
-            log.warn("telemetry command observer is null when try to write data. command:{}, channel:{}", TextFormat.shortDebugString(command), this);
-            return;
-        }
         synchronized (this.telemetryWriteLock) {
-            observer = this.telemetryCommandRef.get();
-            if (observer == null) {
+            Binding binding = telemetryCommandRef.get();
+            if (binding == null) {
                 log.warn("telemetry command observer is null when try to write data. command:{}, channel:{}", TextFormat.shortDebugString(command), this);
                 return;
             }
             try {
-                observer.onNext(command);
+                binding.observer.onNext(command);
             } catch (StatusRuntimeException | IllegalStateException exception) {
                 log.warn("write telemetry failed. command:{}", command, exception);
-                this.clearClientObserver(observer);
+                this.clearClientObserver(binding.observer);
             }
         }
     }

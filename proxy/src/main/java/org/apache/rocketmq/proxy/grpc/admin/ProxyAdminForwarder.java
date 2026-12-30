@@ -17,6 +17,7 @@
 package org.apache.rocketmq.proxy.grpc.admin;
 
 import apache.rocketmq.v2.AdminGrpc;
+import apache.rocketmq.v2.Code;
 import io.grpc.Context;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
@@ -28,12 +29,14 @@ import io.grpc.netty.shaded.io.netty.handler.ssl.util.InsecureTrustManagerFactor
 import io.grpc.stub.MetadataUtils;
 import io.grpc.stub.StreamObserver;
 import io.netty.channel.Channel;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
+import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.broker.client.ConsumerManager;
 import org.apache.rocketmq.common.constant.GrpcConstants;
 import org.apache.rocketmq.common.constant.LoggerName;
@@ -43,21 +46,22 @@ import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.proxy.common.channel.ChannelHelper;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.config.ProxyConfig;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
+import org.apache.rocketmq.proxy.grpc.v2.common.GrpcProxyException;
+import org.apache.rocketmq.proxy.processor.channel.ChannelProtocolType;
 import org.apache.rocketmq.proxy.processor.channel.RemoteChannel;
 import org.apache.rocketmq.proxy.service.ServiceManager;
 import org.apache.rocketmq.remoting.common.TlsMode;
 import org.apache.rocketmq.remoting.netty.TlsSystemConfig;
+import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 
 /**
  * Forwards a Proxy Admin RPC to the peer proxy that actually owns the target client.
  *
  * <p>A gRPC client keeps a single telemetry stream, so only the proxy holding that stream can ask
- * the client for a thread dump, a verify-message run or its running info. {@code
- * GrpcChannelManager#getChannel(clientId)} is therefore local-only and returns {@code null} for a
- * client connected elsewhere. {@link ConsumerManager#findChannel(String, String)} on the other hand
- * also sees clients registered on peer proxies: {@code HeartbeatSyncer} replicates them as
- * {@link RemoteChannel} instances whose {@link RemoteChannel#getRemoteProxyIp()} is the owning
- * proxy's {@code ProxyConfig.localServeAddr}. That is exactly the routing hint this class uses.
+ * the client for a thread dump, a verify-message run or its running info. HeartbeatSyncer
+ * replicates remote clients into the consumer group as {@link RemoteChannel} instances whose
+ * {@link RemoteChannel#getRemoteProxyIp()} identifies the owning proxy.
  *
  * <p><b>Peer admin port assumption.</b> The admin port is not published anywhere in the heartbeat
  * sync payload ({@code HeartbeatSyncerData} carries {@code remotingListenPort} and
@@ -133,10 +137,7 @@ public class ProxyAdminForwarder implements StartAndShutdown {
      * observer. Returns false when the client is local, unknown, or forwarding is not possible, so
      * the caller proceeds with its normal local handling.
      *
-     * <p>This method never throws. Every "cannot forward" condition degrades to {@code false}; if
-     * the decision to forward was already taken and the outbound call then fails, the failure is
-     * propagated to {@code responseObserver#onError} and {@code true} is returned — see
-     * {@link #invokeOnPeer}.
+     * <p>An ambiguous target fails the call without contacting any peer.
      *
      * @param group            consumer group the client is registered under
      * @param clientId         client id, as reported by the client itself
@@ -148,9 +149,24 @@ public class ProxyAdminForwarder implements StartAndShutdown {
     public <T> boolean forwardIfRemote(String group, String clientId,
         StreamObserver<T> responseObserver,
         BiConsumer<AdminGrpc.AdminStub, StreamObserver<T>> invocation) {
-        if (StringUtils.isBlank(clientId)) {
+        try {
+            ConsumerManager manager = serviceManager == null ? null : serviceManager.getConsumerManager();
+            return forwardToOwner(group, findClientChannel(manager, null, group, clientId), responseObserver, invocation);
+        } catch (GrpcProxyException e) {
+            responseObserver.onError(Status.INVALID_ARGUMENT.withDescription(e.getMessage()).asRuntimeException());
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("find client channel failed. group:{}, clientId:{}", group, clientId, e);
             return false;
         }
+    }
+
+    <T> boolean forwardToOwner(String group, ClientChannelInfo channelInfo, StreamObserver<T> responseObserver,
+        BiConsumer<AdminGrpc.AdminStub, StreamObserver<T>> invocation) {
+        if (channelInfo == null || !ChannelHelper.isRemote(channelInfo.getChannel())) {
+            return false;
+        }
+        String clientId = channelInfo.getClientId();
 
         // Loop guard first: a forwarded call must be answered locally even if this proxy still
         // sees the client as remote (stale heartbeat sync), otherwise the two proxies bounce the
@@ -173,16 +189,7 @@ public class ProxyAdminForwarder implements StartAndShutdown {
             return false;
         }
 
-        ClientChannelInfo channelInfo = findClientChannel(group, clientId);
-        if (channelInfo == null) {
-            return false;
-        }
-        Channel channel = channelInfo.getChannel();
-        if (!ChannelHelper.isRemote(channel)) {
-            // A locally connected client: the caller can reach it through its own channel manager.
-            return false;
-        }
-        RemoteChannel remoteChannel = (RemoteChannel) channel;
+        RemoteChannel remoteChannel = (RemoteChannel) channelInfo.getChannel();
         String remoteProxyIp = remoteChannel.getRemoteProxyIp();
         if (StringUtils.isBlank(remoteProxyIp)) {
             log.warn("remote channel carries no owning proxy address, cannot forward. "
@@ -235,18 +242,77 @@ public class ProxyAdminForwarder implements StartAndShutdown {
         }
     }
 
-    private ClientChannelInfo findClientChannel(String group, String clientId) {
-        ConsumerManager consumerManager = this.serviceManager == null
-            ? null : this.serviceManager.getConsumerManager();
-        if (consumerManager == null) {
+    static ClientChannelInfo findClientChannel(ConsumerManager manager, String instanceId, String group, String clientId) {
+        if (manager == null || StringUtils.isBlank(group) || StringUtils.isBlank(clientId)) {
             return null;
         }
-        try {
-            return consumerManager.findChannel(group, clientId);
-        } catch (Throwable t) {
-            log.warn("find client channel failed. group:{}, clientId:{}", group, clientId, t);
+        return findUniqueClient(manager.getConsumerGroupInfo(group), instanceId, clientId);
+    }
+
+    public static ClientChannelInfo findUniqueClient(ConsumerGroupInfo groupInfo, String instanceId, String clientId) {
+        if (groupInfo == null || StringUtils.isBlank(clientId)) {
             return null;
         }
+        ClientChannelInfo found = null;
+        for (ClientChannelInfo candidate : groupInfo.getChannelInfoTable().values()) {
+            if (!clientId.equals(candidate.getClientId())
+                || candidate.getRegistration() instanceof GrpcClientChannel.LocalConsumerRegistration
+                || !matchesInstance(candidate.getChannel(), instanceId)) {
+                continue;
+            }
+            if (found == null) {
+                found = candidate;
+            } else if (ChannelHelper.getChannelProtocolType(found.getChannel()) != ChannelProtocolType.REMOTING
+                || ChannelHelper.getChannelProtocolType(candidate.getChannel()) != ChannelProtocolType.REMOTING) {
+                throw new GrpcProxyException(Code.BAD_REQUEST, "client " + clientId + " is not unique");
+            }
+        }
+        return found;
+    }
+
+    public static boolean writeDirectMessage(ConsumerGroupInfo groupInfo, String instanceId, String clientId,
+        ClientChannelInfo initial, Callable<RemotingCommand> buildRequest) throws Exception {
+        ClientChannelInfo current = findUniqueClient(groupInfo, instanceId, clientId);
+        if (current == null || current.getChannel() == null || ChannelHelper.isRemote(current.getChannel())) {
+            return false;
+        }
+        Channel previous = initial == null ? null : initial.getChannel();
+        if (ChannelHelper.isRemote(previous)) {
+            return false;
+        }
+        Channel channel = current.getChannel();
+        if (!(channel instanceof GrpcClientChannel)) {
+            if (previous instanceof GrpcClientChannel) {
+                return false;
+            }
+            channel.writeAndFlush(buildRequest.call());
+            return true;
+        }
+        // A reconnect may replace the channel, but must not switch to a different subject with the same clientId.
+        GrpcClientChannel grpc = (GrpcClientChannel) channel;
+        if (previous != null && (!(previous instanceof GrpcClientChannel)
+            || !grpc.getSessionKey().equals(((GrpcClientChannel) previous).getSessionKey()))) {
+            return false;
+        }
+        RemotingCommand request = buildRequest.call();
+        synchronized (grpc.transactionCheckLock()) {
+            if (!grpc.isOpen() || current.getRegistration() == null || current.getRegistration() != grpc.getRegistration()
+                || groupInfo.getChannelInfoTable().get(channel) != current) {
+                return false;
+            }
+            grpc.writeAndFlush(request);
+            return true;
+        }
+    }
+
+    static boolean matchesInstance(Channel channel, String instanceId) {
+        String actual = null;
+        if (channel instanceof GrpcClientChannel) {
+            actual = ((GrpcClientChannel) channel).getInstanceId();
+        } else if (channel instanceof RemoteChannel) {
+            actual = ((RemoteChannel) channel).getInstanceId();
+        }
+        return StringUtils.isBlank(instanceId) || StringUtils.isBlank(actual) || instanceId.equals(actual);
     }
 
     /**

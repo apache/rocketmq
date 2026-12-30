@@ -30,6 +30,19 @@ public class AttributeKeys {
 
     public static final AttributeKey<String> CLIENT_ID_KEY = AttributeKey.valueOf("ClientId");
 
+    public static final AttributeKey<AuthenticatedPrincipal> AUTHENTICATED_PRINCIPAL =
+        AttributeKey.valueOf("AuthenticatedPrincipal");
+
+    public static final class AuthenticatedPrincipal {
+        public final String username;
+        public final String configName;
+
+        public AuthenticatedPrincipal(String username, String configName) {
+            this.username = username;
+            this.configName = configName;
+        }
+    }
+
     public static final AttributeKey<Integer> VERSION_KEY = AttributeKey.valueOf("Version");
 
     public static final AttributeKey<LanguageCode> LANGUAGE_CODE_KEY = AttributeKey.valueOf("LanguageCode");

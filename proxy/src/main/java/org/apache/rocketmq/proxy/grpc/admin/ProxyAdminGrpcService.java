@@ -68,6 +68,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
@@ -75,6 +76,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
 import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.broker.client.ConsumerManager;
@@ -94,6 +96,7 @@ import org.apache.rocketmq.common.utils.ThreadUtils;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.proxy.common.ProxyContext;
+import org.apache.rocketmq.proxy.common.channel.ChannelHelper;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
 import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
@@ -102,6 +105,8 @@ import org.apache.rocketmq.proxy.grpc.v2.common.GrpcConverter;
 import org.apache.rocketmq.proxy.grpc.v2.common.GrpcProxyException;
 import org.apache.rocketmq.proxy.grpc.v2.common.ResponseBuilder;
 import org.apache.rocketmq.proxy.processor.MessagingProcessor;
+import org.apache.rocketmq.proxy.processor.channel.ChannelProtocolType;
+import org.apache.rocketmq.proxy.processor.channel.RemoteChannel;
 import org.apache.rocketmq.proxy.service.ServiceManager;
 import org.apache.rocketmq.proxy.service.admin.AdminService;
 import org.apache.rocketmq.proxy.service.relay.ProxyRelayRequest;
@@ -329,31 +334,33 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
         return Resource.newBuilder().setName(name == null ? "" : name).build();
     }
 
-    /**
-     * Locates the client a client-targeted RPC is about. Returns the channel info when the client
-     * is known to this proxy's consumer manager (which, in cluster mode, also holds entries synced
-     * from peer proxies), or null.
-     */
-    private ClientChannelInfo findClientChannel(String group, String clientId) {
-        if (clientId == null || clientId.isEmpty()) {
-            return null;
+    private ClientChannelInfo findClientChannel(String instanceId, String group, String clientId) {
+        if (StringUtils.isNotBlank(group)) {
+            return ProxyAdminForwarder.findClientChannel(serviceManager.getConsumerManager(), instanceId, group, clientId);
         }
-        ConsumerManager consumerManager = serviceManager.getConsumerManager();
-        if (consumerManager == null) {
-            return null;
-        }
-        if (group != null && !group.isEmpty()) {
-            ClientChannelInfo info = consumerManager.findChannel(group, clientId);
-            if (info != null) {
-                return info;
+        ClientChannelInfo found = null;
+        for (GrpcClientChannel channel : grpcChannelManager.getClientChannels()) {
+            if (clientId.equals(channel.getClientId())
+                && !(channel.getRegistration() instanceof GrpcClientChannel.LocalConsumerRegistration)
+                && ProxyAdminForwarder.matchesInstance(channel, instanceId)) {
+                if (found != null) {
+                    throw new GrpcProxyException(Code.BAD_REQUEST, "client " + clientId + " is not unique");
+                }
+                found = new ClientChannelInfo(channel, clientId, null, 0);
             }
         }
-        // the caller may not know the group; the local gRPC channel table is keyed by clientId alone
-        GrpcClientChannel channel = grpcChannelManager.getChannel(clientId);
-        if (channel == null) {
+        return found;
+    }
+
+    private apache.rocketmq.v2.Settings settingsFor(ClientChannelInfo target) {
+        if (target == null) {
             return null;
         }
-        return new ClientChannelInfo(channel, clientId, null, 0);
+        if (target.getChannel() instanceof GrpcClientChannel) {
+            GrpcClientChannel channel = (GrpcClientChannel) target.getChannel();
+            return grpcClientSettingsManager.getRawClientSettings(channel.getSessionKey());
+        }
+        return GrpcClientChannel.parseChannelExtendAttribute(target.getChannel());
     }
 
     // =========================================================================
@@ -609,7 +616,7 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
             if (channelInfo == null) {
                 continue;
             }
-            Connection client = new Connection();
+            Connection client = new ProxyConnection(channelInfo);
             client.setClientId(channelInfo.getClientId());
             client.setLanguage(channelInfo.getLanguage());
             client.setVersion(channelInfo.getVersion());
@@ -617,6 +624,22 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
             connection.getConnectionSet().add(client);
         }
         return connection;
+    }
+
+    private static final class ProxyConnection extends Connection {
+        final ClientChannelInfo channelInfo;
+
+        ProxyConnection(ClientChannelInfo channelInfo) {
+            this.channelInfo = channelInfo;
+        }
+
+        boolean matchesInstance(String instanceId) {
+            return ProxyAdminForwarder.matchesInstance(channelInfo.getChannel(), instanceId);
+        }
+
+        boolean isGrpc() {
+            return ChannelHelper.getChannelProtocolType(channelInfo.getChannel()) == ChannelProtocolType.GRPC_V2;
+        }
     }
 
     /** Netty renders a socket address as "/ip:port"; drop the leading slash so it parses as an IP. */
@@ -644,10 +667,16 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
         for (Connection connection : source.getConnectionSet()) {
             boolean seen = false;
             for (Connection existing : target.getConnectionSet()) {
-                if (existing.getClientId() != null && existing.getClientId().equals(connection.getClientId())) {
-                    seen = true;
-                    break;
+                if (existing.getClientId() == null || !existing.getClientId().equals(connection.getClientId())) {
+                    continue;
                 }
+                // A Remoting client can use a different source port for each broker.
+                if (existing instanceof ProxyConnection && ((ProxyConnection) existing).isGrpc()
+                    && !Objects.equals(existing.getClientAddr(), connection.getClientAddr())) {
+                    continue;
+                }
+                seen = true;
+                break;
             }
             if (!seen) {
                 target.getConnectionSet().add(connection);
@@ -682,7 +711,7 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
                     return;
                 }
                 try {
-                    respond(responseObserver, buildDescribeSubscriptionResponse(connections, topic));
+                    respond(responseObserver, buildDescribeSubscriptionResponse(connections, topic, request.getDeploymentName()));
                 } catch (Throwable t) {
                     respond(responseObserver, DescribeSubscriptionResponse.newBuilder().setStatus(err(t)).build());
                 }
@@ -690,13 +719,10 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
     }
 
     /**
-     * One entry per connected client, which is what makes inconsistent subscriptions inside a group
-     * visible. Per-client settings are only held for clients connected to this proxy, so a client
-     * owned by a peer proxy is reported from the broker-side connection data with the group-level
-     * subscription rather than being dropped.
+     * Each proxy connection carries the channel that supplied its settings, even for duplicate client IDs.
      */
     private DescribeSubscriptionResponse buildDescribeSubscriptionResponse(Map<String, ConsumerConnection> connections,
-        String topicFilter) {
+        String topicFilter, String instanceId) {
         DescribeSubscriptionResponse.Builder builder = DescribeSubscriptionResponse.newBuilder().setStatus(ok());
         for (Map.Entry<String, ConsumerConnection> entry : connections.entrySet()) {
             String group = entry.getKey();
@@ -706,9 +732,12 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
             }
             apache.rocketmq.v2.MessageModel messageModel = AdminModelConverter.toMessageModel(connection.getMessageModel());
             for (Connection conn : connection.getConnectionSet()) {
+                if (conn instanceof ProxyConnection && !((ProxyConnection) conn).matchesInstance(instanceId)) {
+                    continue;
+                }
                 ClientInfo clientInfo = AdminModelConverter.toClientInfo(conn, messageModel);
-                apache.rocketmq.v2.Settings settings =
-                    grpcClientSettingsManager.getRawClientSettings(conn.getClientId());
+                apache.rocketmq.v2.Settings settings = conn instanceof ProxyConnection
+                    ? settingsFor(((ProxyConnection) conn).channelInfo) : null;
                 List<SubscriptionInfo> infos = settings != null && settings.hasSubscription()
                     ? subscriptionsFromSettings(group, settings, topicFilter, messageModel)
                     : subscriptionsFromConnection(group, connection, topicFilter);
@@ -1045,6 +1074,10 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
                         apache.rocketmq.v2.MessageModel messageModel =
                             AdminModelConverter.toMessageModel(merged.getMessageModel());
                         for (Connection connection : merged.getConnectionSet()) {
+                            if (connection instanceof ProxyConnection
+                                && !((ProxyConnection) connection).matchesInstance(request.getDeploymentName())) {
+                                continue;
+                            }
                             builder.addClientInfo(AdminModelConverter.toClientInfo(connection, messageModel));
                         }
                     }
@@ -1202,11 +1235,18 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
         StreamObserver<PrintThreadStackTraceResponse> responseObserver) {
         String group = request.getGroup().getName();
         String clientId = request.getClientId();
-        if (forwarder.forwardIfRemote(group, clientId, responseObserver,
+        ClientChannelInfo target;
+        try {
+            target = findClientChannel(request.getDeploymentName(), group, clientId);
+        } catch (GrpcProxyException e) {
+            respond(responseObserver, PrintThreadStackTraceResponse.newBuilder().setStatus(err(e)).build());
+            return;
+        }
+        if (forwarder.forwardToOwner(group, target, responseObserver,
             (stub, observer) -> stub.printThreadStackTrace(request, observer))) {
             return;
         }
-        relayConsumerRunningInfo(group, clientId, true)
+        relayConsumerRunningInfo(group, clientId, target, true)
             .whenComplete((result, throwable) -> {
                 if (throwable != null) {
                     respond(responseObserver, PrintThreadStackTraceResponse.newBuilder()
@@ -1244,7 +1284,14 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
                 .setStatus(err(Code.BAD_REQUEST, "group, client_id, topic and message_id are required")).build());
             return;
         }
-        if (forwarder.forwardIfRemote(group, clientId, responseObserver,
+        ClientChannelInfo target;
+        try {
+            target = findClientChannel(request.getDeploymentName(), group, clientId);
+        } catch (GrpcProxyException e) {
+            respond(responseObserver, VerifyMessageResponse.newBuilder().setStatus(err(e)).build());
+            return;
+        }
+        if (forwarder.forwardToOwner(group, target, responseObserver,
             (stub, observer) -> stub.verifyMessage(request, observer))) {
             return;
         }
@@ -1282,7 +1329,7 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
                         .build());
                     return;
                 }
-                relayConsumeMessageDirectly(group, clientId, messageExt)
+                relayConsumeMessageDirectly(request.getDeploymentName(), group, clientId, target, messageExt)
                     .whenComplete((result, relayThrowable) -> {
                         if (relayThrowable != null) {
                             respond(responseObserver, VerifyMessageResponse.newBuilder()
@@ -1452,11 +1499,18 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
                 .setStatus(err(Code.BAD_REQUEST, "client_id is required")).build());
             return;
         }
-        if (forwarder.forwardIfRemote(group, clientId, responseObserver,
+        ClientChannelInfo target;
+        try {
+            target = findClientChannel(request.getDeploymentName(), group, clientId);
+        } catch (GrpcProxyException e) {
+            respond(responseObserver, GetConsumerRunningInfoResponse.newBuilder().setStatus(err(e)).build());
+            return;
+        }
+        if (forwarder.forwardToOwner(group, target, responseObserver,
             (stub, observer) -> stub.getConsumerRunningInfo(request, observer))) {
             return;
         }
-        relayConsumerRunningInfo(group, clientId, false)
+        relayConsumerRunningInfo(group, clientId, target, false)
             .whenComplete((result, throwable) -> {
                 if (throwable == null && result.getCode() == ResponseCode.SUCCESS && result.getResult() != null) {
                     respond(responseObserver, GetConsumerRunningInfoResponse.newBuilder()
@@ -1470,7 +1524,7 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
                 // remoting clients can. Rather than returning an empty shell that looks like a
                 // healthy consumer, fall back to what the proxy does know and say so.
                 ConsumerRunningInfo.Builder builder = ConsumerRunningInfo.newBuilder();
-                apache.rocketmq.v2.Settings settings = grpcClientSettingsManager.getRawClientSettings(clientId);
+                apache.rocketmq.v2.Settings settings = settingsFor(target);
                 if (settings == null || !settings.hasSubscription()) {
                     respond(responseObserver, GetConsumerRunningInfoResponse.newBuilder()
                         .setStatus(err(throwable != null ? throwable
@@ -1605,7 +1659,7 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
             long consumers = 0L;
             Collection<GrpcClientChannel> channels = grpcChannelManager.getClientChannels();
             for (GrpcClientChannel channel : channels) {
-                apache.rocketmq.v2.Settings settings = grpcClientSettingsManager.getRawClientSettings(channel.getClientId());
+                apache.rocketmq.v2.Settings settings = grpcClientSettingsManager.getRawClientSettings(channel.getSessionKey());
                 if (settings == null) {
                     continue;
                 }
@@ -1651,11 +1705,10 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
      * it when the client answers.
      */
     private CompletableFuture<ProxyRelayResult<org.apache.rocketmq.remoting.protocol.body.ConsumerRunningInfo>>
-        relayConsumerRunningInfo(String group, String clientId, boolean jstack) {
+        relayConsumerRunningInfo(String group, String clientId, ClientChannelInfo channelInfo, boolean jstack) {
         CompletableFuture<ProxyRelayResult<org.apache.rocketmq.remoting.protocol.body.ConsumerRunningInfo>> future =
             new CompletableFuture<>();
-        ClientChannelInfo channelInfo = findClientChannel(group, clientId);
-        if (channelInfo == null || channelInfo.getChannel() == null) {
+        if (channelInfo == null || channelInfo.getChannel() == null || channelInfo.getChannel() instanceof RemoteChannel) {
             future.complete(new ProxyRelayResult<>(ResponseCode.SYSTEM_ERROR,
                 "client " + clientId + " is not connected to this cluster", null));
             return future;
@@ -1681,14 +1734,8 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
     }
 
     private CompletableFuture<ProxyRelayResult<ConsumeMessageDirectlyResult>> relayConsumeMessageDirectly(
-        String group, String clientId, MessageExt messageExt) {
+        String instanceId, String group, String clientId, ClientChannelInfo initial, MessageExt messageExt) {
         CompletableFuture<ProxyRelayResult<ConsumeMessageDirectlyResult>> future = new CompletableFuture<>();
-        ClientChannelInfo channelInfo = findClientChannel(group, clientId);
-        if (channelInfo == null || channelInfo.getChannel() == null) {
-            future.complete(new ProxyRelayResult<>(ResponseCode.SYSTEM_ERROR,
-                "client " + clientId + " is not connected to this cluster", null));
-            return future;
-        }
         try {
             ConsumeMessageDirectlyResultRequestHeader header = new ConsumeMessageDirectlyResultRequestHeader();
             header.setConsumerGroup(group);
@@ -1700,12 +1747,21 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
             header.setBrokerName(messageExt.getBrokerName() == null ? "" : messageExt.getBrokerName());
             ProxyRelayRequest relayRequest = ProxyRelayRequest.createRequestCommand(
                 RequestCode.CONSUME_MESSAGE_DIRECTLY, header, future);
-            // storeSize is what the broker recorded on disk and MessageDecoder.encode allocates
-            // exactly that many bytes; zero it so the size is recomputed from what is actually being
-            // written, or a body that no longer matches the stored one overflows the buffer
-            messageExt.setStoreSize(0);
-            relayRequest.setBody(org.apache.rocketmq.common.message.MessageDecoder.encode(messageExt, false));
-            channelInfo.getChannel().writeAndFlush(relayRequest);
+            ConsumerManager manager = serviceManager.getConsumerManager();
+            ConsumerGroupInfo current = manager == null ? null : manager.getConsumerGroupInfo(group);
+            boolean sent = ProxyAdminForwarder.writeDirectMessage(current, instanceId, clientId, initial, () -> {
+                // storeSize is what the broker recorded on disk and MessageDecoder.encode allocates
+                // exactly that many bytes; zero it so the size is recomputed from what is actually being
+                // written, or a body that no longer matches the stored one overflows the buffer
+                messageExt.setStoreSize(0);
+                relayRequest.setBody(org.apache.rocketmq.common.message.MessageDecoder.encode(messageExt, false));
+                return relayRequest;
+            });
+            if (!sent) {
+                future.complete(new ProxyRelayResult<>(ResponseCode.SYSTEM_ERROR,
+                    "client " + clientId + " is not connected to this cluster", null));
+                return future;
+            }
         } catch (Throwable t) {
             future.completeExceptionally(t);
             return future;

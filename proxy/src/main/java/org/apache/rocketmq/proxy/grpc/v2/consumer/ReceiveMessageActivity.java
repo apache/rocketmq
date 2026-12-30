@@ -123,7 +123,7 @@ public class ReceiveMessageActivity extends AbstractMessagingActivity {
             }
 
             if (ctx.isLiteConsumer()) {
-                GrpcClientChannel clientChannel = grpcChannelManager.getChannel(ctx.getClientID());
+                GrpcClientChannel clientChannel = grpcChannelManager.getChannel(ctx.getSessionKey());
                 if (clientChannel == null) {
                     writer.writeAndComplete(ctx, Code.BAD_REQUEST,
                         String.format("The client [%s] is disconnected.", ctx.getClientID()));
@@ -180,7 +180,7 @@ public class ReceiveMessageActivity extends AbstractMessagingActivity {
             return null;
         }
 
-        GrpcClientChannel clientChannel = grpcChannelManager.getChannel(ctx.getClientID());
+        GrpcClientChannel clientChannel = grpcChannelManager.getChannel(ctx.getSessionKey());
         if (clientChannel == null) {
             GrpcProxyException e = new GrpcProxyException(Code.MESSAGE_NOT_FOUND,
                 String.format("The client [%s] is disconnected.", ctx.getClientID()));

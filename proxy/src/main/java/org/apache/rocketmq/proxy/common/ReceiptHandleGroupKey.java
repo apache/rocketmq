@@ -20,6 +20,7 @@ package org.apache.rocketmq.proxy.common;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Objects;
 import io.netty.channel.Channel;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
 
 public class ReceiptHandleGroupKey {
     protected final Channel channel;
@@ -51,6 +52,10 @@ public class ReceiptHandleGroupKey {
             return false;
         }
         ReceiptHandleGroupKey key = (ReceiptHandleGroupKey) o;
+        // A recreated gRPC channel reuses the session key while its predecessor may still be draining.
+        if (channel != key.channel && (channel instanceof GrpcClientChannel || key.channel instanceof GrpcClientChannel)) {
+            return false;
+        }
         return Objects.equal(getChannelId(), key.getChannelId()) && Objects.equal(group, key.group);
     }
 
@@ -62,7 +67,7 @@ public class ReceiptHandleGroupKey {
     @Override
     public String toString() {
         return MoreObjects.toStringHelper(this)
-            .add("channelId", getChannelId())
+            .add("channelId", channel instanceof GrpcClientChannel ? ((GrpcClientChannel) channel).getClientId() : getChannelId())
             .add("group", group)
             .toString();
     }

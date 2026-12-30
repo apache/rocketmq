@@ -23,6 +23,7 @@ import org.apache.rocketmq.auth.authentication.context.AuthenticationContext;
 import org.apache.rocketmq.auth.authentication.exception.AuthenticationException;
 import org.apache.rocketmq.auth.authentication.factory.AuthenticationFactory;
 import org.apache.rocketmq.auth.config.AuthConfig;
+import org.apache.rocketmq.broker.transaction.TransactionCheckChannel;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
@@ -48,12 +49,17 @@ public class AuthenticationPipeline implements RequestPipeline {
         try {
             AuthenticationContext authenticationContext = newContext(ctx, request, context);
             authenticationEvaluator.evaluate(authenticationContext);
+            recordPrincipal(ctx, authenticationContext);
         } catch (AuthenticationException ex) {
             throw ex;
         } catch (Throwable ex) {
             LOGGER.error("authenticate failed, request:{}", request, ex);
             throw ex;
         }
+    }
+
+    protected void recordPrincipal(ChannelHandlerContext ctx, AuthenticationContext context) {
+        TransactionCheckChannel.recordPrincipal(ctx.channel(), authConfig, context);
     }
 
     protected AuthenticationContext newContext(ChannelHandlerContext ctx, RemotingCommand request, ProxyContext context) {

@@ -33,10 +33,12 @@ import org.apache.rocketmq.remoting.rpc.RpcRequestHeader;
 @RocketMQAction(value = RequestCode.CLONE_GROUP_OFFSET, action = Action.UPDATE)
 public class CloneGroupOffsetRequestHeader extends RpcRequestHeader {
     @CFNotNull
+    @RocketMQResource(ResourceType.GROUP)
     private String srcGroup;
     @CFNotNull
     @RocketMQResource(ResourceType.GROUP)
     private String destGroup;
+    @CFNotNull
     @RocketMQResource(ResourceType.TOPIC)
     private String topic;
     private boolean offline;

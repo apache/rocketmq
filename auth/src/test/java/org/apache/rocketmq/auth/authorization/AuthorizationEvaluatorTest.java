@@ -470,6 +470,21 @@ public class AuthorizationEvaluatorTest {
     }
 
     @Test
+    public void strictTransactionsRejectEmptyContextsEvenWithHistoricalHeaders() {
+        Assert.assertFalse(AuthorizationCompatibility.matches(endTransaction(true), null));
+        AuthConfig config = new AuthConfig();
+        config.setAuthorizationEnabled(true);
+        config.setConfigName("strict-transaction-test");
+        AuthorizationEvaluator requestEvaluator = AuthorizationFactory.getEvaluator(config);
+        Assert.assertThrows(AuthorizationException.class,
+            () -> requestEvaluator.evaluate(endTransaction(true), Collections.emptyList()));
+        config.setStrictTransactionAuthorizationEnabled(false);
+        requestEvaluator.evaluate(endTransaction(true), Collections.emptyList());
+        Assert.assertThrows(AuthorizationException.class, () -> requestEvaluator.evaluate(
+            apache.rocketmq.v2.EndTransactionRequest.getDefaultInstance(), Collections.emptyList()));
+    }
+
+    @Test
     public void acceptsOnlyResourceLessRemotingCompatibilityShapes() {
         AuthorizationEvaluator requestEvaluator = new AuthorizationEvaluator(mock(AuthorizationStrategy.class));
 

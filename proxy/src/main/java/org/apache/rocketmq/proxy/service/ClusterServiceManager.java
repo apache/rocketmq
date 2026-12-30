@@ -16,6 +16,7 @@
  */
 package org.apache.rocketmq.proxy.service;
 
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -116,11 +117,15 @@ public class ClusterServiceManager extends AbstractStartAndShutdown implements S
         this.producerManager = new ProducerManager();
         this.consumerManager = new ClusterConsumerManager(this.topicRouteService, this.adminService, this.operationClientAPIFactory, new ConsumerIdsChangeListenerImpl(), proxyConfig.getChannelExpiredTimeout(), rpcHook, this.systemMessageConsumeExecutor);
 
+        ExecutorService checkExecutor = ProxyClientRemotingProcessor.createTransactionCheckExecutor();
+        this.appendShutdown(checkExecutor::shutdown);
+        ProxyClientRemotingProcessor clientProcessor = new ProxyClientRemotingProcessor(producerManager,
+            consumerManager, ConfigurationManager.getAuthConfig(), metadataService, checkExecutor);
         this.transactionClientAPIFactory = new MQClientAPIFactory(
             nameserverAccessConfig,
             "ClusterTransaction_",
             1,
-            new ProxyClientRemotingProcessor(producerManager, consumerManager),
+            clientProcessor,
             rpcHook,
             scheduledExecutorService,
             remotingClientCreator
@@ -135,7 +140,7 @@ public class ClusterServiceManager extends AbstractStartAndShutdown implements S
             nameserverAccessConfig,
             "LiteSubscription_",
             1,
-            new ProxyClientRemotingProcessor(producerManager, consumerManager),
+            clientProcessor,
             rpcHook,
             scheduledExecutorService);
         this.liteSubscriptionService = new LiteSubscriptionService(this.topicRouteService, this.liteSubscriptionAPIFactory);

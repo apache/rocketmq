@@ -30,7 +30,6 @@ import com.google.protobuf.util.Durations;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -46,6 +45,8 @@ import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.config.MetricCollectorMode;
 import org.apache.rocketmq.proxy.config.ProxyConfig;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
 import org.apache.rocketmq.proxy.processor.MessagingProcessor;
 import org.apache.rocketmq.remoting.protocol.subscription.CustomizedRetryPolicy;
 import org.apache.rocketmq.remoting.protocol.subscription.ExponentialRetryPolicy;
@@ -55,7 +56,8 @@ import org.apache.rocketmq.remoting.protocol.subscription.SubscriptionGroupConfi
 
 public class GrpcClientSettingsManager extends ServiceThread implements StartAndShutdown {
     private static final Logger log = LoggerFactory.getLogger(LoggerName.PROXY_LOGGER_NAME);
-    protected static final Map<String, Settings> CLIENT_SETTINGS_MAP = new ConcurrentHashMap<>();
+    private final Map<String, Settings> clientSettings = new ConcurrentHashMap<>();
+    private volatile GrpcChannelManager channelManager;
 
     private final MessagingProcessor messagingProcessor;
 
@@ -63,13 +65,30 @@ public class GrpcClientSettingsManager extends ServiceThread implements StartAnd
         this.messagingProcessor = messagingProcessor;
     }
 
-    public Settings getRawClientSettings(String clientId) {
-        return CLIENT_SETTINGS_MAP.get(clientId);
+    public void setChannelManager(GrpcChannelManager channelManager) {
+        this.channelManager = channelManager;
+    }
+
+    public Settings getStoredClientSettings(String sessionKey) {
+        return clientSettings.get(sessionKey);
+    }
+
+    public Settings getRawClientSettings(String sessionKey) {
+        return getStoredClientSettings(sessionKey);
+    }
+
+    private static final String RECEIVE_SETTINGS = GrpcClientSettingsManager.class.getName() + ".receive";
+
+    public static void setReceiveSettings(ProxyContext ctx, Settings settings, SubscriptionGroupConfig config) {
+        ctx.withVal(RECEIVE_SETTINGS, mergeSubscriptionData(settings, config));
     }
 
     public Settings getClientSettings(ProxyContext ctx) {
-        String clientId = ctx.getClientID();
-        Settings settings = getRawClientSettings(clientId);
+        Settings receive = ctx.getVal(RECEIVE_SETTINGS);
+        return receive != null ? receive : getClientSettings(ctx, clientSettings.get(ctx.getSessionKey()));
+    }
+
+    public Settings getClientSettings(ProxyContext ctx, Settings settings) {
         if (settings == null) {
             return null;
         }
@@ -185,11 +204,19 @@ public class GrpcClientSettingsManager extends ServiceThread implements StartAnd
             .build();
     }
 
-    public void updateClientSettings(ProxyContext ctx, String clientId, Settings settings) {
+    public void updateClientSettings(ProxyContext ctx, String sessionKey, Settings settings) {
+        storeClientSettings(sessionKey, prepareClientSettings(ctx, settings));
+    }
+
+    public Settings prepareClientSettings(ProxyContext ctx, Settings settings) {
         if (settings.hasSubscription()) {
             settings = createDefaultConsumerSettingsBuilder().mergeFrom(settings).build();
         }
-        CLIENT_SETTINGS_MAP.put(clientId, settings);
+        return settings;
+    }
+
+    public void storeClientSettings(String sessionKey, Settings settings) {
+        clientSettings.put(sessionKey, settings);
     }
 
     protected Settings.Builder createDefaultConsumerSettingsBuilder() {
@@ -197,13 +224,16 @@ public class GrpcClientSettingsManager extends ServiceThread implements StartAnd
             .toBuilder();
     }
 
-    public Settings removeAndGetRawClientSettings(String clientId) {
-        return CLIENT_SETTINGS_MAP.remove(clientId);
+    public void removeClientSettings(String sessionKey) {
+        clientSettings.remove(sessionKey);
+    }
+
+    public Settings removeAndGetRawClientSettings(String sessionKey) {
+        return clientSettings.remove(sessionKey);
     }
 
     public Settings removeAndGetClientSettings(ProxyContext ctx) {
-        String clientId = ctx.getClientID();
-        Settings settings = this.removeAndGetRawClientSettings(clientId);
+        Settings settings = this.removeAndGetRawClientSettings(ctx.getSessionKey());
         if (settings == null) {
             return null;
         }
@@ -218,6 +248,21 @@ public class GrpcClientSettingsManager extends ServiceThread implements StartAnd
         return "GrpcClientSettingsManagerCleaner";
     }
 
+    public static LiteSubscriptionDTO buildLiteRemoval(String clientId, Settings settings) {
+        if (settings == null || settings.getSubscription().getSubscriptionsCount() == 0) {
+            return null;
+        }
+        if (settings.getClientType() != ClientType.LITE_PUSH_CONSUMER
+            && settings.getClientType() != ClientType.LITE_SIMPLE_CONSUMER) {
+            return null;
+        }
+        return new LiteSubscriptionDTO()
+            .setAction(LiteSubscriptionAction.COMPLETE_REMOVE)
+            .setClientId(clientId)
+            .setGroup(settings.getSubscription().getGroup().getName())
+            .setTopic(settings.getSubscription().getSubscriptions(0).getTopic().getName());
+    }
+
     /**
      * Remove all lite subscriptions when client offline.
      * 
@@ -226,25 +271,15 @@ public class GrpcClientSettingsManager extends ServiceThread implements StartAnd
      * @param settings  Current client settings, if available
      */
     public void offlineClientLiteSubscription(ProxyContext ctx, String clientId, Settings settings) {
-        if (settings == null) {
-            settings = getRawClientSettings(clientId);
-            if (settings == null) {
+        try {
+            LiteSubscriptionDTO liteSubscriptionDTO = buildLiteRemoval(clientId,
+                settings == null ? getRawClientSettings(ctx.getSessionKey()) : settings);
+            if (liteSubscriptionDTO == null) {
                 return;
             }
-        }
-        if (ClientType.LITE_PUSH_CONSUMER != settings.getClientType()
-            && ClientType.LITE_SIMPLE_CONSUMER != settings.getClientType()) {
-            return;
-        }
-        try {
-            String topic = settings.getSubscription().getSubscriptions(0).getTopic().getName();
-            String group = settings.getSubscription().getGroup().getName();
+            String topic = liteSubscriptionDTO.getTopic();
+            String group = liteSubscriptionDTO.getGroup();
             log.info("offlineClientLiteSubscription, topic:{}, group:{}, clientId:{}", topic, group, clientId);
-            LiteSubscriptionDTO liteSubscriptionDTO = new LiteSubscriptionDTO()
-                .setAction(LiteSubscriptionAction.COMPLETE_REMOVE)
-                .setClientId(clientId)
-                .setGroup(group)
-                .setTopic(topic);
             this.messagingProcessor.syncLiteSubscription(ctx, liteSubscriptionDTO, java.time.Duration.ofSeconds(2).toMillis())
                 .whenComplete((result, throwable) -> {
                     if (throwable != null) {
@@ -266,30 +301,36 @@ public class GrpcClientSettingsManager extends ServiceThread implements StartAnd
 
     @Override
     protected void onWaitEnd() {
-        Set<String> clientIdSet = CLIENT_SETTINGS_MAP.keySet();
-        for (String clientId : clientIdSet) {
-            try {
-                CLIENT_SETTINGS_MAP.computeIfPresent(clientId, (clientIdKey, settings) -> {
-                    if (ClientType.PUSH_CONSUMER != settings.getClientType() &&
-                        ClientType.SIMPLE_CONSUMER != settings.getClientType() &&
-                        ClientType.LITE_PUSH_CONSUMER != settings.getClientType() &&
-                        ClientType.LITE_SIMPLE_CONSUMER != settings.getClientType()) {
-                        return settings;
-                    }
-                    String consumerGroup = settings.getSubscription().getGroup().getName();
-                    ConsumerGroupInfo consumerGroupInfo = this.messagingProcessor.getConsumerGroupInfo(
-                        ProxyContext.createForInner(this.getClass()),
-                        consumerGroup
-                    );
-                    if (consumerGroupInfo == null || consumerGroupInfo.findChannel(clientId) == null) {
-                        log.info("remove unused grpc client settings. group:{}, settings:{}", consumerGroupInfo, settings);
-                        return null;
-                    }
-                    return settings;
-                });
-            } catch (Throwable t) {
-                log.error("check expired grpc client settings failed. clientId:{}", clientId, t);
-            }
+        GrpcChannelManager manager = channelManager;
+        if (manager == null) {
+            return;
         }
+        clientSettings.forEach((sessionKey, settings) -> {
+            if (!settings.hasSubscription()) {
+                return;
+            }
+            GrpcClientChannel channel = null;
+            try {
+                String group = settings.getSubscription().getGroup().getName();
+                synchronized (GrpcChannelManager.sessionLock(sessionKey)) {
+                    if (clientSettings.get(sessionKey) != settings) {
+                        return;
+                    }
+                    channel = manager.getChannel(sessionKey);
+                    ConsumerGroupInfo groupInfo = messagingProcessor.getConsumerGroupInfo(
+                        ProxyContext.createForInner(getClass()), group);
+                    if (channel != null && groupInfo != null && groupInfo.getChannelInfoTable().containsKey(channel)) {
+                        return;
+                    }
+                    if (!clientSettings.remove(sessionKey, settings)) {
+                        return;
+                    }
+                }
+                log.info("remove unused grpc client settings. group:{}, clientId:{}, clientType:{}",
+                    group, channel == null ? null : channel.getClientId(), settings.getClientType());
+            } catch (Throwable t) {
+                log.error("check expired grpc client settings failed. clientId:{}", channel == null ? null : channel.getClientId(), t);
+            }
+        });
     }
 }

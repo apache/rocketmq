@@ -17,13 +17,16 @@
 
 package org.apache.rocketmq.proxy.service.sysmessage;
 
+import apache.rocketmq.v2.ClientType;
 import apache.rocketmq.v2.FilterExpression;
 import apache.rocketmq.v2.FilterType;
 import apache.rocketmq.v2.Resource;
 import apache.rocketmq.v2.Settings;
 import apache.rocketmq.v2.Subscription;
 import apache.rocketmq.v2.SubscriptionEntry;
+import com.alibaba.fastjson2.JSON;
 import com.google.common.collect.Sets;
+import io.grpc.stub.StreamObserver;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelId;
 import java.time.Duration;
@@ -34,6 +37,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
@@ -52,6 +56,8 @@ import org.apache.rocketmq.proxy.config.InitConfigTest;
 import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
 import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
 import org.apache.rocketmq.proxy.grpc.v2.common.GrpcClientSettingsManager;
+import org.apache.rocketmq.proxy.processor.channel.ChannelProtocolType;
+import org.apache.rocketmq.proxy.processor.channel.RemoteChannel;
 import org.apache.rocketmq.proxy.remoting.RemotingProxyOutClient;
 import org.apache.rocketmq.proxy.remoting.channel.RemotingChannel;
 import org.apache.rocketmq.proxy.service.admin.AdminService;
@@ -137,6 +143,156 @@ public class HeartbeatSyncerTest extends InitConfigTest {
             topicRouteData.getBrokerDatas().add(brokerData);
             MessageQueueView messageQueueView = new MessageQueueView("foo", topicRouteData, null);
             when(this.topicRouteService.getAllMessageQueueView(any(), anyString())).thenReturn(messageQueueView);
+        }
+    }
+
+    @Test
+    public void testSameTransportAndClientIdKeepDistinctGrpcSessions() {
+        HeartbeatSyncer syncer = new HeartbeatSyncer(topicRouteService, adminService, consumerManager, mqClientAPIFactory, null);
+        GrpcClientSettingsManager settingsManager = mock(GrpcClientSettingsManager.class);
+        GrpcChannelManager channelManager = mock(GrpcChannelManager.class);
+        ArgumentCaptor<ClientChannelInfo> registrations = ArgumentCaptor.forClass(ClientChannelInfo.class);
+        doReturn(true).when(consumerManager).registerConsumer(eq("group"), registrations.capture(),
+            any(), any(), any(), any(), anyBoolean());
+        GrpcClientChannel first = null;
+        for (String user : new String[] {"userA", "userB"}) {
+            ProxyContext context = ProxyContext.create().setRemoteAddress(remoteAddress)
+                .setLocalAddress(localAddress).setClientID(clientId);
+            context.bindGrpcSession(user);
+            GrpcClientChannel channel = new GrpcClientChannel(proxyRelayService, settingsManager, channelManager, context, clientId);
+            if (first == null) {
+                first = channel;
+            }
+            Settings settings = Settings.newBuilder().setSubscription(Subscription.newBuilder()
+                .setGroup(Resource.newBuilder().setName("group"))
+                .addSubscriptions(SubscriptionEntry.newBuilder().setTopic(Resource.newBuilder().setName("topic-" + user)))).build();
+            when(settingsManager.getRawClientSettings(context.getSessionKey())).thenReturn(settings);
+            syncer.consumeMessage(Collections.singletonList(heartbeat(channel, HeartbeatType.REGISTER)), null);
+            assertEquals(clientId, registrations.getValue().getClientId());
+            assertEquals(settings, GrpcClientChannel.parseChannelExtendAttribute(registrations.getValue().getChannel()));
+        }
+
+        assertEquals(2, syncer.remoteChannelMap.size());
+        ClientChannelInfo firstInfo = registrations.getAllValues().get(0);
+        ClientChannelInfo secondInfo = registrations.getAllValues().get(1);
+        assertNotSame(firstInfo.getChannel(), secondInfo.getChannel());
+        RemoteChannel reused = (RemoteChannel) firstInfo.getChannel();
+        assertEquals(GrpcClientChannel.sessionKeyHash(first.getSessionKey()), reused.getSessionKeyHash());
+        RemoteChannel refreshed = first.toRemoteChannel();
+        refreshed.setExtendAttribute("updated");
+        syncer.consumeMessage(Collections.singletonList(heartbeat(clientId, HeartbeatType.REGISTER, refreshed)), null);
+        assertSame(reused, registrations.getValue().getChannel());
+        assertEquals("updated", reused.getChannelExtendAttribute());
+        syncer.consumeMessage(Collections.singletonList(heartbeat(first, HeartbeatType.UNREGISTER)), null);
+        ArgumentCaptor<ClientChannelInfo> removed = ArgumentCaptor.forClass(ClientChannelInfo.class);
+        verify(consumerManager).unregisterConsumer(eq("group"), removed.capture(), eq(false));
+        assertSame(firstInfo.getChannel(), removed.getValue().getChannel());
+        syncer.processConsumerGroupEvent(ConsumerGroupEvent.CLIENT_UNREGISTER, "group", removed.getValue());
+        assertEquals(1, syncer.remoteChannelMap.size());
+        assertSame(secondInfo.getChannel(), syncer.remoteChannelMap.values().iterator().next());
+    }
+
+    private MessageExt heartbeat(GrpcClientChannel channel, HeartbeatType type) {
+        return heartbeat(channel.getClientId(), type, channel.toRemoteChannel());
+    }
+
+    private MessageExt heartbeat(String id, HeartbeatType type, RemoteChannel remote) {
+        HeartbeatSyncerData data = new HeartbeatSyncerData(type, id, LanguageCode.JAVA, 5,
+            "group", ConsumeType.CONSUME_PASSIVELY, MessageModel.CLUSTERING, ConsumeFromWhere.CONSUME_FROM_LAST_OFFSET,
+            "another-proxy", remote.encode());
+        MessageExt message = new MessageExt();
+        message.setBody(JSON.toJSONBytes(data));
+        return message;
+    }
+
+    @Test
+    public void conflictingOwnersCannotRefreshOrUnregisterRemoteSettings() {
+        HeartbeatSyncer syncer = new HeartbeatSyncer(topicRouteService, adminService, consumerManager, mqClientAPIFactory, null);
+        RemoteChannel original = new RemoteChannel("peer", remoteAddress, localAddress,
+            ChannelProtocolType.GRPC_V2, "original", "session", "instance", "hash");
+        syncer.consumeMessage(Collections.singletonList(heartbeat(clientId, HeartbeatType.REGISTER, original)), null);
+        RemoteChannel registered = syncer.remoteChannelMap.values().iterator().next();
+        for (HeartbeatType type : HeartbeatType.values()) {
+            syncer.consumeMessage(Collections.singletonList(heartbeat("other", type, original)), null);
+            syncer.consumeMessage(Collections.singletonList(heartbeat(clientId, type, conflicting("instance", null))), null);
+            syncer.consumeMessage(Collections.singletonList(heartbeat(clientId, type, conflicting("instance", "other"))), null);
+            syncer.consumeMessage(Collections.singletonList(heartbeat(clientId, type, conflicting("other", "hash"))), null);
+        }
+        verify(consumerManager).registerConsumer(eq("group"), any(), any(), any(), any(), any(), anyBoolean());
+        verify(consumerManager, never()).unregisterConsumer(anyString(), any(), anyBoolean());
+        assertEquals(1, syncer.remoteChannelMap.size());
+        assertSame(registered, syncer.remoteChannelMap.values().iterator().next());
+        assertEquals("original", registered.getChannelExtendAttribute());
+        assertEquals("hash", registered.getSessionKeyHash());
+    }
+
+    private RemoteChannel conflicting(String instance, String hash) {
+        return new RemoteChannel("peer", remoteAddress, localAddress, ChannelProtocolType.GRPC_V2,
+            "conflict", "session", instance, hash);
+    }
+
+    @Test
+    public void localRegistrationAndDelayedUnregisterAreNeverBroadcast() {
+        HeartbeatSyncer syncer = new HeartbeatSyncer(topicRouteService, adminService, consumerManager, mqClientAPIFactory, null);
+        GrpcClientChannel channel = new GrpcClientChannel(proxyRelayService, mock(GrpcClientSettingsManager.class),
+            mock(GrpcChannelManager.class), ProxyContext.create().setRemoteAddress(remoteAddress)
+            .setLocalAddress(localAddress), clientId);
+        GrpcClientChannel.LocalConsumerRegistration local = new GrpcClientChannel.LocalConsumerRegistration(
+            "group", ClientType.PUSH_CONSUMER, "local");
+        channel.registerLocalConsumer(local);
+        ClientChannelInfo info = new ClientChannelInfo(channel, clientId, LanguageCode.JAVA, 5, local);
+        try {
+            syncer.onConsumerRegister("group", info, ConsumeType.CONSUME_PASSIVELY, MessageModel.CLUSTERING,
+                ConsumeFromWhere.CONSUME_FROM_LAST_OFFSET, Collections.emptySet());
+            channel.setClientObserver(mock(StreamObserver.class));
+            syncer.processConsumerGroupEvent(ConsumerGroupEvent.CLIENT_UNREGISTER, "group", info);
+            assertEquals(0, syncer.threadPoolExecutor.getTaskCount());
+        } finally {
+            syncer.threadPoolExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void firstHeartbeatWaitsForSettingsAndSkipsReplacedRegistration() {
+        GrpcClientSettingsManager settings = mock(GrpcClientSettingsManager.class);
+        GrpcClientChannel channel = new GrpcClientChannel(proxyRelayService, settings, mock(GrpcChannelManager.class),
+            ProxyContext.create().setRemoteAddress(remoteAddress).setLocalAddress(localAddress), clientId);
+        ClientChannelInfo info = new ClientChannelInfo(channel, clientId, LanguageCode.JAVA, 5, new Object());
+        Settings expected = Settings.newBuilder().setSubscription(Subscription.newBuilder()
+            .setGroup(Resource.newBuilder().setName("group"))).build();
+        AtomicReference<HeartbeatSyncerData> sent = new AtomicReference<>();
+        HeartbeatSyncer syncer = new HeartbeatSyncer(topicRouteService, adminService, consumerManager, mqClientAPIFactory, null) {
+            @Override
+            protected void sendSystemMessage(Object data) {
+                sent.set((HeartbeatSyncerData) data);
+            }
+        };
+        AtomicReference<Thread> worker = new AtomicReference<>();
+        syncer.threadPoolExecutor.setThreadFactory(task -> {
+            Thread thread = new Thread(task);
+            worker.set(thread);
+            return thread;
+        });
+        try {
+            synchronized (GrpcChannelManager.sessionLock(channel.getSessionKey())) {
+                syncer.onConsumerRegister("group", info, ConsumeType.CONSUME_PASSIVELY, MessageModel.CLUSTERING,
+                    ConsumeFromWhere.CONSUME_FROM_LAST_OFFSET, Collections.emptySet());
+                await().atMost(Duration.ofSeconds(3)).until(() -> syncer.threadPoolExecutor.getCompletedTaskCount() > 0
+                    || worker.get() != null && worker.get().getState() == Thread.State.BLOCKED);
+                verify(settings, never()).getRawClientSettings(anyString());
+                when(settings.getRawClientSettings(channel.getSessionKey())).thenReturn(expected);
+                channel.setClientObserver(mock(StreamObserver.class), null, null, info.getRegistration());
+            }
+            await().atMost(Duration.ofSeconds(3)).until(() -> syncer.threadPoolExecutor.getCompletedTaskCount() == 1);
+            assertEquals(expected, GrpcClientChannel.parseChannelExtendAttribute(RemoteChannel.decode(sent.get().getChannelData())));
+            channel.setClientObserver(mock(StreamObserver.class));
+            syncer.onConsumerRegister("group", info, ConsumeType.CONSUME_PASSIVELY, MessageModel.CLUSTERING,
+                ConsumeFromWhere.CONSUME_FROM_LAST_OFFSET, Collections.emptySet());
+            syncer.onConsumerUnRegister("group", info);
+            await().atMost(Duration.ofSeconds(3)).until(() -> syncer.threadPoolExecutor.getCompletedTaskCount() == 3);
+            verify(settings).getRawClientSettings(channel.getSessionKey());
+        } finally {
+            syncer.threadPoolExecutor.shutdownNow();
         }
     }
 

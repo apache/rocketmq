@@ -45,6 +45,8 @@ public class AuthConfig implements Cloneable {
 
     private boolean authorizationEnabled = false;
 
+    private volatile boolean strictTransactionAuthorizationEnabled = true;
+
     private String authorizationProvider;
 
     private String authorizationMetadataProvider;
@@ -213,6 +215,22 @@ public class AuthConfig implements Cloneable {
 
     public void setAuthorizationEnabled(boolean authorizationEnabled) {
         this.authorizationEnabled = authorizationEnabled;
+    }
+
+    public boolean isStrictTransactionAuthorizationEnabled() {
+        return strictTransactionAuthorizationEnabled;
+    }
+
+    public void setStrictTransactionAuthorizationEnabled(boolean strictTransactionAuthorizationEnabled) {
+        this.strictTransactionAuthorizationEnabled = strictTransactionAuthorizationEnabled;
+    }
+
+    public boolean requiresTransactionTopic() {
+        return authorizationEnabled && strictTransactionAuthorizationEnabled;
+    }
+
+    public boolean requiresTransactionCheckAuthorization() {
+        return authenticationEnabled && requiresTransactionTopic();
     }
 
     public String getAuthorizationProvider() {

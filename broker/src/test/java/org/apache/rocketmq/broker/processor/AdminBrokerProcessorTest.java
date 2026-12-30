@@ -58,6 +58,7 @@ import org.apache.rocketmq.common.TopicQueueId;
 import org.apache.rocketmq.common.action.Action;
 import org.apache.rocketmq.common.attribute.AttributeParser;
 import org.apache.rocketmq.common.constant.FIleReadaheadMode;
+import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.common.constant.PermName;
 import org.apache.rocketmq.common.consumer.ConsumeFromWhere;
 import org.apache.rocketmq.common.lite.LiteUtil;
@@ -67,6 +68,11 @@ import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.message.MessageExtBrokerInner;
 import org.apache.rocketmq.common.topic.TopicValidator;
+import org.apache.rocketmq.logging.ch.qos.logback.classic.Level;
+import org.apache.rocketmq.logging.ch.qos.logback.classic.Logger;
+import org.apache.rocketmq.logging.ch.qos.logback.classic.spi.ILoggingEvent;
+import org.apache.rocketmq.logging.ch.qos.logback.core.read.ListAppender;
+import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.remoting.exception.RemotingCommandException;
 import org.apache.rocketmq.remoting.exception.RemotingSendRequestException;
 import org.apache.rocketmq.remoting.exception.RemotingTimeoutException;
@@ -92,6 +98,8 @@ import org.apache.rocketmq.remoting.protocol.body.TopicConfigSerializeWrapper;
 import org.apache.rocketmq.remoting.protocol.body.UnlockBatchRequestBody;
 import org.apache.rocketmq.remoting.protocol.body.UserInfo;
 import org.apache.rocketmq.remoting.protocol.header.CheckRocksdbCqWriteProgressRequestHeader;
+import org.apache.rocketmq.remoting.protocol.header.CloneGroupOffsetRequestHeader;
+import org.apache.rocketmq.remoting.protocol.header.ConsumeMessageDirectlyResultRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateAclRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateTopicRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateUserRequestHeader;
@@ -163,6 +171,8 @@ import java.net.SocketAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -196,6 +206,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -971,6 +982,54 @@ public class AdminBrokerProcessorTest {
         getAllSubscriptionGroup(true);
         getAllSubscriptionGroup(false);
 
+    }
+
+    @Test
+    public void testRejectAuthenticationBootstrapConfigUpdates() throws Exception {
+        Path store = Files.createTempFile("broker-config", ".properties");
+        Logger logger = (Logger) LoggerFactory.getLogger(LoggerName.BROKER_LOGGER_NAME);
+        Level previous = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        try {
+            brokerController.getConfiguration().setStorePath(store.toString());
+            Properties startup = new Properties();
+            startup.setProperty("initAuthenticationUser", "test-initial-user");
+            startup.setProperty("innerClientAuthenticationCredentials", "test-initial-client");
+            MixAll.properties2Object(startup, authConfig);
+            brokerController.getConfiguration().registerConfig(startup);
+            brokerController.getConfiguration().persist();
+            Properties snapshot = brokerController.getConfiguration().getAllConfigsSnapshot();
+            byte[] persisted = Files.readAllBytes(store);
+
+            appender.start();
+            logger.addAppender(appender);
+            logger.setLevel(Level.INFO);
+            RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.UPDATE_BROKER_CONFIG, null);
+            for (String key : startup.stringPropertyNames()) {
+                for (String suffix : new String[] {"", "\nbrokerName=other-broker"}) {
+                    request.setBody((key + "=test-rejected-value" + suffix).getBytes(StandardCharsets.UTF_8));
+                    RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
+                    assertThat(response.getCode()).isEqualTo(ResponseCode.NO_PERMISSION);
+                    assertThat(brokerController.getConfiguration().getAllConfigsSnapshot()).isEqualTo(snapshot);
+                    assertThat(Files.readAllBytes(store)).isEqualTo(persisted);
+                }
+            }
+            assertThat(authConfig.getInitAuthenticationUser()).isEqualTo("test-initial-user");
+            assertThat(authConfig.getInnerClientAuthenticationCredentials()).isEqualTo("test-initial-client");
+            request.setBody("brokerName=other-broker".getBytes(StandardCharsets.UTF_8));
+            assertThat(adminBrokerProcessor.processRequest(handlerContext, request).getCode()).isEqualTo(ResponseCode.SUCCESS);
+            assertThat(brokerController.getBrokerConfig().getBrokerName()).isEqualTo("other-broker");
+            assertThat(new String(Files.readAllBytes(store), StandardCharsets.UTF_8)).contains("brokerName=other-broker");
+            assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(message -> message.contains("brokerName=other-broker"))
+                .noneMatch(message -> message.contains("test-rejected-value"));
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previous);
+            appender.stop();
+            Files.deleteIfExists(store);
+            Files.deleteIfExists(store.resolveSibling(store.getFileName() + ".bak"));
+        }
     }
 
     @Test
@@ -1965,6 +2024,92 @@ public class AdminBrokerProcessorTest {
         RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.CLEAN_UNUSED_TOPIC, null);
         RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
         assertThat(response.getCode()).isEqualTo(ResponseCode.SUCCESS);
+    }
+
+    @Test
+    public void testDirectConsumptionForwardsUnmodifiedMessage() throws Exception {
+        when(brokerController.getConsumerManager()).thenReturn(consumerManager);
+        when(consumerManager.findChannel("group", "client")).thenReturn(clientChannelInfo);
+        when(clientChannelInfo.getVersion()).thenReturn(MQVersion.Version.V5_2_3.ordinal());
+        when(clientChannelInfo.getChannel()).thenReturn(channel);
+        when(broker2Client.callClient(eq(channel), any(RemotingCommand.class)))
+            .thenReturn(RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, null));
+
+        byte[] original = directMessageBytes(topic);
+        byte[] internal = directMessageBytes(TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC);
+        when(messageStore.selectOneMessageByOffset(anyLong())).thenReturn(
+            new SelectMappedBufferResult(0, ByteBuffer.wrap(original), original.length, null),
+            new SelectMappedBufferResult(0, ByteBuffer.wrap(original), original.length, null),
+            new SelectMappedBufferResult(0, ByteBuffer.wrap(internal), internal.length, null));
+        assertThat(consumeDirectly(topic).getCode()).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(consumeDirectly("%LMQ%two").getCode()).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(consumeDirectly(TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC).getCode()).isEqualTo(ResponseCode.SUCCESS);
+        ArgumentCaptor<RemotingCommand> forwarded = ArgumentCaptor.forClass(RemotingCommand.class);
+        verify(broker2Client, times(3)).callClient(eq(channel), forwarded.capture());
+        assertThat(forwarded.getAllValues().get(0).getBody()).isEqualTo(original);
+        assertThat(forwarded.getAllValues().get(1).getBody()).isEqualTo(original);
+        assertThat(forwarded.getAllValues().get(2).getBody()).isEqualTo(internal);
+    }
+
+    @Test
+    public void testDirectConsumptionRejectsInvalidOrMismatchedMessages() throws Exception {
+        assertThat(consumeDirectly(" ").getCode()).isEqualTo(ResponseCode.NO_PERMISSION);
+        verify(messageStore, never()).selectOneMessageByOffset(anyLong());
+        assertThat(consumeDirectly(topic).getCode()).isEqualTo(ResponseCode.SYSTEM_ERROR);
+        byte[] other = directMessageBytes("other");
+        byte[] internal = directMessageBytes(TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC);
+        assertDirectConsumptionRejected(topic, new byte[1], ResponseCode.SYSTEM_ERROR);
+        assertDirectConsumptionRejected(topic, other, ResponseCode.NO_PERMISSION);
+        assertDirectConsumptionRejected("%LMQ%tw", other, ResponseCode.NO_PERMISSION);
+        assertDirectConsumptionRejected(topic, internal, ResponseCode.NO_PERMISSION);
+        assertDirectConsumptionRejected("%LMQ%two", internal, ResponseCode.NO_PERMISSION);
+        verify(broker2Client, never()).callClient(any(), any());
+    }
+
+    private void assertDirectConsumptionRejected(String requestTopic, byte[] message, int responseCode) throws Exception {
+        SelectMappedBufferResult result = spy(new SelectMappedBufferResult(0, ByteBuffer.wrap(message), message.length, null));
+        when(messageStore.selectOneMessageByOffset(anyLong())).thenReturn(result);
+        assertThat(consumeDirectly(requestTopic).getCode()).isEqualTo(responseCode);
+        verify(result).release();
+    }
+
+    private byte[] directMessageBytes(String storedTopic) throws Exception {
+        MessageExt message = new MessageExt();
+        message.setTopic(storedTopic);
+        message.setBody("original".getBytes(StandardCharsets.UTF_8));
+        message.setBornHost(new InetSocketAddress("127.0.0.1", 10911));
+        message.setStoreHost(message.getBornHost());
+        MessageAccessor.putProperty(message, MessageConst.PROPERTY_REAL_TOPIC, topic);
+        MessageAccessor.putProperty(message, MessageConst.PROPERTY_INNER_MULTI_DISPATCH, "%LMQ%one,%LMQ%two");
+        return MessageDecoder.encode(message, false);
+    }
+
+    private RemotingCommand consumeDirectly(String requestTopic) throws RemotingCommandException {
+        ConsumeMessageDirectlyResultRequestHeader header = new ConsumeMessageDirectlyResultRequestHeader();
+        header.setTopic(requestTopic);
+        header.setConsumerGroup("group");
+        header.setClientId("client");
+        header.setMsgId("C0A803CA00002A9F0000000000031367");
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.CONSUME_MESSAGE_DIRECTLY, header);
+        request.makeCustomHeaderToNet();
+        return adminBrokerProcessor.processRequest(handlerContext, request);
+    }
+
+    @Test
+    public void testCloneGroupOffsetRequiresAllResourcesWithoutAcl() throws Exception {
+        when(brokerController.getConsumerOffsetManager()).thenReturn(consumerOffsetManager);
+        CloneGroupOffsetRequestHeader header = new CloneGroupOffsetRequestHeader();
+        header.setSrcGroup("source");
+        header.setDestGroup("destination");
+        header.setTopic(topic);
+        for (String field : Arrays.asList("srcGroup", "destGroup", "topic")) {
+            RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.CLONE_GROUP_OFFSET, header);
+            request.makeCustomHeaderToNet();
+            request.addExtField(field, " ");
+            assertThat(adminBrokerProcessor.processRequest(handlerContext, request).getCode()).isEqualTo(ResponseCode.NO_PERMISSION);
+        }
+        verify(consumerOffsetManager, never()).whichTopicByConsumer(any());
+        verify(consumerOffsetManager, never()).cloneOffset(any(), any(), any());
     }
 
     @Test

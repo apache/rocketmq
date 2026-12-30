@@ -25,17 +25,24 @@ import apache.rocketmq.v2.MessageQueue;
 import apache.rocketmq.v2.QueryRouteRequest;
 import apache.rocketmq.v2.QueryRouteResponse;
 import apache.rocketmq.v2.Resource;
+import apache.rocketmq.v2.Settings;
+import apache.rocketmq.v2.TelemetryCommand;
 import io.grpc.Context;
 import io.grpc.Metadata;
 import io.grpc.stub.StreamObserver;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 import org.apache.rocketmq.common.constant.GrpcConstants;
 import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.config.InitConfigTest;
 import org.apache.rocketmq.proxy.grpc.pipeline.ContextInitPipeline;
 import org.apache.rocketmq.proxy.grpc.pipeline.RequestPipeline;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
+import org.apache.rocketmq.proxy.grpc.v2.client.ClientActivity;
+import org.apache.rocketmq.proxy.grpc.v2.common.GrpcClientSettingsManager;
 import org.apache.rocketmq.proxy.grpc.v2.common.ResponseBuilder;
+import org.apache.rocketmq.proxy.processor.MessagingProcessor;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -58,6 +65,8 @@ public class GrpcMessagingApplicationTest extends InitConfigTest {
     StreamObserver<QueryRouteResponse> queryRouteResponseStreamObserver;
     @Mock
     GrpcMessagingActivity grpcMessagingActivity;
+    @Mock
+    StreamObserver<TelemetryCommand> telemetryResponse;
     GrpcMessagingApplication grpcMessagingApplication;
 
     private static final String TOPIC = "topic";
@@ -74,6 +83,77 @@ public class GrpcMessagingApplicationTest extends InitConfigTest {
         };
         pipeline = pipeline.pipe(new ContextInitPipeline());
         grpcMessagingApplication = new GrpcMessagingApplication(grpcMessagingActivity, pipeline);
+    }
+
+    @Test
+    public void pipelineFailureAfterWorkerErrorDoesNotWriteAgain() throws Exception {
+        ClientActivity clients = new ClientActivity(Mockito.mock(MessagingProcessor.class),
+            Mockito.mock(GrpcClientSettingsManager.class), Mockito.mock(GrpcChannelManager.class));
+        Mockito.when(grpcMessagingActivity.telemetry(telemetryResponse)).thenReturn(clients.telemetry(telemetryResponse));
+        StreamObserver<TelemetryCommand> stream = grpcMessagingApplication.telemetry(telemetryResponse);
+        try {
+            Metadata headers = new Metadata();
+            headers.put(GrpcConstants.CLIENT_ID, CLIENT_ID);
+            headers.put(GrpcConstants.LANGUAGE, JAVA);
+            TelemetryCommand invalid = TelemetryCommand.newBuilder().setSettings(Settings.getDefaultInstance()).build();
+            Context.current().withValue(GrpcConstants.METADATA, headers).run(() -> stream.onNext(invalid));
+            Mockito.verify(telemetryResponse, Mockito.timeout(3000)).onError(Mockito.any());
+            Context.current().withValue(GrpcConstants.METADATA, new Metadata()).run(() -> stream.onNext(invalid));
+            stream.onCompleted();
+            Mockito.verifyNoMoreInteractions(telemetryResponse);
+        } finally {
+            grpcMessagingApplication.shutdown();
+        }
+    }
+
+    @Test
+    public void failedTelemetryValidationClosesQueuedSettings() throws Exception {
+        checkQueuedSettingsAfterTermination(false, Code.CLIENT_ID_REQUIRED);
+    }
+
+    @Test
+    public void rejectedTelemetryTaskClosesQueuedSettings() throws Exception {
+        checkQueuedSettingsAfterTermination(true, Code.TOO_MANY_REQUESTS);
+    }
+
+    private void checkQueuedSettingsAfterTermination(boolean rejectTask, Code expectedCode) throws Exception {
+        GrpcChannelManager channels = Mockito.mock(GrpcChannelManager.class);
+        ClientActivity clients = new ClientActivity(Mockito.mock(MessagingProcessor.class),
+            Mockito.mock(GrpcClientSettingsManager.class), channels);
+        Mockito.when(grpcMessagingActivity.telemetry(telemetryResponse)).thenReturn(clients.telemetry(telemetryResponse));
+        StreamObserver<TelemetryCommand> stream = grpcMessagingApplication.telemetry(telemetryResponse);
+        ThreadPoolExecutor executor = grpcMessagingApplication.clientManagerThreadPoolExecutor;
+        executor.setCorePoolSize(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        executor.execute(release::join);
+        try {
+            Settings.Builder settings = Settings.newBuilder();
+            settings.getPublishingBuilder().addTopics(Resource.newBuilder().setName(TOPIC));
+            TelemetryCommand command = TelemetryCommand.newBuilder().setSettings(settings).build();
+            Metadata headers = new Metadata();
+            headers.put(GrpcConstants.CLIENT_ID, CLIENT_ID);
+            headers.put(GrpcConstants.LANGUAGE, JAVA);
+            Context context = Context.current().withValue(GrpcConstants.METADATA, headers);
+            context.run(() -> stream.onNext(command));
+            Runnable queued = executor.getQueue().remove();
+            if (rejectTask) {
+                executor.shutdown();
+                context.run(() -> stream.onNext(command));
+            } else {
+                Context.current().withValue(GrpcConstants.METADATA, new Metadata()).run(() -> stream.onNext(command));
+            }
+            queued.run();
+            stream.onCompleted();
+            Mockito.verify(channels, Mockito.never()).createChannel(Mockito.any(), Mockito.anyString());
+            ArgumentCaptor<TelemetryCommand> reply = ArgumentCaptor.forClass(TelemetryCommand.class);
+            Mockito.verify(telemetryResponse).onNext(reply.capture());
+            assertEquals(expectedCode, reply.getValue().getStatus().getCode());
+            Mockito.verify(telemetryResponse).onCompleted();
+            Mockito.verifyNoMoreInteractions(telemetryResponse);
+        } finally {
+            release.complete(null);
+            grpcMessagingApplication.shutdown();
+        }
     }
 
     @Test

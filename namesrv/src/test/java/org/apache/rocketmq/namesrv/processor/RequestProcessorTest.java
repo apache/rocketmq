@@ -34,6 +34,7 @@ import org.apache.rocketmq.common.namesrv.NamesrvConfig;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.namesrv.NamesrvController;
 import org.apache.rocketmq.namesrv.routeinfo.RouteInfoManager;
+import org.apache.rocketmq.remoting.Configuration;
 import org.apache.rocketmq.remoting.exception.RemotingCommandException;
 import org.apache.rocketmq.remoting.netty.NettyServerConfig;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
@@ -55,6 +56,8 @@ import org.junit.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class RequestProcessorTest {
@@ -589,13 +592,32 @@ public class RequestProcessorTest {
     }
 
     @Test
+    public void testGetConfigFailsWithoutSnapshot() throws Exception {
+        NamesrvController manager = mock(NamesrvController.class);
+        when(manager.getNamesrvConfig()).thenReturn(new NamesrvConfig());
+        Configuration configuration = mock(Configuration.class);
+        when(manager.getConfiguration()).thenReturn(configuration);
+        RemotingCommand response = new DefaultRequestProcessor(manager).processRequest(null,
+            RemotingCommand.createRequestCommand(RequestCode.GET_NAMESRV_CONFIG, null));
+        assertThat(response.getCode()).isEqualTo(ResponseCode.SYSTEM_ERROR);
+        assertThat(response.getBody()).isNull();
+        verify(configuration, never()).getAllConfigsFormatString();
+    }
+
+    @Test
     public void testGetConfig() throws RemotingCommandException {
         ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
         when(ctx.channel()).thenReturn(null);
+        Properties properties = new Properties();
+        properties.setProperty("socksProxyConfig", "sensitive-test-value");
+        properties.setProperty("ordinarySetting", "public-test-value");
+        namesrvController.getConfiguration().registerConfig(properties);
         RemotingCommand request = getRemotingCommand(RequestCode.GET_NAMESRV_CONFIG);
         request.addExtField("cluster", "default-cluster");
         RemotingCommand remotingCommand = defaultRequestProcessor.processRequest(ctx, request);
         assertThat(remotingCommand.getCode()).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(new String(remotingCommand.getBody(), StandardCharsets.UTF_8))
+            .contains("ordinarySetting=public-test-value").doesNotContain("socksProxyConfig", "sensitive-test-value");
     }
 
     private RemotingCommand getRemotingCommand(int code) {

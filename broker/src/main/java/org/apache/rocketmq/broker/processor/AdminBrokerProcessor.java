@@ -105,6 +105,7 @@ import org.apache.rocketmq.common.stats.StatsItem;
 import org.apache.rocketmq.common.stats.StatsSnapshot;
 import org.apache.rocketmq.common.topic.TopicValidator;
 import org.apache.rocketmq.common.utils.ExceptionUtils;
+import org.apache.rocketmq.common.utils.MessageUtils;
 import org.apache.rocketmq.filter.util.BitsArray;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
@@ -259,6 +260,8 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
 
     private void initConfigBlackList() {
         configBlackList.add("brokerConfigPath");
+        configBlackList.add("initAuthenticationUser");
+        configBlackList.add("innerClientAuthenticationCredentials");
         configBlackList.add("rocketmqHome");
         configBlackList.add("configBlackList");
         String[] configArray = brokerController.getBrokerConfig().getConfigBlackList().split(";");
@@ -1148,13 +1151,13 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
                 String bodyStr = new String(body, MixAll.DEFAULT_CHARSET);
                 Properties properties = MixAll.string2Properties(bodyStr);
                 if (properties != null) {
-                    LOGGER.info("updateBrokerConfig, new config: [{}] client: {} ", properties, callerAddress);
                     if (validateBlackListConfigExist(properties)) {
                         response.setCode(ResponseCode.NO_PERMISSION);
                         response.setRemark("Can not update config in black list.");
                         return response;
                     }
 
+                    LOGGER.info("updateBrokerConfig, new config: [{}] client: {} ", properties, callerAddress);
                     this.brokerController.getConfiguration().update(properties);
                     if (properties.containsKey("brokerPermission")) {
                         long stateMachineVersion = brokerController.getMessageStore() != null ? brokerController.getMessageStore().getStateMachineVersion() : 0;
@@ -1187,8 +1190,7 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         final RemotingCommand response = RemotingCommand.createResponseCommand(GetBrokerConfigResponseHeader.class);
         final GetBrokerConfigResponseHeader responseHeader = (GetBrokerConfigResponseHeader) response.readCustomHeader();
 
-        String content = sanitizeConfigForResponse(
-            this.brokerController.getConfiguration().getAllConfigsSnapshot());
+        String content = this.brokerController.getConfiguration().getSanitizedConfigsFormatString();
         if (content == null) {
             LOGGER.error("AdminBrokerProcessor#getBrokerConfig: failed to sanitize broker config, caller={}",
                 RemotingHelper.parseChannelRemoteAddr(ctx.channel()));
@@ -1215,26 +1217,6 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         response.setCode(ResponseCode.SUCCESS);
         response.setRemark(null);
         return response;
-    }
-
-    // sensitive config keys that must never be returned by config query interfaces
-    private static final String[] SENSITIVE_CONFIG_KEYS = new String[] {
-        "initAuthenticationUser", "innerClientAuthenticationCredentials"
-    };
-
-    /**
-     * Remove sensitive entries from a snapshot of the broker configuration.
-     */
-    static String sanitizeConfigForResponse(Properties source) {
-        if (source == null) {
-            return null;
-        }
-        Properties properties = new Properties();
-        properties.putAll(source);
-        for (String key : SENSITIVE_CONFIG_KEYS) {
-            properties.remove(key);
-        }
-        return MixAll.properties2String(properties, true);
     }
 
     private RemotingCommand rewriteRequestForStaticTopic(SearchOffsetRequestHeader requestHeader,
@@ -2621,15 +2603,16 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         RemotingCommand request) throws RemotingCommandException {
         final ConsumeMessageDirectlyResultRequestHeader requestHeader = (ConsumeMessageDirectlyResultRequestHeader) request
             .decodeCommandCustomHeader(ConsumeMessageDirectlyResultRequestHeader.class);
+        if (StringUtils.isBlank(requestHeader.getTopic())) {
+            return buildErrorResponse(ResponseCode.NO_PERMISSION, "topic is required");
+        }
 
         // brokerName
         request.getExtFields().put("brokerName", this.brokerController.getBrokerConfig().getBrokerName());
         // topicSysFlag
-        if (StringUtils.isNotEmpty(requestHeader.getTopic())) {
-            TopicConfig topicConfig = this.brokerController.getTopicConfigManager().getTopicConfigTable().get(requestHeader.getTopic());
-            if (topicConfig != null) {
-                request.addExtField("topicSysFlag", String.valueOf(topicConfig.getTopicSysFlag()));
-            }
+        TopicConfig topicConfig = this.brokerController.getTopicConfigManager().getTopicConfigTable().get(requestHeader.getTopic());
+        if (topicConfig != null) {
+            request.addExtField("topicSysFlag", String.valueOf(topicConfig.getTopicSysFlag()));
         }
         // groupSysFlag
         if (StringUtils.isNotEmpty(requestHeader.getConsumerGroup())) {
@@ -2638,19 +2621,30 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
                 request.addExtField("groupSysFlag", String.valueOf(groupConfig.getGroupSysFlag()));
             }
         }
-        SelectMappedBufferResult selectMappedBufferResult = null;
+        MessageId messageId;
         try {
-            MessageId messageId = MessageDecoder.decodeMessageId(requestHeader.getMsgId());
-            selectMappedBufferResult = this.brokerController.getMessageStore().selectOneMessageByOffset(messageId.getOffset());
-
+            messageId = MessageDecoder.decodeMessageId(requestHeader.getMsgId());
+        } catch (UnknownHostException | RuntimeException e) {
+            return buildErrorResponse(ResponseCode.SYSTEM_ERROR, "invalid message id");
+        }
+        SelectMappedBufferResult selectMappedBufferResult = this.brokerController.getMessageStore()
+            .selectOneMessageByOffset(messageId.getOffset());
+        if (selectMappedBufferResult == null) {
+            return buildErrorResponse(ResponseCode.SYSTEM_ERROR, "can not find message by the offset");
+        }
+        try {
+            MessageExt message = MessageDecoder.decode(selectMappedBufferResult.getByteBuffer().duplicate(), false, false);
+            if (message == null) {
+                return buildErrorResponse(ResponseCode.SYSTEM_ERROR, "decode message by the offset failed");
+            }
+            if (!MessageUtils.matchesStoredTopic(message, requestHeader.getTopic())) {
+                return buildErrorResponse(ResponseCode.NO_PERMISSION, "The topic does not match the message");
+            }
             byte[] body = new byte[selectMappedBufferResult.getSize()];
             selectMappedBufferResult.getByteBuffer().get(body);
             request.setBody(body);
-        } catch (UnknownHostException e) {
         } finally {
-            if (selectMappedBufferResult != null) {
-                selectMappedBufferResult.release();
-            }
+            selectMappedBufferResult.release();
         }
 
         return this.callConsumer(RequestCode.CONSUME_MESSAGE_DIRECTLY, request, requestHeader.getConsumerGroup(),
@@ -2659,44 +2653,32 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
 
     private RemotingCommand cloneGroupOffset(ChannelHandlerContext ctx,
         RemotingCommand request) throws RemotingCommandException {
-        final RemotingCommand response = RemotingCommand.createResponseCommand(null);
         CloneGroupOffsetRequestHeader requestHeader =
             (CloneGroupOffsetRequestHeader) request.decodeCommandCustomHeader(CloneGroupOffsetRequestHeader.class);
 
-        Set<String> topics;
-        if (UtilAll.isBlank(requestHeader.getTopic())) {
-            topics = this.brokerController.getConsumerOffsetManager().whichTopicByConsumer(requestHeader.getSrcGroup());
-        } else {
-            topics = new HashSet<>();
-            topics.add(requestHeader.getTopic());
+        String topic = requestHeader.getTopic();
+        if (StringUtils.isAnyBlank(requestHeader.getSrcGroup(), requestHeader.getDestGroup(), topic)) {
+            return buildErrorResponse(ResponseCode.NO_PERMISSION, "source group, destination group and topic are required");
         }
 
-        for (String topic : topics) {
-            TopicConfig topicConfig = this.brokerController.getTopicConfigManager().selectTopicConfig(topic);
-            if (null == topicConfig) {
-                LOGGER.warn("[cloneGroupOffset], topic config not exist, {}", topic);
-                continue;
+        final RemotingCommand response = RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, null);
+        if (this.brokerController.getTopicConfigManager().selectTopicConfig(topic) == null) {
+            LOGGER.warn("[cloneGroupOffset], topic config not exist, {}", topic);
+            return response;
+        }
+        if (!requestHeader.isOffline()) {
+            SubscriptionData findSubscriptionData =
+                this.brokerController.getConsumerManager().findSubscriptionData(requestHeader.getSrcGroup(), topic);
+            if (this.brokerController.getConsumerManager().findSubscriptionDataCount(requestHeader.getSrcGroup()) > 0
+                && findSubscriptionData == null) {
+                LOGGER.warn(
+                    "AdminBrokerProcessor#cloneGroupOffset: topic does not exist in consumer group's "
+                        + "subscription, topic={}, consumer group={}", topic, requestHeader.getSrcGroup());
+                return response;
             }
-
-            if (!requestHeader.isOffline()) {
-
-                SubscriptionData findSubscriptionData =
-                    this.brokerController.getConsumerManager().findSubscriptionData(requestHeader.getSrcGroup(), topic);
-                if (this.brokerController.getConsumerManager().findSubscriptionDataCount(requestHeader.getSrcGroup()) > 0
-                    && findSubscriptionData == null) {
-                    LOGGER.warn(
-                        "AdminBrokerProcessor#cloneGroupOffset: topic does not exist in consumer group's "
-                            + "subscription, topic={}, consumer group={}", topic, requestHeader.getSrcGroup());
-                    continue;
-                }
-            }
-
-            this.brokerController.getConsumerOffsetManager().cloneOffset(requestHeader.getSrcGroup(), requestHeader.getDestGroup(),
-                requestHeader.getTopic());
         }
 
-        response.setCode(ResponseCode.SUCCESS);
-        response.setRemark(null);
+        this.brokerController.getConsumerOffsetManager().cloneOffset(requestHeader.getSrcGroup(), requestHeader.getDestGroup(), topic);
         return response;
     }
 

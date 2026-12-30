@@ -21,10 +21,11 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy;
 import java.util.concurrent.TimeUnit;
-import io.netty.channel.Channel;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.broker.BrokerController;
+import org.apache.rocketmq.broker.transaction.TransactionCheckSender;
 import org.apache.rocketmq.common.ServiceThread;
 import org.apache.rocketmq.common.ThreadFactoryImpl;
 import org.apache.rocketmq.common.constant.LoggerName;
@@ -248,11 +249,11 @@ public class TransactionalMessageRocksDBService {
             msgExt.setQueueId(Integer.parseInt(msgExt.getUserProperty(MessageConst.PROPERTY_REAL_QUEUE_ID)));
             msgExt.setStoreSize(0);
             String groupId = msgExt.getProperty(MessageConst.PROPERTY_PRODUCER_GROUP);
-            Channel channel = brokerController.getProducerManager().getAvailableChannel(groupId);
-            if (channel != null) {
-                brokerController.getBroker2Client().checkProducerTransactionState(groupId, channel, checkTransactionStateRequestHeader, msgExt);
-            } else {
-                log.warn("TransactionalMessageRocksDBService checkProducerTransactionState failed, channel is null. groupId: {}, msgId: {}", groupId, msgExt.getMsgId());
+            if (!TransactionCheckSender.send(brokerController, groupId, checkTransactionStateRequestHeader, msgExt)) {
+                AuthConfig config = brokerController.getAuthConfig();
+                String reason = config != null && config.requiresTransactionCheckAuthorization() ? "no eligible channel" : "channel is null";
+                log.warn("TransactionalMessageRocksDBService checkProducerTransactionState failed, {}. groupId: {}, msgId: {}",
+                    reason, groupId, msgExt.getMsgId());
             }
         } catch (Exception e) {
             log.error("TransactionalMessageRocksDBService sendCheckMessage error: {}, msgId: {}", e.getMessage(), msgExt.getMsgId());

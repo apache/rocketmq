@@ -59,6 +59,8 @@ public class BrokerContainerProcessor implements NettyRequestProcessor {
 
     private void initConfigBlackList() {
         configBlackList.add("brokerConfigPaths");
+        configBlackList.add("initAuthenticationUser");
+        configBlackList.add("innerClientAuthenticationCredentials");
         configBlackList.add("rocketmqHome");
         configBlackList.add("configBlackList");
         String[] configArray = brokerContainer.getBrokerContainerConfig().getConfigBlackList().split(";");
@@ -280,26 +282,6 @@ public class BrokerContainerProcessor implements NettyRequestProcessor {
         return response;
     }
 
-    // sensitive config keys that must never be returned by config query interfaces
-    private static final String[] SENSITIVE_CONFIG_KEYS = new String[] {
-        "initAuthenticationUser", "innerClientAuthenticationCredentials"
-    };
-
-    /**
-     * Remove sensitive entries from a snapshot of the broker configuration.
-     */
-    static String sanitizeConfigForResponse(Properties source) {
-        if (source == null) {
-            return null;
-        }
-        Properties properties = new Properties();
-        properties.putAll(source);
-        for (String key : SENSITIVE_CONFIG_KEYS) {
-            properties.remove(key);
-        }
-        return MixAll.properties2String(properties, true);
-    }
-
     private boolean validateBlackListConfigExist(Properties properties) {
         for (String blackConfig : configBlackList) {
             if (properties.containsKey(blackConfig)) {
@@ -314,8 +296,7 @@ public class BrokerContainerProcessor implements NettyRequestProcessor {
         final RemotingCommand response = RemotingCommand.createResponseCommand(GetBrokerConfigResponseHeader.class);
         final GetBrokerConfigResponseHeader responseHeader = (GetBrokerConfigResponseHeader) response.readCustomHeader();
 
-        String content = sanitizeConfigForResponse(
-            this.brokerContainer.getConfiguration().getAllConfigsSnapshot());
+        String content = this.brokerContainer.getConfiguration().getSanitizedConfigsFormatString();
         if (content == null) {
             LOGGER.error("BrokerContainerProcessor#getBrokerConfig: failed to sanitize broker config");
             response.setCode(ResponseCode.SYSTEM_ERROR);

@@ -20,6 +20,7 @@ package org.apache.rocketmq.proxy.service.lite;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import org.apache.rocketmq.client.impl.mqclient.MQClientAPIExt;
 import org.apache.rocketmq.client.impl.mqclient.MQClientAPIFactory;
 import org.apache.rocketmq.common.lite.LiteSubscriptionDTO;
@@ -62,6 +63,27 @@ public class LiteSubscriptionServiceTest {
     @Before
     public void setUp() {
         liteSubscriptionService = new LiteSubscriptionService(topicRouteService, mqClientAPIFactory);
+    }
+
+    @Test
+    public void preparesRouteBeforeDispatchingRemoval() throws Exception {
+        ProxyContext ctx = ProxyContext.create();
+        LiteSubscriptionDTO removal = new LiteSubscriptionDTO().setTopic("topic");
+        MessageQueueView view = mock(MessageQueueView.class);
+        MessageQueueSelector selector = mock(MessageQueueSelector.class);
+        AddressableMessageQueue queue = mock(AddressableMessageQueue.class);
+        when(topicRouteService.getAllMessageQueueView(ctx, "topic")).thenReturn(view);
+        when(view.getReadSelector()).thenReturn(selector);
+        when(selector.getBrokerActingQueues()).thenReturn(Arrays.asList(queue));
+        when(queue.getBrokerAddr()).thenReturn("broker");
+        when(mqClientAPIFactory.getClient()).thenReturn(mqClientAPIExt);
+        when(mqClientAPIExt.syncLiteSubscriptionAsync("broker", removal, 2000L)).thenReturn(CompletableFuture.completedFuture(null));
+
+        Supplier<CompletableFuture<Void>> send = liteSubscriptionService.prepareSyncLiteSubscription(ctx, removal, 2000L);
+        verify(topicRouteService).getAllMessageQueueView(ctx, "topic");
+        verify(mqClientAPIFactory, never()).getClient();
+        send.get().join();
+        verify(mqClientAPIExt).syncLiteSubscriptionAsync("broker", removal, 2000L);
     }
 
     /**

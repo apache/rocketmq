@@ -19,19 +19,33 @@ package org.apache.rocketmq.proxy.service.client;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.auth.authorization.context.DefaultAuthorizationContext;
+import org.apache.rocketmq.auth.authorization.factory.AuthorizationFactory;
+import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
+import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.broker.client.ProducerManager;
+import org.apache.rocketmq.broker.transaction.TransactionCheckSender;
 import org.apache.rocketmq.client.impl.ClientRemotingProcessor;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.utils.NetworkUtil;
+import org.apache.rocketmq.common.utils.ThreadUtils;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
+import org.apache.rocketmq.proxy.common.channel.ChannelHelper;
 import org.apache.rocketmq.proxy.common.utils.ProxyUtils;
 import org.apache.rocketmq.proxy.processor.channel.RemoteChannel;
+import org.apache.rocketmq.proxy.service.metadata.MetadataService;
 import org.apache.rocketmq.remoting.exception.RemotingCommandException;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
@@ -42,11 +56,35 @@ public class ProxyClientRemotingProcessor extends ClientRemotingProcessor {
     private static final Logger log = LoggerFactory.getLogger(LoggerName.PROXY_LOGGER_NAME);
     private final ProducerManager producerManager;
     private final ClusterConsumerManager consumerManager;
+    private final AuthConfig authConfig;
+    private final MetadataService metadataService;
+    private final Executor checkExecutor;
 
-    public ProxyClientRemotingProcessor(ProducerManager producerManager, ClusterConsumerManager consumerManager) {
+    public ProxyClientRemotingProcessor(ProducerManager producerManager, ClusterConsumerManager consumerManager,
+        AuthConfig authConfig, MetadataService metadataService, Executor checkExecutor) {
         super(null);
         this.producerManager = producerManager;
         this.consumerManager = consumerManager;
+        this.authConfig = authConfig;
+        this.metadataService = metadataService;
+        this.checkExecutor = checkExecutor;
+    }
+
+    public static ExecutorService createTransactionCheckExecutor() {
+        return ThreadUtils.newThreadPoolExecutor(2, 5, 100, TimeUnit.SECONDS, new ArrayBlockingQueue<>(2000),
+            "TransactionCheckAuthorization", true);
+    }
+
+    protected AuthConfig prepareTransactionCheck(Channel channel, DefaultAuthorizationContext context) {
+        return authConfig;
+    }
+
+    private void authorizeTransactionCheck(Channel channel, DefaultAuthorizationContext context) {
+        AuthConfig config = prepareTransactionCheck(channel, context);
+        if (config == null) {
+            throw new IllegalStateException("Missing transaction check authorization configuration");
+        }
+        AuthorizationFactory.getEvaluator(config, () -> metadataService).evaluate(Collections.singletonList(context));
     }
 
     @Override
@@ -72,11 +110,26 @@ public class ProxyClientRemotingProcessor extends ClientRemotingProcessor {
                     (CheckTransactionStateRequestHeader) request.decodeCommandCustomHeader(CheckTransactionStateRequestHeader.class);
                 request.writeCustomHeader(requestHeader);
                 request.addExtField(ProxyUtils.BROKER_ADDR, NetworkUtil.socketAddress2String(ctx.channel().remoteAddress()));
-                Channel channel = this.producerManager.getAvailableChannel(group);
-                if (channel != null) {
-                    channel.writeAndFlush(request);
+                boolean strict = authConfig != null && authConfig.requiresTransactionCheckAuthorization();
+                Runnable forward = () -> {
+                    if (!TransactionCheckSender.send(producerManager, group, messageExt.getTopic(), authConfig,
+                        this::authorizeTransactionCheck, channel -> channel.writeAndFlush(request))) {
+                        log.warn("check transaction failed, {}. groupId={}, requestHeader:{}",
+                            strict ? "no eligible channel" : "channel is empty", group, requestHeader);
+                    }
+                };
+                if (strict) {
+                    if (checkExecutor == null) {
+                        log.warn("Transaction check executor missing. groupId={}", group);
+                        return null;
+                    }
+                    try {
+                        checkExecutor.execute(forward);
+                    } catch (RejectedExecutionException e) {
+                        log.warn("Transaction check executor unavailable. groupId={}", group);
+                    }
                 } else {
-                    log.warn("check transaction failed, channel is empty. groupId={}, requestHeader:{}", group, requestHeader);
+                    forward.run();
                 }
             }
         }
@@ -97,14 +150,22 @@ public class ProxyClientRemotingProcessor extends ClientRemotingProcessor {
             log.warn("notifyUnsubscribeLite clientId or group is null. {}", requestHeader);
             return null;
         }
-        ClientChannelInfo channelInfo = consumerManager.findChannel(group, clientId);
-        if (channelInfo == null) {
-            log.warn("notifyUnsubscribeLite channelInfo is null. {}", requestHeader);
-            return null;
+        ConsumerGroupInfo groupInfo = consumerManager.getConsumerGroupInfo(group);
+        Channel channel = null;
+        if (groupInfo != null) {
+            for (ClientChannelInfo candidate : groupInfo.getChannelInfoTable().values()) {
+                if (!clientId.equals(candidate.getClientId()) || ChannelHelper.isRemote(candidate.getChannel())) {
+                    continue;
+                }
+                if (channel != null) {
+                    log.warn("notifyUnsubscribeLite found multiple local channels. group={}, clientId={}", group, clientId);
+                    return null;
+                }
+                channel = candidate.getChannel();
+            }
         }
-        Channel channel = channelInfo.getChannel();
         if (channel == null) {
-            log.warn("notifyUnsubscribeLite channel is null. {}", requestHeader);
+            log.warn("notifyUnsubscribeLite found no local channel. group={}, clientId={}", group, clientId);
             return null;
         }
         if (channel instanceof RemoteChannel) {

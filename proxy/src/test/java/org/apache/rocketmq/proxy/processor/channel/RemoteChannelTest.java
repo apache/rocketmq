@@ -27,6 +27,27 @@ import static org.junit.Assert.assertNull;
 public class RemoteChannelTest {
 
     @Test
+    public void testGrpcSessionIdentityAndLegacyFormat() {
+        RemoteChannel legacy = new RemoteChannel("peer", "client", "server", ChannelProtocolType.GRPC_V2, null);
+        String legacyId = "peer@client@server@GRPC_V2";
+        assertEquals(legacyId, RemoteChannel.decode(legacy.encode()).id().asLongText());
+        assertNull(RemoteChannel.decode(legacy.encode()).getSessionId());
+        assertNull(RemoteChannel.decode(legacy.encode()).getSessionKeyHash());
+        RemoteChannel empty = new RemoteChannel("peer", "client", "server", ChannelProtocolType.GRPC_V2, null, "", null);
+        assertNull(empty.getSessionId());
+        assertEquals(legacyId, empty.id().asLongText());
+
+        RemoteChannel channel = new RemoteChannel("peer", "client", "server", ChannelProtocolType.GRPC_V2,
+            "settings", "session-1", "instance-1", "session-hash");
+        RemoteChannel decoded = RemoteChannel.decode(channel.encode());
+        assertEquals("session-hash", decoded.getSessionKeyHash());
+        assertEquals(legacyId + "@session-1", decoded.id().asLongText());
+        assertEquals("instance-1", decoded.getInstanceId());
+        assertEquals("session-1", decoded.getSessionId());
+        assertEquals("settings", decoded.getChannelExtendAttribute());
+    }
+
+    @Test
     public void testEncodeAndDecode() {
         String remoteProxyIp = "11.193.0.1";
         String remoteAddress = "10.152.39.53:9768";

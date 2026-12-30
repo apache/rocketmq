@@ -20,6 +20,7 @@ package org.apache.rocketmq.controller;
 import org.apache.rocketmq.common.ControllerConfig;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.controller.processor.ControllerRequestProcessor;
+import org.apache.rocketmq.remoting.Configuration;
 import org.apache.rocketmq.remoting.netty.NettyClientConfig;
 import org.apache.rocketmq.remoting.netty.NettyServerConfig;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
@@ -32,6 +33,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 public class ControllerRequestProcessorTest {
 
@@ -40,6 +45,33 @@ public class ControllerRequestProcessorTest {
     @Before
     public void init() throws Exception {
         controllerRequestProcessor = new ControllerRequestProcessor(new ControllerManager(new ControllerConfig(), new NettyServerConfig(), new NettyClientConfig()));
+    }
+
+    @Test
+    public void testGetConfigFailsWithoutSnapshot() throws Exception {
+        ControllerManager manager = mock(ControllerManager.class);
+        when(manager.getControllerConfig()).thenReturn(new ControllerConfig());
+        Configuration configuration = mock(Configuration.class);
+        when(manager.getConfiguration()).thenReturn(configuration);
+        RemotingCommand response = new ControllerRequestProcessor(manager).processRequest(null,
+            RemotingCommand.createRequestCommand(RequestCode.GET_CONTROLLER_CONFIG, null));
+        assertThat(response.getCode()).isEqualTo(ResponseCode.SYSTEM_ERROR);
+        assertThat(response.getBody()).isNull();
+        verify(configuration, never()).getAllConfigsFormatString();
+    }
+
+    @Test
+    public void testGetConfigSanitizesResponse() throws Exception {
+        ControllerManager manager = new ControllerManager(new ControllerConfig(), new NettyServerConfig(), new NettyClientConfig());
+        Properties properties = new Properties();
+        properties.setProperty("metricsGrpcExporterHeader", "sensitive-test-value");
+        properties.setProperty("ordinarySetting", "public-test-value");
+        manager.getConfiguration().registerConfig(properties);
+        RemotingCommand response = new ControllerRequestProcessor(manager).processRequest(null,
+            RemotingCommand.createRequestCommand(RequestCode.GET_CONTROLLER_CONFIG, null));
+        assertThat(response.getCode()).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(new String(response.getBody(), StandardCharsets.UTF_8))
+            .contains("ordinarySetting=public-test-value").doesNotContain("metricsGrpcExporterHeader", "sensitive-test-value");
     }
 
     @Test

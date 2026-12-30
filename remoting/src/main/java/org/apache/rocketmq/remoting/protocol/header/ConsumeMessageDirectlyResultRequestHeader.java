@@ -39,7 +39,7 @@ public class ConsumeMessageDirectlyResultRequestHeader extends TopicRequestHeade
     private String msgId;
     @CFNullable
     private String brokerName;
-    @CFNullable
+    @CFNotNull
     @RocketMQResource(ResourceType.TOPIC)
     private String topic;
     @CFNullable

@@ -25,6 +25,8 @@ import java.util.Map.Entry;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.common.consumer.ConsumeFromWhere;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
@@ -104,12 +106,35 @@ public class ConsumerGroupInfo {
     }
 
     public boolean unregisterChannel(final ClientChannelInfo clientChannelInfo) {
+        if (clientChannelInfo.getRegistration() != null) {
+            return removeChannel(clientChannelInfo, null);
+        }
         ClientChannelInfo old = this.channelInfoTable.remove(clientChannelInfo.getChannel());
         if (old != null) {
             log.info("unregister a consumer[{}] from consumerGroupInfo {}", this.groupName, old.toString());
             return true;
         }
         return false;
+    }
+
+    boolean removeChannel(ClientChannelInfo expected, Long expiredTimeout) {
+        AtomicReference<ClientChannelInfo> removed = new AtomicReference<>();
+        channelInfoTable.computeIfPresent(expected.getChannel(), (channel, current) -> {
+            if (current.getRegistration() != expected.getRegistration()) {
+                return current;
+            }
+            if (expiredTimeout != null && (current != expected
+                || System.currentTimeMillis() - current.getLastUpdateTimestamp() <= expiredTimeout)) {
+                return current;
+            }
+            removed.set(current);
+            return null;
+        });
+        ClientChannelInfo old = removed.get();
+        if (expiredTimeout == null && old != null) {
+            log.info("unregister a consumer[{}] from consumerGroupInfo {}", this.groupName, old.toString());
+        }
+        return old != null;
     }
 
     public ClientChannelInfo doChannelCloseEvent(final String remoteAddr, final Channel channel) {
@@ -134,35 +159,33 @@ public class ConsumerGroupInfo {
      */
     public boolean updateChannel(final ClientChannelInfo infoNew, ConsumeType consumeType,
         MessageModel messageModel, ConsumeFromWhere consumeFromWhere) {
-        boolean updated = false;
+        AtomicBoolean updated = new AtomicBoolean();
         this.consumeType = consumeType;
         this.messageModel = messageModel;
         this.consumeFromWhere = consumeFromWhere;
 
-        ClientChannelInfo infoOld = this.channelInfoTable.get(infoNew.getChannel());
-        if (null == infoOld) {
-            ClientChannelInfo prev = this.channelInfoTable.put(infoNew.getChannel(), infoNew);
-            if (null == prev) {
-                log.info("new consumer connected, group: {} {} {} channel: {}", this.groupName, consumeType,
-                    messageModel, infoNew.toString());
-                updated = true;
-            }
-
-            infoOld = infoNew;
-        } else {
-            if (!infoOld.getClientId().equals(infoNew.getClientId())) {
+        channelInfoTable.compute(infoNew.getChannel(), (channel, infoOld) -> {
+            if (infoOld == null) {
+                updated.set(true);
+                infoOld = infoNew;
+            } else if (infoNew.getRegistration() != null && infoNew.getRegistration() != infoOld.getRegistration()) {
+                infoOld = infoNew;
+            } else if (!infoOld.getClientId().equals(infoNew.getClientId())) {
                 log.error(
                     "ConsumerGroupInfo: consumer channel exists in broker, but clientId is not the same one, "
                         + "group={}, old clientChannelInfo={}, new clientChannelInfo={}", groupName, infoOld.toString(),
                     infoNew.toString());
-                this.channelInfoTable.put(infoNew.getChannel(), infoNew);
+                infoOld = infoNew;
             }
+            this.lastUpdateTimestamp = System.currentTimeMillis();
+            infoOld.setLastUpdateTimestamp(this.lastUpdateTimestamp);
+            return infoOld;
+        });
+        if (updated.get()) {
+            log.info("new consumer connected, group: {} {} {} channel: {}", this.groupName, consumeType,
+                messageModel, infoNew.toString());
         }
-
-        this.lastUpdateTimestamp = System.currentTimeMillis();
-        infoOld.setLastUpdateTimestamp(this.lastUpdateTimestamp);
-
-        return updated;
+        return updated.get();
     }
 
     /**

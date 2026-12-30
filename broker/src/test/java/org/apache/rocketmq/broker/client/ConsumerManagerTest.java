@@ -37,6 +37,9 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -175,9 +178,71 @@ public class ConsumerManagerTest {
 
     @Test
     public void scanNotActiveChannelTest() {
+        register();
         clientChannelInfo.setLastUpdateTimestamp(System.currentTimeMillis() - brokerConfig.getChannelExpiredTimeout() * 2);
         consumerManager.scanNotActiveChannel();
         assertThat(consumerManager.getConsumerTable().size()).isEqualTo(0);
+        verify(channel).close();
+    }
+
+    @Test
+    public void scanKeepsRenewedConsumer() throws Exception {
+        Object registration = new Object();
+        assertScanKeepsRegistration(registration, registration);
+    }
+
+    @Test
+    public void scanKeepsReboundConsumer() throws Exception {
+        assertScanKeepsRegistration(new Object(), new Object());
+    }
+
+    @Test
+    public void scanKeepsRenewedRemotingConsumer() throws Exception {
+        assertScanKeepsRegistration(null, null);
+    }
+
+    private void assertScanKeepsRegistration(Object previous, Object current) throws Exception {
+        clientChannelInfo = spy(new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, VERSION, previous));
+        register();
+        clientChannelInfo.setLastUpdateTimestamp(0);
+        CountDownLatch observed = new CountDownLatch(1);
+        CountDownLatch renewed = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            long timestamp = (long) invocation.callRealMethod();
+            observed.countDown();
+            assertTrue(renewed.await(5, TimeUnit.SECONDS));
+            return timestamp;
+        }).when(clientChannelInfo).getLastUpdateTimestamp();
+        CompletableFuture<Void> scan = CompletableFuture.runAsync(consumerManager::scanNotActiveChannel);
+        ClientChannelInfo heartbeat = new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, VERSION, current);
+        try {
+            assertTrue(observed.await(5, TimeUnit.SECONDS));
+            consumerManager.registerConsumerWithoutSub(GROUP, heartbeat, CONSUME_PASSIVELY,
+                MessageModel.BROADCASTING, ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET, false);
+        } finally {
+            renewed.countDown();
+        }
+        scan.get(5, TimeUnit.SECONDS);
+        assertThat(consumerManager.findChannel(GROUP, channel)).isSameAs(previous == current ? clientChannelInfo : heartbeat);
+        verify(channel, never()).close();
+        verify(consumerManager, never()).callConsumerIdsChangeListener(eq(ConsumerGroupEvent.CLIENT_UNREGISTER),
+            eq(GROUP), any(), any());
+    }
+
+    @Test
+    public void scanKeepsRecreatedGroup() {
+        clientChannelInfo = spy(clientChannelInfo);
+        register();
+        ClientChannelInfo replacement = new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, VERSION, new Object());
+        doAnswer(invocation -> {
+            consumerManager.unregisterConsumer(GROUP, clientChannelInfo, false);
+            consumerManager.registerConsumerWithoutSub(GROUP, replacement, CONSUME_PASSIVELY,
+                MessageModel.BROADCASTING, ConsumeFromWhere.CONSUME_FROM_FIRST_OFFSET, false);
+            return 0L;
+        }).when(clientChannelInfo).getLastUpdateTimestamp();
+        consumerManager.scanNotActiveChannel();
+        assertThat(consumerManager.findChannel(GROUP, channel)).isSameAs(replacement);
+        verify(channel, never()).close();
     }
 
     @Test
@@ -207,6 +272,7 @@ public class ConsumerManagerTest {
         consumerManager.scanNotActiveChannel();
         assertEquals(1, clientUnregisterCount.get());
         assertThat(consumerManager.getConsumerTable().size()).isEqualTo(0);
+        verify(channel, never()).close();
     }
 
     @Test

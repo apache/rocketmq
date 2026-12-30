@@ -20,6 +20,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import java.lang.reflect.Field;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -52,6 +53,103 @@ public class ProducerManagerTest {
         brokerConfig = new BrokerConfig();
         producerManager = new ProducerManager(null, brokerConfig);
         clientInfo = new ClientChannelInfo(channel, "clientId", LanguageCode.JAVA, 0);
+    }
+
+    @Test
+    public void filteredSelectionChecksAllWritableCandidates() {
+        AtomicInteger checked = new AtomicInteger();
+        for (int i = 0; i < 5; i++) {
+            Channel candidate = mock(Channel.class);
+            when(candidate.isActive()).thenReturn(true);
+            when(candidate.isWritable()).thenReturn(true);
+            producerManager.registerProducer(group, new ClientChannelInfo(candidate, "client" + i, LanguageCode.JAVA, 0));
+        }
+        assertThat(producerManager.getAvailableChannel(group, candidate -> checked.incrementAndGet() == 5)).isNotNull();
+        assertThat(checked.get()).isEqualTo(5);
+        assertThat(producerManager.getAvailableChannel(group, candidate -> false)).isNull();
+        checked.set(0);
+        assertThat(producerManager.getAvailableChannel(group, candidate -> checked.incrementAndGet() > 0)).isNotNull();
+        assertThat(checked.get()).isEqualTo(1);
+    }
+
+    @Test
+    public void filteredSelectionPrefersWritableAndOnlyFallsBackToEligibleActiveChannels() {
+        Channel busy = mock(Channel.class);
+        when(busy.isActive()).thenReturn(true);
+        producerManager.registerProducer(group, new ClientChannelInfo(busy, "busy", LanguageCode.JAVA, 0));
+        when(channel.isActive()).thenReturn(true);
+        when(channel.isWritable()).thenReturn(true);
+        producerManager.registerProducer(group, clientInfo);
+
+        assertThat(producerManager.getAvailableChannel(group, candidate -> true)).isSameAs(channel);
+        assertThat(producerManager.getAvailableChannel(group, candidate -> candidate == busy)).isSameAs(busy);
+        assertThat(producerManager.getAvailableChannel(group, candidate -> false)).isNull();
+        when(busy.isActive()).thenReturn(false);
+        assertThat(producerManager.getAvailableChannel(group, candidate -> candidate == busy)).isNull();
+    }
+
+    @Test
+    public void producerRebindRefreshesReverseIndexButHeartbeatDoesNot() {
+        Channel other = mock(Channel.class);
+        ClientChannelInfo first = new ClientChannelInfo(channel, "id", LanguageCode.JAVA, 0, new Object());
+        ClientChannelInfo second = new ClientChannelInfo(other, "id", LanguageCode.JAVA, 0, new Object());
+        producerManager.registerProducer(group, first);
+        producerManager.registerProducer(group, second);
+        producerManager.registerProducer(group, first);
+        assertThat(producerManager.findChannel("id")).isSameAs(other);
+        ClientChannelInfo rebound = new ClientChannelInfo(channel, "id", LanguageCode.JAVA, 0, new Object());
+        producerManager.registerProducer(group, rebound);
+        assertThat(producerManager.findChannel("id")).isSameAs(channel);
+        producerManager.unregisterProducer(group, second);
+        producerManager.unregisterProducer(group, first);
+        assertThat(producerManager.findChannel("id")).isSameAs(channel);
+    }
+
+    @Test
+    public void staleUnregisterDoesNotRemoveReboundProducer() {
+        ClientChannelInfo first = new ClientChannelInfo(channel, "id", LanguageCode.JAVA, 0, new Object());
+        ClientChannelInfo second = new ClientChannelInfo(channel, "id", LanguageCode.JAVA, 0, new Object());
+        producerManager.registerProducer(group, first);
+        producerManager.registerProducer(group, second);
+        producerManager.unregisterProducer(group, first);
+        producerManager.unregisterProducer(group, new ClientChannelInfo(channel, "id", LanguageCode.JAVA, 0));
+        assertThat(producerManager.getGroupChannelTable().get(group).get(channel)).isSameAs(second);
+        assertThat(producerManager.findChannel("id")).isSameAs(channel);
+        producerManager.unregisterProducer(group, second);
+        assertThat(producerManager.findChannel("id")).isNull();
+    }
+
+    @Test
+    public void unregisterAndClosePreserveNewChannelWithSameClientId() {
+        Channel replacement = mock(Channel.class);
+        ClientChannelInfo newInfo = new ClientChannelInfo(replacement, clientInfo.getClientId(), LanguageCode.JAVA, 0);
+        for (boolean close : new boolean[] {false, true}) {
+            producerManager.registerProducer(group, clientInfo);
+            producerManager.registerProducer(group, newInfo);
+            if (close) {
+                producerManager.doChannelCloseEvent("127.0.0.1", channel);
+            } else {
+                producerManager.unregisterProducer(group, clientInfo);
+            }
+            assertThat(producerManager.findChannel("clientId")).isSameAs(replacement);
+            producerManager.unregisterProducer(group, newInfo);
+        }
+    }
+
+    @Test
+    public void scanKeepsRecreatedProducerGroup() {
+        ClientChannelInfo old = Mockito.spy(clientInfo);
+        producerManager.registerProducer(group, old);
+        ClientChannelInfo replacement = new ClientChannelInfo(channel, "clientId", LanguageCode.JAVA, 0, new Object());
+        Mockito.doAnswer(invocation -> {
+            producerManager.unregisterProducer(group, old);
+            producerManager.registerProducer(group, replacement);
+            return 0L;
+        }).when(old).getLastUpdateTimestamp();
+        producerManager.scanNotActiveChannel();
+        assertThat(producerManager.getGroupChannelTable().get(group).get(channel)).isSameAs(replacement);
+        assertThat(producerManager.findChannel("clientId")).isSameAs(channel);
+        Mockito.verify(channel, Mockito.never()).close();
     }
 
     @Test

@@ -24,6 +24,7 @@ public class ClientChannelInfo {
     private final String clientId;
     private final LanguageCode language;
     private final int version;
+    private final transient Object registration;
     private volatile long lastUpdateTimestamp = System.currentTimeMillis();
 
     public ClientChannelInfo(Channel channel) {
@@ -31,10 +32,19 @@ public class ClientChannelInfo {
     }
 
     public ClientChannelInfo(Channel channel, String clientId, LanguageCode language, int version) {
+        this(channel, clientId, language, version, null);
+    }
+
+    public ClientChannelInfo(Channel channel, String clientId, LanguageCode language, int version, Object registration) {
+        this.registration = registration;
         this.channel = channel;
         this.clientId = clientId;
         this.language = language;
         this.version = version;
+    }
+
+    public Object getRegistration() {
+        return registration;
     }
 
     public Channel getChannel() {

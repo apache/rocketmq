@@ -23,6 +23,7 @@ import org.apache.rocketmq.auth.authentication.context.AuthenticationContext;
 import org.apache.rocketmq.auth.authentication.exception.AuthenticationException;
 import org.apache.rocketmq.auth.authentication.factory.AuthenticationFactory;
 import org.apache.rocketmq.auth.config.AuthConfig;
+import org.apache.rocketmq.broker.transaction.TransactionCheckChannel;
 import org.apache.rocketmq.common.AbortProcessException;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
@@ -49,6 +50,7 @@ public class AuthenticationPipeline implements RequestPipeline {
         try {
             AuthenticationContext authenticationContext = newContext(ctx, request);
             evaluator.evaluate(authenticationContext);
+            TransactionCheckChannel.recordPrincipal(ctx.channel(), authConfig, authenticationContext);
         } catch (AuthenticationException ex) {
             throw new AbortProcessException(ResponseCode.NO_PERMISSION, ex.getMessage());
         } catch (Throwable ex) {

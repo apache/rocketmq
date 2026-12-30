@@ -19,6 +19,7 @@ package org.apache.rocketmq.proxy.service.lite;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import org.apache.rocketmq.client.impl.mqclient.MQClientAPIFactory;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.common.lite.LiteSubscriptionDTO;
@@ -42,19 +43,22 @@ public class LiteSubscriptionService {
 
     public CompletableFuture<Void> syncLiteSubscription(ProxyContext ctx,
         LiteSubscriptionDTO liteSubscriptionDTO, long timeoutMillis) {
-        final String topic = liteSubscriptionDTO.getTopic();
-        List<AddressableMessageQueue> readQueues;
+        Supplier<CompletableFuture<Void>> send;
         try {
-            MessageQueueView messageQueueView = topicRouteService.getAllMessageQueueView(ctx, topic);
-            // Send subscriptions to all readable brokers.
-            readQueues = messageQueueView.getReadSelector().getBrokerActingQueues();
+            send = prepareSyncLiteSubscription(ctx, liteSubscriptionDTO, timeoutMillis);
         } catch (Exception e) {
             CompletableFuture<Void> future = new CompletableFuture<>();
             future.completeExceptionally(e);
             return future;
         }
+        return send.get();
+    }
 
-        return CompletableFuture.allOf(
+    public Supplier<CompletableFuture<Void>> prepareSyncLiteSubscription(ProxyContext ctx,
+        LiteSubscriptionDTO liteSubscriptionDTO, long timeoutMillis) throws Exception {
+        MessageQueueView view = topicRouteService.getAllMessageQueueView(ctx, liteSubscriptionDTO.getTopic());
+        List<AddressableMessageQueue> readQueues = view.getReadSelector().getBrokerActingQueues();
+        return () -> CompletableFuture.allOf(
             readQueues
                 .stream()
                 .map(writeQ ->

@@ -51,6 +51,8 @@ import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
 import org.apache.rocketmq.proxy.grpc.v2.client.ClientActivity;
 import org.apache.rocketmq.proxy.grpc.v2.common.GrpcClientSettingsManager;
+import org.apache.rocketmq.proxy.grpc.v2.common.ResponseBuilder;
+import org.apache.rocketmq.proxy.grpc.v2.common.ResponseWriter;
 import org.apache.rocketmq.proxy.grpc.v2.consumer.AckMessageActivity;
 import org.apache.rocketmq.proxy.grpc.v2.consumer.ChangeInvisibleDurationActivity;
 import org.apache.rocketmq.proxy.grpc.v2.consumer.ReceiveMessageActivity;
@@ -129,6 +131,13 @@ public class DefaultGrpcMessagingActivity extends AbstractStartAndShutdown imple
     @Override
     public void receiveMessage(ProxyContext ctx, ReceiveMessageRequest request,
         StreamObserver<ReceiveMessageResponse> responseObserver) {
+        try {
+            clientActivity.prepareReceive(ctx, request);
+        } catch (Throwable t) {
+            ResponseWriter.getInstance().write(responseObserver, ReceiveMessageResponse.newBuilder()
+                .setStatus(ResponseBuilder.getInstance().buildStatus(t)).build());
+            return;
+        }
         this.receiveMessageActivity.receiveMessage(ctx, request, responseObserver);
     }
 

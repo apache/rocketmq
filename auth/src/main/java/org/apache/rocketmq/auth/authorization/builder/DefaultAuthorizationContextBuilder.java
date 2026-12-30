@@ -56,6 +56,7 @@ import org.apache.rocketmq.auth.authorization.context.DefaultAuthorizationContex
 import org.apache.rocketmq.auth.authorization.exception.AuthorizationException;
 import org.apache.rocketmq.auth.authorization.model.Resource;
 import org.apache.rocketmq.auth.config.AuthConfig;
+import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.action.Action;
@@ -251,8 +252,8 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, topic, Action.PUB, sourceIp));
                     break;
                 case RequestCode.END_TRANSACTION:
-                    if (StringUtils.isNotBlank(fields.get(TOPIC))) {
-                        topic = Resource.ofTopic(fields.get(TOPIC));
+                    if (authConfig.requiresTransactionTopic() || StringUtils.isNotBlank(fields.get(TOPIC))) {
+                        topic = Resource.ofTopic(requireResource(fields.get(TOPIC), "topic"));
                         result.add(DefaultAuthorizationContext.of(subject, topic, Action.PUB, sourceIp));
                     }
                     break;
@@ -263,8 +264,31 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, viewResource, Action.GET, sourceIp));
                     break;
                 case RequestCode.CONSUMER_SEND_MSG_BACK:
-                    group = Resource.ofGroup(requireResource(fields.get(GROUP), "consumer group"));
+                    String sendBackGroup = requireResource(fields.get(GROUP), "consumer group");
+                    String originTopic = requireResource(fields.get("originTopic"), "origin topic");
+                    result.add(DefaultAuthorizationContext.of(subject, Resource.ofGroup(sendBackGroup), Action.SUB, sourceIp));
+                    if (NamespaceUtil.isRetryTopic(originTopic)) {
+                        if (originTopic.equals(MixAll.getRetryTopic(sendBackGroup))) {
+                            break;
+                        }
+                        originTopic = KeyBuilder.parsePopRetryTopic(originTopic, sendBackGroup);
+                        if (originTopic == null) {
+                            throw new AuthorizationException("retry topic does not match consumer group.");
+                        }
+                    }
+                    result.add(DefaultAuthorizationContext.of(subject, Resource.ofTopic(originTopic), Action.SUB, sourceIp));
+                    break;
+                case RequestCode.CONSUME_MESSAGE_DIRECTLY:
+                    group = Resource.ofGroup(requireResource(fields.get(CONSUMER_GROUP), "consumer group"));
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
+                    result.add(DefaultAuthorizationContext.of(subject, topicResource(fields.get(TOPIC)), Action.SUB, sourceIp));
+                    break;
+                case RequestCode.CLONE_GROUP_OFFSET:
+                    Resource srcGroup = Resource.ofGroup(requireResource(fields.get("srcGroup"), "source group"));
+                    Resource destGroup = Resource.ofGroup(requireResource(fields.get("destGroup"), "destination group"));
+                    result.add(DefaultAuthorizationContext.of(subject, srcGroup, Action.GET, sourceIp));
+                    result.add(DefaultAuthorizationContext.of(subject, destGroup, Action.UPDATE, sourceIp));
+                    result.add(DefaultAuthorizationContext.of(subject, topicResource(fields.get(TOPIC)), Action.UPDATE, sourceIp));
                     break;
                 case RequestCode.PULL_MESSAGE:
                 case RequestCode.LITE_PULL_MESSAGE:
@@ -636,6 +660,11 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
             throw new AuthorizationException(bodyName + " is null.");
         }
         return new String(command.getBody(), StandardCharsets.UTF_8);
+    }
+
+    private static Resource topicResource(String topic) {
+        requireResource(topic, "topic");
+        return NamespaceUtil.isRetryTopic(topic) ? Resource.ofGroup(topic) : Resource.ofTopic(topic);
     }
 
     private static String requireResource(String resource, String resourceName) {

@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.acl.common.AclClientRPCHook;
@@ -285,6 +286,12 @@ public class DefaultMessagingProcessor extends AbstractStartAndShutdown implemen
     }
 
     @Override
+    public Supplier<CompletableFuture<Void>> prepareLiteSubscriptionRemoval(ProxyContext ctx,
+        LiteSubscriptionDTO subscription, long timeoutMillis) throws Exception {
+        return clientProcessor.prepareLiteSubscriptionRemoval(ctx, subscription, timeoutMillis);
+    }
+
+    @Override
     public CompletableFuture<Void> syncLiteSubscription(ProxyContext ctx,
         LiteSubscriptionDTO liteSubscriptionDTO, long timeoutMillis) {
         return this.clientProcessor.syncLiteSubscription(ctx, liteSubscriptionDTO, timeoutMillis);
@@ -336,6 +343,14 @@ public class DefaultMessagingProcessor extends AbstractStartAndShutdown implemen
     @Override
     public void registerProducerListener(ProducerChangeListener producerChangeListener) {
         this.clientProcessor.registerProducerChangeListener(producerChangeListener);
+    }
+
+    @Override
+    public Consumer<ClientChannelInfo> prepareConsumerRegistration(ProxyContext ctx, String consumerGroup,
+        ConsumeType consumeType, MessageModel messageModel, ConsumeFromWhere consumeFromWhere,
+        Set<SubscriptionData> subList, boolean updateSubscription) {
+        return clientProcessor.prepareConsumerRegistration(ctx, consumerGroup, consumeType, messageModel,
+            consumeFromWhere, subList, updateSubscription);
     }
 
     @Override

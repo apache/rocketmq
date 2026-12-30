@@ -26,6 +26,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class AuthConfigTest {
 
     @Test
+    public void transactionAuthorizationRequiresTheCorrespondingGates() {
+        AuthConfig config = new AuthConfig();
+        assertThat(config.isStrictTransactionAuthorizationEnabled()).isTrue();
+        for (boolean strict : new boolean[] {false, true}) {
+            config.setStrictTransactionAuthorizationEnabled(strict);
+            for (boolean authn : new boolean[] {false, true}) {
+                config.setAuthenticationEnabled(authn);
+                for (boolean authz : new boolean[] {false, true}) {
+                    config.setAuthorizationEnabled(authz);
+                    assertThat(config.requiresTransactionTopic()).isEqualTo(strict && authz);
+                    assertThat(config.requiresTransactionCheckAuthorization()).isEqualTo(strict && authn && authz);
+                }
+            }
+        }
+    }
+
+    @Test
     public void authenticationRequiredTracksEnabledStateAndWhitelistUpdates() {
         AuthConfig authConfig = new AuthConfig();
 

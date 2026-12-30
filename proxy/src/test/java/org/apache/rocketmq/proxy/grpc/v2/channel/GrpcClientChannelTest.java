@@ -17,6 +17,7 @@
 
 package org.apache.rocketmq.proxy.grpc.v2.channel;
 
+import apache.rocketmq.v2.ClientType;
 import apache.rocketmq.v2.Publishing;
 import apache.rocketmq.v2.Resource;
 import apache.rocketmq.v2.Settings;
@@ -24,6 +25,7 @@ import apache.rocketmq.v2.TelemetryCommand;
 import io.grpc.stub.StreamObserver;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.config.InitConfigTest;
@@ -50,9 +52,11 @@ import org.mockito.junit.MockitoJUnitRunner;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -77,6 +81,80 @@ public class GrpcClientChannelTest extends InitConfigTest {
         this.grpcClientChannel = new GrpcClientChannel(proxyRelayService, grpcClientSettingsManager, grpcChannelManager,
             ProxyContext.create().setRemoteAddress("10.152.39.53:9768").setLocalAddress("11.193.0.1:1210"),
             this.clientId);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void clearObserverOnlyForCurrentBinding() {
+        StreamObserver<TelemetryCommand> first = mock(StreamObserver.class);
+        StreamObserver<TelemetryCommand> second = mock(StreamObserver.class);
+        grpcClientChannel.setClientObserver(first, "a", null, new Object());
+        grpcClientChannel.setClientObserver(second, "b", null, new Object());
+        Object binding = grpcClientChannel.transactionCheckBinding();
+
+        grpcClientChannel.clearClientObserver(first);
+        assertFalse(grpcClientChannel.tryClearClientObserver(first));
+        assertSame(binding, grpcClientChannel.transactionCheckBinding());
+        assertEquals("b", grpcClientChannel.transactionCheckPrincipal());
+        assertTrue(grpcClientChannel.tryClearClientObserver(second));
+        assertFalse(grpcClientChannel.tryClearClientObserver(second));
+        assertNull(grpcClientChannel.transactionCheckBinding());
+        assertFalse(grpcClientChannel.isActive());
+    }
+
+    @Test
+    public void sessionHashFollowsAuthenticatedChannelIdentity() {
+        ProxyContext ctx = ProxyContext.create().setClientID(clientId)
+            .setRemoteAddress("127.0.0.1:9768").setLocalAddress("127.0.0.1:1210");
+        ctx.bindGrpcSession(null);
+        GrpcClientChannel anonymous = new GrpcClientChannel(proxyRelayService, grpcClientSettingsManager,
+            grpcChannelManager, ctx, clientId);
+        assertNull(anonymous.toRemoteChannel().getSessionKeyHash());
+        ctx.bindGrpcSession("user");
+        String key = ctx.getSessionKey();
+        GrpcClientChannel channel = new GrpcClientChannel(proxyRelayService, grpcClientSettingsManager,
+            grpcChannelManager, ctx, clientId);
+        ctx.bindGrpcSession("another");
+        assertEquals(key, channel.getSessionKey());
+        assertEquals(GrpcClientChannel.sessionKeyHash(key), channel.toRemoteChannel().getSessionKeyHash());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void localConsumerDoesNotBindObserverAndCanBeReplacedByTelemetry() {
+        GrpcClientChannel.LocalConsumerRegistration local = new GrpcClientChannel.LocalConsumerRegistration(
+            "group", ClientType.PUSH_CONSUMER, "local");
+        grpcClientChannel.registerLocalConsumer(local);
+        assertSame(local, grpcClientChannel.getRegistration());
+        assertFalse(grpcClientChannel.isOpen());
+        assertNull(grpcClientChannel.transactionCheckBinding());
+        Object registration = new Object();
+        grpcClientChannel.setClientObserver(mock(StreamObserver.class), "user", null, registration);
+        assertTrue(grpcClientChannel.isOpen());
+        assertSame(registration, grpcClientChannel.getRegistration());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void writeFailureCallsProtectedClearObserver() {
+        AtomicReference<StreamObserver<TelemetryCommand>> cleared = new AtomicReference<>();
+        GrpcClientChannel channel = new GrpcClientChannel(proxyRelayService, grpcClientSettingsManager,
+            grpcChannelManager, ProxyContext.create().setRemoteAddress("127.0.0.1:9768")
+                .setLocalAddress("127.0.0.1:1210"), clientId) {
+            @Override
+            protected void clearClientObserver(StreamObserver<TelemetryCommand> observer) {
+                cleared.set(observer);
+                super.clearClientObserver(observer);
+            }
+        };
+        StreamObserver<TelemetryCommand> observer = mock(StreamObserver.class);
+        channel.setClientObserver(observer);
+        doThrow(new IllegalStateException("closed")).when(observer).onNext(any());
+
+        channel.writeTelemetryCommand(TelemetryCommand.getDefaultInstance());
+
+        assertSame(observer, cleared.get());
+        assertFalse(channel.isActive());
     }
 
     @Test

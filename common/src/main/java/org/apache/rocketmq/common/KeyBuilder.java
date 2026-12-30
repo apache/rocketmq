@@ -41,6 +41,18 @@ public class KeyBuilder {
         return MixAll.RETRY_GROUP_TOPIC_PREFIX + cid + POP_RETRY_SEPARATOR_V1 + topic;
     }
 
+    public static String parsePopRetryTopic(String retryTopic, String cid) {
+        if (UtilAll.isBlank(retryTopic) || UtilAll.isBlank(cid)) {
+            return null;
+        }
+        String prefix = buildPopRetryTopic("", cid, isPopRetryTopicV2(retryTopic));
+        if (!retryTopic.startsWith(prefix)) {
+            return null;
+        }
+        String topic = retryTopic.substring(prefix.length());
+        return UtilAll.isBlank(topic) ? null : topic;
+    }
+
     public static String parseNormalTopic(String topic, String cid) {
         if (topic.startsWith(MixAll.RETRY_GROUP_TOPIC_PREFIX)) {
             if (topic.startsWith(MixAll.RETRY_GROUP_TOPIC_PREFIX + cid + POP_RETRY_SEPARATOR_V2)) {

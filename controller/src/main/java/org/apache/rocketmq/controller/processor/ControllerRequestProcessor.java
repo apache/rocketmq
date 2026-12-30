@@ -308,8 +308,14 @@ public class ControllerRequestProcessor implements NettyRequestProcessor {
     private RemotingCommand handleGetControllerConfig(ChannelHandlerContext ctx, RemotingCommand request) {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
 
-        String content = this.controllerManager.getConfiguration().getAllConfigsFormatString();
-        if (content != null && content.length() > 0) {
+        String content = this.controllerManager.getConfiguration().getSanitizedConfigsFormatString();
+        if (content == null) {
+            log.error("Failed to sanitize controller config");
+            response.setCode(ResponseCode.SYSTEM_ERROR);
+            response.setRemark("Failed to sanitize config");
+            return response;
+        }
+        if (content.length() > 0) {
             try {
                 content = MixAll.adjustConfigForPlatform(content);
                 response.setBody(content.getBytes(MixAll.DEFAULT_CHARSET));

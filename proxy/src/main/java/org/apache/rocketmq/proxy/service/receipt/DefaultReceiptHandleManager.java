@@ -27,6 +27,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
 import org.apache.rocketmq.broker.client.ConsumerGroupEvent;
 import org.apache.rocketmq.broker.client.ConsumerIdsChangeListener;
@@ -56,6 +57,8 @@ import org.apache.rocketmq.proxy.common.RenewStrategyPolicy;
 import org.apache.rocketmq.proxy.common.channel.ChannelHelper;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.config.ProxyConfig;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
 import org.apache.rocketmq.proxy.service.metadata.MetadataService;
 import org.apache.rocketmq.remoting.protocol.subscription.RetryPolicy;
 import org.apache.rocketmq.remoting.protocol.subscription.SubscriptionGroupConfig;
@@ -104,7 +107,10 @@ public class DefaultReceiptHandleManager extends AbstractStartAndShutdown implem
                             // if the channel sync from other proxy is expired, not to clear data of connect to current proxy
                             return;
                         }
-                        clearGroup(new ReceiptHandleGroupKey(clientChannelInfo.getChannel(), group));
+                        ReceiptHandleGroupKey key = new ReceiptHandleGroupKey(clientChannelInfo.getChannel(), group);
+                        if (!clearGroupIfCurrent(key, channel -> channel.getRegistration() == clientChannelInfo.getRegistration())) {
+                            return;
+                        }
                         log.info("clear handle of this client when client unregister. group:{}, clientChannelInfo:{}", group, clientChannelInfo);
                     }
                 }
@@ -160,8 +166,7 @@ public class DefaultReceiptHandleManager extends AbstractStartAndShutdown implem
             ProxyConfig proxyConfig = ConfigurationManager.getProxyConfig();
             for (Map.Entry<ReceiptHandleGroupKey, ReceiptHandleGroup> entry : receiptHandleGroupMap.entrySet()) {
                 ReceiptHandleGroupKey key = entry.getKey();
-                if (clientIsOffline(key)) {
-                    clearGroup(key);
+                if (clientIsOffline(key) && clearGroupIfCurrent(key, channel -> clientIsOffline(key))) {
                     continue;
                 }
 
@@ -181,6 +186,21 @@ public class DefaultReceiptHandleManager extends AbstractStartAndShutdown implem
         }
 
         log.debug("scan for renewal done. cost:{}ms", stopwatch.elapsed().toMillis());
+    }
+
+    private boolean clearGroupIfCurrent(ReceiptHandleGroupKey key, Predicate<GrpcClientChannel> grpcCondition) {
+        if (key.getChannel() instanceof GrpcClientChannel) {
+            GrpcClientChannel channel = (GrpcClientChannel) key.getChannel();
+            synchronized (GrpcChannelManager.sessionLock(channel.getSessionKey())) {
+                if (!grpcCondition.test(channel)) {
+                    return false;
+                }
+                clearGroup(key);
+            }
+        } else {
+            clearGroup(key);
+        }
+        return true;
     }
 
     protected void renewMessage(ProxyContext context, ReceiptHandleGroupKey key, ReceiptHandleGroup group, String msgID, String handleStr) {

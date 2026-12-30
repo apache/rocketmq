@@ -29,7 +29,9 @@ import org.apache.rocketmq.client.consumer.AckResult;
 import org.apache.rocketmq.client.consumer.AckStatus;
 import org.apache.rocketmq.common.consumer.ReceiptHandle;
 import org.apache.rocketmq.proxy.common.MessageReceiptHandle;
+import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.grpc.v2.BaseActivityTest;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
 import org.apache.rocketmq.proxy.grpc.v2.common.GrpcProxyException;
 import org.junit.Before;
 import org.junit.Test;
@@ -40,6 +42,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class ChangeInvisibleDurationActivityTest extends BaseActivityTest {
@@ -56,15 +60,51 @@ public class ChangeInvisibleDurationActivityTest extends BaseActivityTest {
     }
 
     @Test
+    public void missingChannelStopsInvisibleTimeChange() throws Exception {
+        assertMissingChannel(createContext());
+    }
+
+    @Test
+    public void sameClientIdUnderAnotherPrincipalCannotSupplyChannel() throws Exception {
+        ProxyContext other = createContext();
+        other.bindGrpcSession("other");
+        grpcChannelManager.createChannel(other, CLIENT_ID);
+        ProxyContext ctx = createContext();
+        ctx.bindGrpcSession("current");
+        assertMissingChannel(ctx);
+    }
+
+    private void assertMissingChannel(ProxyContext ctx) throws Exception {
+        ChangeInvisibleDurationRequest request = ChangeInvisibleDurationRequest.newBuilder()
+            .setInvisibleDuration(Durations.fromSeconds(3))
+            .setTopic(Resource.newBuilder().setName(TOPIC))
+            .setGroup(Resource.newBuilder().setName(CONSUMER_GROUP))
+            .setMessageId("msgId")
+            .setReceiptHandle(buildReceiptHandle(TOPIC, System.currentTimeMillis(), 3000))
+            .build();
+        CompletableFuture<ChangeInvisibleDurationResponse> response =
+            changeInvisibleDurationActivity.changeInvisibleDuration(ctx, request);
+        verify(messagingProcessor, never()).removeReceiptHandle(any(), any(), any(), any(), any());
+        verify(messagingProcessor, never()).changeInvisibleTime(any(), any(), any(), any(), any(),
+            anyLong(), any(), anyLong(), anyBoolean());
+        assertEquals(Code.INTERNAL_SERVER_ERROR, response.get().getStatus().getCode());
+    }
+
+    @Test
     public void testChangeInvisibleDurationActivity() throws Throwable {
+        ProxyContext ctx = createContext();
+        ctx.bindGrpcSession("current");
+        GrpcClientChannel channel = grpcChannelManager.createChannel(ctx, CLIENT_ID);
         String newHandle = "newHandle";
+        String requestHandle = buildReceiptHandle(TOPIC, System.currentTimeMillis(), 3000);
+        ArgumentCaptor<ReceiptHandle> receiptHandleCaptor = ArgumentCaptor.forClass(ReceiptHandle.class);
         ArgumentCaptor<Long> invisibleTimeArgumentCaptor = ArgumentCaptor.forClass(Long.class);
         AckResult ackResult = new AckResult();
         ackResult.setExtraInfo(newHandle);
         ackResult.setStatus(AckStatus.OK);
         when(this.messagingProcessor.changeInvisibleTime(
             any(),
-            any(),
+            receiptHandleCaptor.capture(),
             anyString(),
             anyString(),
             anyString(),
@@ -75,23 +115,26 @@ public class ChangeInvisibleDurationActivityTest extends BaseActivityTest {
         )).thenReturn(CompletableFuture.completedFuture(ackResult));
 
         ChangeInvisibleDurationResponse response = this.changeInvisibleDurationActivity.changeInvisibleDuration(
-            createContext(),
+            ctx,
             ChangeInvisibleDurationRequest.newBuilder()
                 .setInvisibleDuration(Durations.fromSeconds(3))
                 .setTopic(Resource.newBuilder().setName(TOPIC).build())
                 .setGroup(Resource.newBuilder().setName(CONSUMER_GROUP).build())
                 .setMessageId("msgId")
-                .setReceiptHandle(buildReceiptHandle(TOPIC, System.currentTimeMillis(), 3000))
+                .setReceiptHandle(requestHandle)
                 .build()
         ).get();
 
         assertEquals(Code.OK, response.getStatus().getCode());
+        verify(messagingProcessor).removeReceiptHandle(ctx, channel, CONSUMER_GROUP, "msgId", requestHandle);
+        assertEquals(requestHandle, receiptHandleCaptor.getValue().getReceiptHandle());
         assertEquals(TimeUnit.SECONDS.toMillis(3), invisibleTimeArgumentCaptor.getValue().longValue());
         assertEquals(newHandle, response.getReceiptHandle());
     }
 
     @Test
     public void testChangeInvisibleDurationActivityWhenHasMappingHandle() throws Throwable {
+        grpcChannelManager.createChannel(createContext(), CLIENT_ID);
         String newHandle = "newHandle";
         ArgumentCaptor<Long> invisibleTimeArgumentCaptor = ArgumentCaptor.forClass(Long.class);
         AckResult ackResult = new AckResult();
@@ -133,6 +176,7 @@ public class ChangeInvisibleDurationActivityTest extends BaseActivityTest {
 
     @Test
     public void testChangeInvisibleDurationActivityFailed() throws Throwable {
+        grpcChannelManager.createChannel(createContext(), CLIENT_ID);
         ArgumentCaptor<Long> invisibleTimeArgumentCaptor = ArgumentCaptor.forClass(Long.class);
         AckResult ackResult = new AckResult();
         ackResult.setStatus(AckStatus.NO_EXIST);

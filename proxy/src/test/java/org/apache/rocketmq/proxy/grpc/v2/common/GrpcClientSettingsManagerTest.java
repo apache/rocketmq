@@ -28,16 +28,22 @@ import apache.rocketmq.v2.Subscription;
 import apache.rocketmq.v2.SubscriptionEntry;
 import com.google.protobuf.util.Durations;
 import java.util.concurrent.CompletableFuture;
+import org.apache.rocketmq.broker.client.ClientChannelInfo;
+import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.common.lite.LiteSubscriptionDTO;
 import org.apache.rocketmq.proxy.common.ContextVariable;
 import org.apache.rocketmq.proxy.common.ProxyContext;
+import org.apache.rocketmq.proxy.common.ReceiptHandleGroupKey;
 import org.apache.rocketmq.proxy.grpc.v2.BaseActivityTest;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
+import org.apache.rocketmq.remoting.protocol.LanguageCode;
 import org.apache.rocketmq.remoting.protocol.subscription.CustomizedRetryPolicy;
 import org.apache.rocketmq.remoting.protocol.subscription.ExponentialRetryPolicy;
 import org.apache.rocketmq.remoting.protocol.subscription.GroupRetryPolicyType;
 import org.apache.rocketmq.remoting.protocol.subscription.SubscriptionGroupConfig;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
@@ -45,6 +51,7 @@ import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -54,13 +61,45 @@ import static org.mockito.Mockito.when;
 
 public class GrpcClientSettingsManagerTest extends BaseActivityTest {
 
-    private final ProxyContext ctx = ProxyContext.create();
     private final String clientId = "testClientId";
+    private final ProxyContext ctx = ProxyContext.create().setClientID(clientId);
 
     @Before
     public void before() throws Throwable {
         super.before();
         grpcClientSettingsManager = spy(new GrpcClientSettingsManager(messagingProcessor));
+    }
+
+    @Test
+    public void cleanOnlyTheDisconnectedSessionAcrossScans() {
+        grpcClientSettingsManager.setChannelManager(grpcChannelManager);
+        ProxyContext a = createContext();
+        ProxyContext b = createContext();
+        a.bindGrpcSession("a");
+        b.bindGrpcSession("b");
+        GrpcClientChannel first = grpcChannelManager.createChannel(a, CLIENT_ID);
+        GrpcClientChannel second = grpcChannelManager.createChannel(b, CLIENT_ID);
+        ConsumerGroupInfo group = new ConsumerGroupInfo("group");
+        when(messagingProcessor.getConsumerGroupInfo(any(), anyString())).thenReturn(group);
+        for (GrpcClientChannel channel : new GrpcClientChannel[] {first, second}) {
+            group.getChannelInfoTable().put(channel, new ClientChannelInfo(channel, CLIENT_ID, LanguageCode.JAVA, 1));
+        }
+        assertNotEquals(new ReceiptHandleGroupKey(first, "group"), new ReceiptHandleGroupKey(second, "group"));
+        Settings settings = Settings.newBuilder().setClientType(ClientType.PUSH_CONSUMER)
+            .setSubscription(Subscription.newBuilder().setGroup(Resource.newBuilder().setName("group"))).build();
+        grpcClientSettingsManager.updateClientSettings(a, a.getSessionKey(), settings);
+        grpcClientSettingsManager.updateClientSettings(b, b.getSessionKey(), settings);
+        grpcClientSettingsManager.onWaitEnd();
+        grpcClientSettingsManager.onWaitEnd();
+        assertEquals(ClientType.PUSH_CONSUMER, grpcClientSettingsManager.getClientSettings(a).getClientType());
+        assertEquals(ClientType.PUSH_CONSUMER, grpcClientSettingsManager.getClientSettings(b).getClientType());
+        group.getChannelInfoTable().remove(first);
+        grpcClientSettingsManager.onWaitEnd();
+        assertNull(grpcClientSettingsManager.getClientSettings(a));
+        assertEquals(ClientType.PUSH_CONSUMER, grpcClientSettingsManager.getClientSettings(b).getClientType());
+        grpcChannelManager.removeChannel(b.getSessionKey());
+        grpcClientSettingsManager.onWaitEnd();
+        assertNull(grpcClientSettingsManager.getClientSettings(b));
     }
 
     @Test
@@ -122,6 +161,30 @@ public class GrpcClientSettingsManagerTest extends BaseActivityTest {
 
         assertNull(this.grpcClientSettingsManager.getClientSettings(context));
         assertNull(this.grpcClientSettingsManager.removeAndGetClientSettings(context));
+    }
+
+    @Test
+    public void offlineLiteUsesSessionForLookupAndClientIdForRemoval() {
+        ProxyContext first = createContext();
+        ProxyContext second = createContext();
+        first.bindGrpcSession("a");
+        second.bindGrpcSession("b");
+        Settings settings = Settings.newBuilder().setClientType(ClientType.LITE_PUSH_CONSUMER)
+            .setSubscription(Subscription.newBuilder().setGroup(Resource.newBuilder().setName("group"))
+                .addSubscriptions(SubscriptionEntry.newBuilder().setTopic(Resource.newBuilder().setName("topic"))))
+            .build();
+        grpcClientSettingsManager.storeClientSettings(first.getSessionKey(), settings);
+        when(messagingProcessor.syncLiteSubscription(any(), any(), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(null));
+
+        grpcClientSettingsManager.offlineClientLiteSubscription(second, CLIENT_ID, null);
+        verify(messagingProcessor, never()).syncLiteSubscription(any(), any(), anyLong());
+        grpcClientSettingsManager.offlineClientLiteSubscription(first, CLIENT_ID, null);
+        ArgumentCaptor<LiteSubscriptionDTO> removal = ArgumentCaptor.forClass(LiteSubscriptionDTO.class);
+        verify(messagingProcessor).syncLiteSubscription(eq(first), removal.capture(), anyLong());
+        assertEquals(CLIENT_ID, removal.getValue().getClientId());
+        assertEquals("group", removal.getValue().getGroup());
+        assertEquals("topic", removal.getValue().getTopic());
     }
 
     @Test

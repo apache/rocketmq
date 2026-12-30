@@ -650,7 +650,13 @@ public class DefaultRequestProcessor implements NettyRequestProcessor {
     private RemotingCommand getConfig(ChannelHandlerContext ctx, RemotingCommand request) {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
 
-        String content = this.namesrvController.getConfiguration().getAllConfigsFormatString();
+        String content = this.namesrvController.getConfiguration().getSanitizedConfigsFormatString();
+        if (content == null) {
+            log.error("Failed to sanitize NameServer config");
+            response.setCode(ResponseCode.SYSTEM_ERROR);
+            response.setRemark("Failed to sanitize config");
+            return response;
+        }
         if (StringUtils.isNotBlank(content)) {
             try {
                 content = MixAll.adjustConfigForPlatform(content);

@@ -16,11 +16,11 @@
  */
 package org.apache.rocketmq.broker.transaction;
 
-import io.netty.channel.Channel;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy;
 import java.util.concurrent.TimeUnit;
+import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.common.ThreadFactoryImpl;
 import org.apache.rocketmq.common.constant.LoggerName;
@@ -61,11 +61,10 @@ public abstract class AbstractTransactionalMessageCheckListener {
         msgExt.setQueueId(Integer.parseInt(msgExt.getUserProperty(MessageConst.PROPERTY_REAL_QUEUE_ID)));
         msgExt.setStoreSize(0);
         String groupId = msgExt.getProperty(MessageConst.PROPERTY_PRODUCER_GROUP);
-        Channel channel = brokerController.getProducerManager().getAvailableChannel(groupId);
-        if (channel != null) {
-            brokerController.getBroker2Client().checkProducerTransactionState(groupId, channel, checkTransactionStateRequestHeader, msgExt);
-        } else {
-            LOGGER.warn("Check transaction failed, channel is null. groupId={}", groupId);
+        if (!TransactionCheckSender.send(brokerController, groupId, checkTransactionStateRequestHeader, msgExt)) {
+            AuthConfig config = brokerController.getAuthConfig();
+            String reason = config != null && config.requiresTransactionCheckAuthorization() ? "no eligible channel" : "channel is null";
+            LOGGER.warn("Check transaction failed, {}. groupId={}", reason, groupId);
         }
     }
 

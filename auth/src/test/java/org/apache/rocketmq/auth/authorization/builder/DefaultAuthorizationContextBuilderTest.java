@@ -82,6 +82,8 @@ import org.apache.rocketmq.remoting.protocol.body.QueryAssignmentRequestBody;
 import org.apache.rocketmq.remoting.protocol.body.SetMessageRequestModeRequestBody;
 import org.apache.rocketmq.remoting.protocol.body.SubscriptionGroupList;
 import org.apache.rocketmq.remoting.protocol.body.UnlockBatchRequestBody;
+import org.apache.rocketmq.remoting.protocol.header.CloneGroupOffsetRequestHeader;
+import org.apache.rocketmq.remoting.protocol.header.ConsumeMessageDirectlyResultRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.ConsumerSendMsgBackRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateTopicRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateUserRequestHeader;
@@ -314,6 +316,31 @@ public class DefaultAuthorizationContextBuilderTest {
     }
 
     @Test
+    public void strictTransactionTopicCheckOnlyChangesRemotingCompatibility() {
+        mockRemotingChannel();
+        AuthConfig config = new AuthConfig();
+        config.setAuthorizationEnabled(true);
+        DefaultAuthorizationContextBuilder strictBuilder = new DefaultAuthorizationContextBuilder(config);
+        EndTransactionRequestHeader header = new EndTransactionRequestHeader();
+        for (String topic : new String[] {null, " "}) {
+            header.setTopic(topic);
+            RemotingCommand command = remotingRequest(RequestCode.END_TRANSACTION, header, null);
+            Assert.assertThrows(AuthorizationException.class, () -> strictBuilder.build(channelHandlerContext, command));
+        }
+        header.setTopic("orders");
+        assertActions(strictBuilder.build(channelHandlerContext, remotingRequest(RequestCode.END_TRANSACTION, header, null)),
+            "Topic:orders", Action.PUB);
+        for (boolean strict : new boolean[] {true, false}) {
+            config.setStrictTransactionAuthorizationEnabled(strict);
+            Assert.assertThrows(AuthorizationException.class, () ->
+                strictBuilder.build(new Metadata(), EndTransactionRequest.getDefaultInstance()));
+        }
+        header.setTopic(null);
+        Assert.assertTrue(strictBuilder.build(channelHandlerContext,
+            remotingRequest(RequestCode.END_TRANSACTION, header, null)).isEmpty());
+    }
+
+    @Test
     public void buildRemoting() {
         when(channel.id()).thenReturn(mockChannelId("channel-id"));
         when(channel.hasAttr(eq(AttributeKeys.PROXY_PROTOCOL_ADDR))).thenReturn(true);
@@ -412,15 +439,16 @@ public class DefaultAuthorizationContextBuilderTest {
         Assert.assertTrue(builder.build(channelHandlerContext, endTransactionWithoutTopic).isEmpty());
         ConsumerSendMsgBackRequestHeader consumerSendMsgBackRequestHeader = new ConsumerSendMsgBackRequestHeader();
         consumerSendMsgBackRequestHeader.setGroup("group");
+        consumerSendMsgBackRequestHeader.setOriginTopic("topic");
         request = RemotingCommand.createRequestCommand(RequestCode.CONSUMER_SEND_MSG_BACK, consumerSendMsgBackRequestHeader);
         request.setVersion(441);
         request.addExtField("AccessKey", "rocketmq");
         request.makeCustomHeaderToNet();
         result = builder.build(channelHandlerContext, request);
-        Assert.assertEquals(1, result.size());
+        assertResourceOrder(result, "Group:group", "Topic:topic");
         Assert.assertEquals("User:rocketmq", result.get(0).getSubject().getSubjectKey());
-        Assert.assertEquals("Group:group", result.get(0).getResource().getResourceKey());
-        Assert.assertTrue(result.get(0).getActions().containsAll(Arrays.asList(Action.SUB)));
+        assertActions(result, "Group:group", Action.SUB);
+        assertActions(result, "Topic:topic", Action.SUB);
 
         PullMessageRequestHeader pullMessageRequestHeader = new PullMessageRequestHeader();
         pullMessageRequestHeader.setTopic("topic");
@@ -1556,6 +1584,68 @@ public class DefaultAuthorizationContextBuilderTest {
         bitSet.set(0);
         ack.setBitSet(bitSet);
         return ack;
+    }
+
+    @Test
+    public void testSendBackRequiresMatchingRetryGroupAndTopic() {
+        mockRemotingChannel();
+        ConsumerSendMsgBackRequestHeader header = new ConsumerSendMsgBackRequestHeader();
+        header.setGroup("GID_A");
+        header.setOriginTopic("%RETRY%GID_A");
+        List<DefaultAuthorizationContext> result = builder.build(channelHandlerContext,
+            remotingRequest(RequestCode.CONSUMER_SEND_MSG_BACK, header, null));
+        assertResourceOrder(result, "Group:GID_A");
+        assertActions(result, "Group:GID_A", Action.SUB);
+
+        for (String retry : Arrays.asList("%RETRY%GID_A_B_C", "%RETRY%GID_A+B_C")) {
+            header.setOriginTopic(retry);
+            result = builder.build(channelHandlerContext, remotingRequest(RequestCode.CONSUMER_SEND_MSG_BACK, header, null));
+            assertResourceOrder(result, "Group:GID_A", "Topic:B_C");
+            assertActions(result, "Group:GID_A", Action.SUB);
+            assertActions(result, "Topic:B_C", Action.SUB);
+        }
+        for (String retry : Arrays.asList(null, " ", "%RETRY%GID_B", "%RETRY%GID_AB_T", "%RETRY%GID_A_B+C",
+            "%RETRY%GID_A_", "%RETRY%GID_A+ ")) {
+            header.setOriginTopic(retry);
+            Assert.assertThrows(AuthorizationException.class, () -> builder.build(channelHandlerContext,
+                remotingRequest(RequestCode.CONSUMER_SEND_MSG_BACK, header, null)));
+        }
+    }
+
+    @Test
+    public void testDirectConsumptionAndCloneOffsetPermissions() {
+        mockRemotingChannel();
+        ConsumeMessageDirectlyResultRequestHeader direct = new ConsumeMessageDirectlyResultRequestHeader();
+        direct.setConsumerGroup("source");
+        CloneGroupOffsetRequestHeader clone = new CloneGroupOffsetRequestHeader();
+        clone.setSrcGroup("source");
+        clone.setDestGroup("destination");
+        for (String topic : Arrays.asList("topic", "%RETRY%group", "%DLQ%group")) {
+            String key = topic.equals("%RETRY%group") ? "Group:group" : "Topic:" + topic;
+            direct.setTopic(topic);
+            List<DefaultAuthorizationContext> result = builder.build(channelHandlerContext,
+                remotingRequest(RequestCode.CONSUME_MESSAGE_DIRECTLY, direct, null));
+            assertResourceOrder(result, "Group:source", key);
+            assertActions(result, "Group:source", Action.SUB);
+            assertActions(result, key, Action.SUB);
+
+            clone.setTopic(topic);
+            result = builder.build(channelHandlerContext, remotingRequest(RequestCode.CLONE_GROUP_OFFSET, clone, null));
+            assertResourceOrder(result, "Group:source", "Group:destination", key);
+            assertActions(result, "Group:source", Action.GET);
+            assertActions(result, "Group:destination", Action.UPDATE);
+            assertActions(result, key, Action.UPDATE);
+        }
+        for (String field : Arrays.asList("consumerGroup", "topic")) {
+            RemotingCommand request = remotingRequest(RequestCode.CONSUME_MESSAGE_DIRECTLY, direct, null);
+            request.addExtField(field, " ");
+            Assert.assertThrows(AuthorizationException.class, () -> builder.build(channelHandlerContext, request));
+        }
+        for (String field : Arrays.asList("srcGroup", "destGroup", "topic")) {
+            RemotingCommand request = remotingRequest(RequestCode.CLONE_GROUP_OFFSET, clone, null);
+            request.addExtField(field, " ");
+            Assert.assertThrows(AuthorizationException.class, () -> builder.build(channelHandlerContext, request));
+        }
     }
 
     private RemotingCommand remotingRequest(int requestCode, CommandCustomHeader header, byte[] body) {

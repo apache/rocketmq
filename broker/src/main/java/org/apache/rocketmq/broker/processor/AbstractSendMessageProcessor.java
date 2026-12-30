@@ -32,6 +32,7 @@ import org.apache.rocketmq.broker.mqtrace.SendMessageContext;
 import org.apache.rocketmq.broker.mqtrace.SendMessageHook;
 import org.apache.rocketmq.common.AbortProcessException;
 import org.apache.rocketmq.common.BrokerConfig;
+import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.MQVersion;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
@@ -50,6 +51,7 @@ import org.apache.rocketmq.common.message.MessageType;
 import org.apache.rocketmq.common.sysflag.MessageSysFlag;
 import org.apache.rocketmq.common.sysflag.TopicSysFlag;
 import org.apache.rocketmq.common.topic.TopicValidator;
+import org.apache.rocketmq.common.utils.MessageUtils;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.remoting.common.RemotingHelper;
@@ -94,6 +96,9 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
         final ConsumerSendMsgBackRequestHeader requestHeader =
             (ConsumerSendMsgBackRequestHeader) request.decodeCommandCustomHeader(ConsumerSendMsgBackRequestHeader.class);
+        if (UtilAll.isBlank(requestHeader.getGroup()) || UtilAll.isBlank(requestHeader.getOriginTopic())) {
+            return RemotingCommand.buildErrorResponse(ResponseCode.NO_PERMISSION, "consumer group and origin topic are required");
+        }
 
         // The send back requests sent to SlaveBroker will be forwarded to the master broker beside
         final BrokerController masterBroker = this.brokerController.peekMasterBroker();
@@ -129,6 +134,15 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
             return response;
         }
 
+        MessageExt msgExt = currentBroker.getMessageStore().lookMessageByOffset(requestHeader.getOffset());
+        if (msgExt == null) {
+            return RemotingCommand.buildErrorResponse(ResponseCode.SYSTEM_ERROR,
+                "look message by offset failed, " + requestHeader.getOffset());
+        }
+        if (!matchesSendBackMessage(msgExt, requestHeader.getGroup(), requestHeader.getOriginTopic())) {
+            return RemotingCommand.buildErrorResponse(ResponseCode.NO_PERMISSION, "The topic or group does not match the message");
+        }
+
         String newTopic = MixAll.getRetryTopic(requestHeader.getGroup());
         int queueIdInt = this.random.nextInt(subscriptionGroupConfig.getRetryQueueNums());
 
@@ -151,14 +165,6 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
         if (!PermName.isWriteable(topicConfig.getPerm())) {
             response.setCode(ResponseCode.NO_PERMISSION);
             response.setRemark(String.format("the topic[%s] sending message is forbidden", newTopic));
-            return response;
-        }
-
-        // Look message from the origin message store
-        MessageExt msgExt = currentBroker.getMessageStore().lookMessageByOffset(requestHeader.getOffset());
-        if (null == msgExt) {
-            response.setCode(ResponseCode.SYSTEM_ERROR);
-            response.setRemark("look message by offset failed, " + requestHeader.getOffset());
             return response;
         }
 
@@ -331,6 +337,42 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
         }
 
         return response;
+    }
+
+    private boolean matchesSendBackMessage(MessageExt message, String group, String originTopic) {
+        String topic = message.getTopic();
+        if (TopicValidator.isNotAllowedSendTopic(topic)) {
+            return false;
+        }
+        if (!NamespaceUtil.isRetryTopic(topic)) {
+            return MessageUtils.matchesStoredTopic(message, originTopic);
+        }
+        if (topic.equals(MixAll.getRetryTopic(group))) {
+            // A Pop V1 topic can also look like the Pull retry topic of a longer group name.
+            String originGroup = message.getProperty(MessageConst.PROPERTY_ORIGIN_GROUP);
+            String retryTopic = message.getProperty(MessageConst.PROPERTY_RETRY_TOPIC);
+            if (originGroup != null && !group.equals(originGroup)) {
+                return false;
+            }
+            if (originGroup == null && message.getProperty(MessageConst.PROPERTY_FIRST_POP_TIME) != null && retryTopic == null) {
+                return false;
+            }
+            return originTopic.equals(topic) || originTopic.equals(retryTopic);
+        }
+        String normalTopic = KeyBuilder.parsePopRetryTopic(topic, group);
+        if (normalTopic == null || !(originTopic.equals(topic) || originTopic.equals(normalTopic))) {
+            return false;
+        }
+        if (KeyBuilder.isPopRetryTopicV2(topic)) {
+            return true;
+        }
+        // V1 uses '_' in both group names and the separator. Older Pop messages lack the origin group.
+        String originGroup = message.getProperty(MessageConst.PROPERTY_ORIGIN_GROUP);
+        if (originGroup != null) {
+            return group.equals(originGroup);
+        }
+        return message.getProperty(MessageConst.PROPERTY_FIRST_POP_TIME) != null
+            && message.getProperty(MessageConst.PROPERTY_RETRY_TOPIC) == null;
     }
 
     public boolean hasConsumeMessageHook() {

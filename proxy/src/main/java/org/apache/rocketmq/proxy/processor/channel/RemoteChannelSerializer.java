@@ -34,6 +34,9 @@ public class RemoteChannelSerializer {
     private static final String LOCAL_ADDRESS_KEY = "localAddress";
     private static final String TYPE_KEY = "type";
     private static final String EXTEND_ATTRIBUTE_KEY = "extendAttribute";
+    private static final String SESSION_ID_KEY = "sessionId";
+    private static final String SESSION_KEY_HASH = "sessionKeyHash";
+    private static final String INSTANCE_ID_KEY = "instanceId";
 
     public static String toJson(RemoteChannel remoteChannel) {
         Map<String, Object> data = new HashMap<>();
@@ -42,6 +45,9 @@ public class RemoteChannelSerializer {
         data.put(LOCAL_ADDRESS_KEY, remoteChannel.getLocalAddress());
         data.put(TYPE_KEY, remoteChannel.getType());
         data.put(EXTEND_ATTRIBUTE_KEY, remoteChannel.getChannelExtendAttribute());
+        data.put(SESSION_ID_KEY, remoteChannel.getSessionId());
+        data.put(SESSION_KEY_HASH, remoteChannel.getSessionKeyHash());
+        data.put(INSTANCE_ID_KEY, remoteChannel.getInstanceId());
         return JSON.toJSONString(data);
     }
 
@@ -56,7 +62,10 @@ public class RemoteChannelSerializer {
                 jsonObject.getString(REMOTE_ADDRESS_KEY),
                 jsonObject.getString(LOCAL_ADDRESS_KEY),
                 jsonObject.getObject(TYPE_KEY, ChannelProtocolType.class),
-                jsonObject.getObject(EXTEND_ATTRIBUTE_KEY, String.class)
+                jsonObject.getObject(EXTEND_ATTRIBUTE_KEY, String.class),
+                jsonObject.getString(SESSION_ID_KEY),
+                jsonObject.getString(INSTANCE_ID_KEY),
+                jsonObject.getString(SESSION_KEY_HASH)
             );
         } catch (Throwable t) {
             log.error("decode remote channel data failed. data:{}", jsonData, t);

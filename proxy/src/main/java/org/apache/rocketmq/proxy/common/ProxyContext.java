@@ -21,6 +21,8 @@ import apache.rocketmq.v2.ClientType;
 import io.netty.channel.Channel;
 import java.util.HashMap;
 import java.util.Map;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.auth.authentication.model.User;
 
 public class ProxyContext {
     public static final String INNER_ACTION_PREFIX = "Inner";
@@ -77,6 +79,32 @@ public class ProxyContext {
 
     public String getClientID() {
         return this.getVal(ContextVariable.CLIENT_ID);
+    }
+
+    public void bindGrpcSession(String principal) {
+        if (StringUtils.isBlank(getClientID())) {
+            return;
+        }
+        String subject = StringUtils.isBlank(principal) ? "anon" : User.of(escape(principal)).getSubjectKey();
+        withVal(ContextVariable.SESSION_KEY, buildSessionKey(escape(getClientID()), subject));
+        withVal(ContextVariable.SESSION_PRINCIPAL, StringUtils.isBlank(principal) ? null : principal);
+    }
+
+    protected String buildSessionKey(String clientId, String subject) {
+        return clientId + "#" + subject;
+    }
+
+    protected static String escape(String value) {
+        return value.replace("%", "%25").replace("#", "%23").replace(":", "%3A");
+    }
+
+    public String getSessionKey() {
+        String key = getVal(ContextVariable.SESSION_KEY);
+        return key == null ? getClientID() : key;
+    }
+
+    public String getSessionPrincipal() {
+        return getVal(ContextVariable.SESSION_PRINCIPAL);
     }
 
     public ProxyContext setChannel(Channel channel) {

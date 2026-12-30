@@ -27,6 +27,9 @@ import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 import org.apache.rocketmq.broker.util.PositiveAtomicCounter;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.constant.LoggerName;
@@ -120,12 +123,7 @@ public class ProducerManager {
                 final ClientChannelInfo info = item.getValue();
 
                 long diff = System.currentTimeMillis() - info.getLastUpdateTimestamp();
-                if (diff > CHANNEL_EXPIRED_TIMEOUT) {
-                    it.remove();
-                    Channel channelInClientTable = clientChannelTable.get(info.getClientId());
-                    if (channelInClientTable != null && channelInClientTable.equals(info.getChannel())) {
-                        clientChannelTable.remove(info.getClientId());
-                    }
+                if (diff > CHANNEL_EXPIRED_TIMEOUT && removeProducerChannel(chlMap, info, true) != null) {
                     log.warn(
                         "ProducerManager#scanNotActiveChannel: remove expired channel[{}] from ProducerManager groupChannelTable, producer group name: {}",
                         RemotingHelper.parseChannelRemoteAddr(info.getChannel()), group);
@@ -134,9 +132,8 @@ public class ProducerManager {
                 }
             }
 
-            if (chlMap.isEmpty()) {
+            if (chlMap.isEmpty() && groupChannelTable.remove(group, chlMap)) {
                 log.warn("SCAN: remove expired channel from ProducerManager groupChannelTable, all clear, group={}", group);
-                iterator.remove();
                 callProducerChangeListener(ProducerGroupEvent.GROUP_UNREGISTER, group, null);
             }
         }
@@ -161,7 +158,7 @@ public class ProducerManager {
                     final ClientChannelInfo clientChannelInfo =
                             clientChannelInfoTable.remove(channel);
                     if (clientChannelInfo != null) {
-                        clientChannelTable.remove(clientChannelInfo.getClientId());
+                        clientChannelTable.remove(clientChannelInfo.getClientId(), channel);
                         removed = true;
                         log.info(
                                 "NETTY EVENT: remove channel[{}][{}] from ProducerManager groupChannelTable, producer group: {}",
@@ -183,7 +180,7 @@ public class ProducerManager {
                 final ConcurrentMap<Channel, ClientChannelInfo> clientChannelInfoTable = entry.getValue();
                 final ClientChannelInfo clientChannelInfo = clientChannelInfoTable.remove(channel);
                 if (clientChannelInfo != null) {
-                    clientChannelTable.remove(clientChannelInfo.getClientId());
+                    clientChannelTable.remove(clientChannelInfo.getClientId(), channel);
                     removed = true;
                     log.info(
                         "NETTY EVENT: remove channel[{}][{}] from ProducerManager groupChannelTable, producer group: {}",
@@ -206,51 +203,34 @@ public class ProducerManager {
     public void registerProducer(final String group, final ClientChannelInfo clientChannelInfo) {
 
         long start = System.currentTimeMillis();
-        ClientChannelInfo clientChannelInfoFound;
 
-        ConcurrentMap<Channel, ClientChannelInfo> channelTable = this.groupChannelTable.get(group);
-        // note that we must take care of the exist groups and channels,
-        // only can return when groups or channels not exist.
-        if (this.brokerConfig != null
-                && !this.brokerConfig.isEnableRegisterProducer()
-                && this.brokerConfig.isRejectTransactionMessage()) {
-            boolean needRegister = true;
-            if (null == channelTable) {
-                needRegister = false;
-            } else {
-                clientChannelInfoFound = channelTable.get(clientChannelInfo.getChannel());
-                if (null == clientChannelInfoFound) {
-                    needRegister = false;
+        boolean allowNew = brokerConfig == null || brokerConfig.isEnableRegisterProducer()
+            || !brokerConfig.isRejectTransactionMessage();
+        ConcurrentMap<Channel, ClientChannelInfo> channelTable = allowNew
+            ? groupChannelTable.computeIfAbsent(group, key -> new ConcurrentHashMap<>()) : groupChannelTable.get(group);
+        AtomicBoolean added = new AtomicBoolean();
+        if (channelTable != null) {
+            channelTable.compute(clientChannelInfo.getChannel(), (channel, current) -> {
+                if (current == null && !allowNew) {
+                    return null;
                 }
-            }
-            if (!needRegister) {
-                if (null != this.brokerStatsManager) {
-                    this.brokerStatsManager.incProducerRegisterTime((int) (System.currentTimeMillis() - start));
+                if (current == null || clientChannelInfo.getRegistration() != null
+                    && clientChannelInfo.getRegistration() != current.getRegistration()) {
+                    added.set(current == null);
+                    clientChannelTable.put(clientChannelInfo.getClientId(), channel);
+                    current = clientChannelInfo;
+                } else if (clientChannelInfo.getRegistration() != null) {
+                    clientChannelTable.putIfAbsent(clientChannelInfo.getClientId(), channel);
                 }
-                return;
-            }
+                current.setLastUpdateTimestamp(System.currentTimeMillis());
+                return current;
+            });
         }
-
-        if (null == channelTable) {
-            channelTable = new ConcurrentHashMap<>();
-            ConcurrentMap<Channel, ClientChannelInfo> prev = this.groupChannelTable.putIfAbsent(group, channelTable);
-            channelTable = prev != null ? prev : channelTable;
-        }
-
-        clientChannelInfoFound = channelTable.get(clientChannelInfo.getChannel());
-        // Add client-channel info to existing producer group
-        if (null == clientChannelInfoFound) {
-            channelTable.put(clientChannelInfo.getChannel(), clientChannelInfo);
-            clientChannelTable.put(clientChannelInfo.getClientId(), clientChannelInfo.getChannel());
+        if (added.get()) {
             log.info("new producer connected, group: {} channel: {}", group, clientChannelInfo.toString());
             if (this.brokerConfig != null && this.brokerConfig.isEnableFastChannelEventProcess()) {
                 ClientChannelAttributeHelper.addProducerGroup(clientChannelInfo.getChannel(), group);
             }
-        }
-
-        // Refresh existing client-channel-info update-timestamp
-        if (clientChannelInfoFound != null) {
-            clientChannelInfoFound.setLastUpdateTimestamp(System.currentTimeMillis());
         }
 
         if (null != this.brokerStatsManager) {
@@ -261,11 +241,10 @@ public class ProducerManager {
     public void unregisterProducer(final String group, final ClientChannelInfo clientChannelInfo) {
         ConcurrentMap<Channel, ClientChannelInfo> channelTable = this.groupChannelTable.get(group);
         if (null != channelTable && !channelTable.isEmpty()) {
-            ClientChannelInfo old = channelTable.remove(clientChannelInfo.getChannel());
-            clientChannelTable.remove(clientChannelInfo.getClientId());
+            ClientChannelInfo old = removeProducerChannel(channelTable, clientChannelInfo, false);
             if (old != null) {
                 log.info("unregister a producer[{}] from groupChannelTable {}", group, clientChannelInfo.toString());
-                callProducerChangeListener(ProducerGroupEvent.CLIENT_UNREGISTER, group, clientChannelInfo);
+                callProducerChangeListener(ProducerGroupEvent.CLIENT_UNREGISTER, group, old);
             }
 
             if (channelTable.isEmpty()) {
@@ -276,7 +255,29 @@ public class ProducerManager {
         }
     }
 
+    private ClientChannelInfo removeProducerChannel(ConcurrentMap<Channel, ClientChannelInfo> table,
+        ClientChannelInfo expected, boolean expired) {
+        AtomicReference<ClientChannelInfo> removed = new AtomicReference<>();
+        table.computeIfPresent(expected.getChannel(), (channel, current) -> {
+            if (expired && (current != expected
+                || System.currentTimeMillis() - current.getLastUpdateTimestamp() <= CHANNEL_EXPIRED_TIMEOUT)) {
+                return current;
+            }
+            if (expected.getRegistration() != current.getRegistration()) {
+                return current;
+            }
+            clientChannelTable.remove(current.getClientId(), channel);
+            removed.set(current);
+            return null;
+        });
+        return removed.get();
+    }
+
     public Channel getAvailableChannel(String groupId) {
+        return getAvailableChannel(groupId, null);
+    }
+
+    public Channel getAvailableChannel(String groupId, Predicate<Channel> filter) {
         if (groupId == null) {
             return null;
         }
@@ -298,6 +299,27 @@ public class ProducerManager {
         Channel lastActiveChannel = null;
 
         int index = positiveAtomicCounter.incrementAndGet() % size;
+        if (filter != null) {
+            List<Channel> busyChannels = new ArrayList<>();
+            for (int i = 0; i < size; i++) {
+                Channel candidate = channelList.get((index + i) % size);
+                if (!candidate.isActive()) {
+                    continue;
+                }
+                if (!candidate.isWritable()) {
+                    busyChannels.add(candidate);
+                } else if (filter.test(candidate)) {
+                    return candidate;
+                }
+            }
+            for (int i = busyChannels.size() - 1; i >= 0; i--) {
+                Channel candidate = busyChannels.get(i);
+                if (candidate.isActive() && filter.test(candidate)) {
+                    return candidate;
+                }
+            }
+            return null;
+        }
         Channel channel = channelList.get(index);
         int count = 0;
         boolean isOk = channel.isActive() && channel.isWritable();

@@ -22,17 +22,22 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map.Entry;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.apache.rocketmq.common.MixAll;
+import org.apache.rocketmq.common.annotation.Sensitive;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.remoting.protocol.DataVersion;
 
 public class Configuration {
 
     private final Logger log;
+    private final Set<String> sensitiveFields = ConcurrentHashMap.newKeySet();
 
     private List<Object> configObjectList = new ArrayList<>(4);
     private String storePath;
@@ -79,6 +84,13 @@ public class Configuration {
 
             try {
 
+                for (Class<?> type = configObject.getClass(); type != null; type = type.getSuperclass()) {
+                    for (Field field : type.getDeclaredFields()) {
+                        if (field.isAnnotationPresent(Sensitive.class)) {
+                            sensitiveFields.add(field.getName());
+                        }
+                    }
+                }
                 Properties registerProps = MixAll.object2Properties(configObject);
 
                 merge(registerProps, this.allConfigs);
@@ -280,7 +292,7 @@ public class Configuration {
 
     public Properties getAllConfigsSnapshot() {
         try {
-            readWriteLock.readLock().lockInterruptibly();
+            readWriteLock.writeLock().lockInterruptibly();
 
             try {
                 refreshAllConfigs();
@@ -288,13 +300,35 @@ public class Configuration {
                 snapshot.putAll(this.allConfigs);
                 return snapshot;
             } finally {
-                readWriteLock.readLock().unlock();
+                readWriteLock.writeLock().unlock();
             }
         } catch (InterruptedException e) {
             log.error("getAllConfigsSnapshot lock error");
         }
 
         return null;
+    }
+
+    public String getSanitizedConfigsFormatString() {
+        Properties snapshot = getAllConfigsSnapshot();
+        if (snapshot == null) {
+            return null;
+        }
+        snapshot.keySet().removeIf(key -> isSensitive(key.toString()));
+        return MixAll.properties2String(snapshot, true);
+    }
+
+    private boolean isSensitive(String key) {
+        if (sensitiveFields.contains(key) || "initAuthenticationUser".equals(key)
+            || "innerClientAuthenticationCredentials".equals(key) || "objectStoreAccessKey".equals(key)
+            || "objectStoreSecretKey".equals(key) || "metricsGrpcExporterHeader".equals(key)
+            || "socksProxyConfig".equals(key)) {
+            return true;
+        }
+        String normalized = key.replace(".", "").replace("_", "").replace("-", "").toLowerCase(Locale.ROOT);
+        return normalized.contains("password") || normalized.contains("secret") || normalized.contains("credential")
+            || normalized.contains("accesskey") || normalized.contains("privatekey") || normalized.contains("apikey")
+            || normalized.contains("token");
     }
 
     private String getAllConfigsInternal() {

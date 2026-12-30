@@ -32,6 +32,16 @@ public class MessageUtilsTest {
     private static final String PROPERTY_SEPARATOR = "\u0002";
 
     @Test
+    public void testMatchesStoredTopicRequiresMessageAndTopic() {
+        assertThat(MessageUtils.matchesStoredTopic(null, "topic")).isFalse();
+        MessageExt message = new MessageExt();
+        message.setTopic("topic");
+        for (String topic : new String[] {null, "", " "}) {
+            assertThat(MessageUtils.matchesStoredTopic(message, topic)).isFalse();
+        }
+    }
+
+    @Test
     public void testGetShardingKeyIndexIsDeterministicAndInRange() {
         for (int i = 0; i < 100; i++) {
             String shardingKey = "sharding-key-" + i;

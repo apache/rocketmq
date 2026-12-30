@@ -36,6 +36,15 @@ public class KeyBuilderTest {
     }
 
     @Test
+    public void testParsePopRetryTopicRejectsBlankArguments() {
+        for (String value : new String[] {null, "", " "}) {
+            assertThat(KeyBuilder.parsePopRetryTopic(value, group)).isNull();
+            assertThat(KeyBuilder.parsePopRetryTopic(KeyBuilder.buildPopRetryTopicV1(topic, value), value)).isNull();
+            assertThat(KeyBuilder.parsePopRetryTopic(KeyBuilder.buildPopRetryTopicV2(topic, value), value)).isNull();
+        }
+    }
+
+    @Test
     public void testParseNormalTopic() {
         String popRetryTopic = KeyBuilder.buildPopRetryTopicV2(topic, group);
         assertThat(KeyBuilder.parseNormalTopic(popRetryTopic, group)).isEqualTo(topic);

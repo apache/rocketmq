@@ -197,7 +197,7 @@ public class AckMessageActivity extends AbstractMessagingActivity {
 
     protected String getHandleString(ProxyContext ctx, String group, AckMessageRequest request, AckMessageEntry ackMessageEntry) {
         String handleString = ackMessageEntry.getReceiptHandle();
-        GrpcClientChannel channel = grpcChannelManager.getChannel(ctx.getClientID());
+        GrpcClientChannel channel = grpcChannelManager.getChannel(ctx.getSessionKey());
         if (channel != null) {
             MessageReceiptHandle messageReceiptHandle = messagingProcessor.removeReceiptHandle(ctx, channel, group, ackMessageEntry.getMessageId(), ackMessageEntry.getReceiptHandle());
             if (messageReceiptHandle != null) {

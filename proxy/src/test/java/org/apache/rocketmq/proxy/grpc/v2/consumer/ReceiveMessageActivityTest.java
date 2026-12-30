@@ -21,6 +21,7 @@ import apache.rocketmq.v2.Code;
 import apache.rocketmq.v2.ClientType;
 import apache.rocketmq.v2.FilterExpression;
 import apache.rocketmq.v2.FilterType;
+import apache.rocketmq.v2.HeartbeatRequest;
 import apache.rocketmq.v2.MessageQueue;
 import apache.rocketmq.v2.ReceiveMessageRequest;
 import apache.rocketmq.v2.ReceiveMessageResponse;
@@ -50,9 +51,11 @@ import org.apache.rocketmq.proxy.common.MessageReceiptHandle;
 import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
 import org.apache.rocketmq.proxy.grpc.v2.BaseActivityTest;
+import org.apache.rocketmq.proxy.grpc.v2.DefaultGrpcMessagingActivity;
 import org.apache.rocketmq.proxy.service.route.AddressableMessageQueue;
 import org.apache.rocketmq.proxy.service.route.MessageQueueView;
 import org.apache.rocketmq.remoting.protocol.route.BrokerData;
+import org.apache.rocketmq.remoting.protocol.subscription.SubscriptionGroupConfig;
 import org.apache.rocketmq.remoting.protocol.route.QueueData;
 import org.apache.rocketmq.remoting.protocol.route.TopicRouteData;
 import org.junit.Before;
@@ -89,6 +92,33 @@ public class ReceiveMessageActivityTest extends BaseActivityTest {
         ConfigurationManager.getProxyConfig().setGrpcClientConsumerMinLongPollingTimeoutMillis(0);
         this.receiveMessageActivity = new ReceiveMessageActivity(messagingProcessor,
             grpcClientSettingsManager, grpcChannelManager);
+    }
+
+    @Test
+    public void consumerCanPopBeforeTelemetryWithoutSharingHeartbeat() {
+        DefaultGrpcMessagingActivity activity = new DefaultGrpcMessagingActivity(messagingProcessor) { };
+        Resource group = Resource.newBuilder().setName(CONSUMER_GROUP).build();
+        ReceiveMessageRequest request = ReceiveMessageRequest.newBuilder().setGroup(group)
+            .setMessageQueue(MessageQueue.newBuilder().setTopic(Resource.newBuilder().setName(TOPIC)))
+            .setAutoRenew(true).setLongPollingTimeout(Durations.fromSeconds(3))
+            .setFilterExpression(FilterExpression.newBuilder().setType(FilterType.TAG).setExpression("*")).build();
+        when(messagingProcessor.getSubscriptionGroupConfig(any(), eq(CONSUMER_GROUP))).thenReturn(new SubscriptionGroupConfig());
+        when(messagingProcessor.prepareConsumerRegistration(any(), eq(CONSUMER_GROUP), any(), any(), any(), any(), eq(false)))
+            .thenReturn(info -> { });
+        when(messagingProcessor.popMessage(any(), any(), anyString(), anyString(), anyInt(), anyLong(),
+            anyLong(), anyInt(), any(), anyBoolean(), any(), isNull(), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(new PopResult(PopStatus.NO_NEW_MSG, Collections.emptyList())));
+        ProxyContext alice = createContext();
+        alice.bindGrpcSession("alice");
+        ProxyContext bob = createContext();
+        bob.bindGrpcSession("bob");
+        activity.heartbeat(alice, HeartbeatRequest.newBuilder().setGroup(group).setClientType(ClientType.PUSH_CONSUMER).build()).join();
+        activity.receiveMessage(bob, request, mock(ServerCallStreamObserver.class));
+        activity.receiveMessage(alice, request, mock(ServerCallStreamObserver.class));
+        verify(messagingProcessor).popMessage(eq(alice), any(), eq(CONSUMER_GROUP), eq(TOPIC), anyInt(), anyLong(),
+            anyLong(), anyInt(), any(), anyBoolean(), any(), isNull(), anyLong());
+        verify(messagingProcessor, times(0)).popMessage(eq(bob), any(), anyString(), anyString(), anyInt(), anyLong(),
+            anyLong(), anyInt(), any(), anyBoolean(), any(), isNull(), anyLong());
     }
 
     @Test

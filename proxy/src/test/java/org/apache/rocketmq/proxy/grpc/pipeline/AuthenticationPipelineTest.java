@@ -35,6 +35,16 @@ import static org.mockito.Mockito.verify;
 public class AuthenticationPipelineTest {
 
     @Test
+    public void sessionKeyEscapesValuesAndLeavesBlankIdForValidation() {
+        ProxyContext context = ProxyContext.create().setClientID("%#:");
+        context.bindGrpcSession("u%:#");
+        assertThat(context.getSessionKey()).isEqualTo("%25%23%3A#User:u%25%3A%23");
+        ProxyContext blank = ProxyContext.create().setClientID(" ");
+        blank.bindGrpcSession("user");
+        assertThat(blank.getSessionKey()).isEqualTo(" ");
+    }
+
+    @Test
     public void removesAuthorizationSubjectWhenAuthenticationIsDisabled() {
         AuthConfig authConfig = new AuthConfig();
         authConfig.setConfigName("grpc-authentication-disabled-test");
@@ -43,7 +53,9 @@ public class AuthenticationPipelineTest {
         Metadata metadata = new Metadata();
         metadata.put(GrpcConstants.AUTHORIZATION_AK, "forged-user");
 
-        pipeline.execute(ProxyContext.create(), metadata, TelemetryCommand.getDefaultInstance());
+        ProxyContext context = ProxyContext.create().setClientID("raw#id");
+        pipeline.execute(context, metadata, TelemetryCommand.getDefaultInstance());
+        assertThat(context.getSessionKey()).isEqualTo("raw#id");
 
         assertThat(metadata.containsKey(GrpcConstants.AUTHORIZATION_AK)).isFalse();
     }
@@ -72,7 +84,10 @@ public class AuthenticationPipelineTest {
         Metadata metadata = new Metadata();
         metadata.put(GrpcConstants.AUTHORIZATION_AK, "forged-user");
         metadata.put(GrpcConstants.AUTHORIZATION_AK, "another-forged-user");
-        pipeline.execute(ProxyContext.create(), metadata, TelemetryCommand.getDefaultInstance());
+        ProxyContext context = ProxyContext.create().setClientID("raw#id");
+        pipeline.execute(context, metadata, TelemetryCommand.getDefaultInstance());
+        assertThat(context.getSessionKey()).isEqualTo("raw%23id#User:verified-user");
+        assertThat(context.getClientID()).isEqualTo("raw#id");
 
         verify(authenticationEvaluator).evaluate(authenticationContext);
         assertThat(metadata.getAll(GrpcConstants.AUTHORIZATION_AK)).containsExactly("verified-user");
@@ -103,7 +118,10 @@ public class AuthenticationPipelineTest {
 
         Metadata metadata = new Metadata();
         metadata.put(GrpcConstants.AUTHORIZATION_AK, "forged-user");
-        pipeline.execute(ProxyContext.create(), metadata, TelemetryCommand.getDefaultInstance());
+        ProxyContext context = ProxyContext.create().setClientID("client");
+        pipeline.execute(context, metadata, TelemetryCommand.getDefaultInstance());
+        assertThat(context.getSessionPrincipal()).isNull();
+        assertThat(context.getSessionKey()).isEqualTo("client#anon");
 
         verify(authenticationEvaluator).evaluate(authenticationContext);
         assertThat(metadata.containsKey(GrpcConstants.AUTHORIZATION_AK)).isFalse();

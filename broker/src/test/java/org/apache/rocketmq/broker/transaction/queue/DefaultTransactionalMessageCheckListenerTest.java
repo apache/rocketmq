@@ -17,18 +17,28 @@
 package org.apache.rocketmq.broker.transaction.queue;
 
 import io.netty.channel.Channel;
+import io.netty.channel.embedded.EmbeddedChannel;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.rocketmq.auth.authorization.exception.AuthorizationException;
+import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.broker.BrokerController;
+import org.apache.rocketmq.broker.client.ClientChannelInfo;
 import org.apache.rocketmq.broker.client.ProducerManager;
 import org.apache.rocketmq.broker.client.net.Broker2Client;
+import org.apache.rocketmq.broker.transaction.TransactionCheckSender;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.message.MessageAccessor;
 import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.message.MessageExtBrokerInner;
 import org.apache.rocketmq.common.topic.TopicValidator;
+import org.apache.rocketmq.remoting.netty.AttributeKeys;
 import org.apache.rocketmq.remoting.netty.NettyClientConfig;
 import org.apache.rocketmq.remoting.netty.NettyServerConfig;
+import org.apache.rocketmq.remoting.protocol.LanguageCode;
+import org.apache.rocketmq.remoting.protocol.RequestCode;
 import org.apache.rocketmq.remoting.protocol.header.CheckTransactionStateRequestHeader;
 import org.apache.rocketmq.store.MessageStore;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
@@ -42,7 +52,9 @@ import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -80,6 +92,54 @@ public class DefaultTransactionalMessageCheckListenerTest {
     @Test
     public void testResolveHalfMsg() {
         listener.resolveHalfMsg(createMessageExt());
+    }
+
+    @Test
+    public void strictCheckRequiresPrincipalEvenForWhitelistedCheck() throws Exception {
+        AuthConfig config = new AuthConfig();
+        config.setAuthenticationEnabled(true);
+        config.setAuthorizationEnabled(true);
+        config.setConfigName("regular-check");
+        config.setAuthorizationWhitelist(String.valueOf(RequestCode.CHECK_TRANSACTION_STATE));
+        when(brokerController.getAuthConfig()).thenReturn(config);
+        when(brokerController.getBroker2Client()).thenReturn(broker2Client);
+        EmbeddedChannel producer = new EmbeddedChannel();
+        brokerController.getProducerManager().registerProducer("group",
+            new ClientChannelInfo(producer, "client", LanguageCode.JAVA, 0));
+        MessageExt message = createMessageExt();
+        MessageAccessor.putProperty(message, MessageConst.PROPERTY_PRODUCER_GROUP, "group");
+        listener.sendCheckMessage(message);
+        verify(broker2Client, never()).checkProducerTransactionState(any(), any(), any(), any());
+        producer.attr(AttributeKeys.AUTHENTICATED_PRINCIPAL)
+            .set(new AttributeKeys.AuthenticatedPrincipal("publisher", config.getConfigName()));
+        listener.sendCheckMessage(message);
+        verify(broker2Client).checkProducerTransactionState(eq("group"), eq(producer), any(), eq(message));
+    }
+
+    @Test
+    public void strictCheckRevalidatesNonWritableProducerBeforeSending() {
+        AuthConfig config = new AuthConfig();
+        config.setAuthenticationEnabled(true);
+        config.setAuthorizationEnabled(true);
+        ProducerManager manager = brokerController.getProducerManager();
+        EmbeddedChannel producer = new EmbeddedChannel();
+        producer.unsafe().outboundBuffer().setUserDefinedWritability(1, false);
+        producer.attr(AttributeKeys.AUTHENTICATED_PRINCIPAL)
+            .set(new AttributeKeys.AuthenticatedPrincipal("publisher", "config"));
+        ClientChannelInfo info = new ClientChannelInfo(producer, "client", LanguageCode.JAVA, 0);
+        manager.registerProducer("group", info);
+        List<Channel> sent = new ArrayList<>();
+        assertThat(TransactionCheckSender.send(manager, "group", "topic", config, (ch, ctx) -> {
+            throw new AuthorizationException("denied");
+        }, sent::add)).isFalse();
+        assertThat(TransactionCheckSender.send(manager, "group", "topic", config, (ch, ctx) ->
+            ch.attr(AttributeKeys.AUTHENTICATED_PRINCIPAL).set(new AttributeKeys.AuthenticatedPrincipal("other", "config")),
+            sent::add)).isFalse();
+        assertThat(TransactionCheckSender.send(manager, "group", "topic", config, (ch, ctx) -> { }, sent::add)).isTrue();
+        assertThat(TransactionCheckSender.send(manager, "group", "topic", config, (ch, ctx) ->
+            manager.unregisterProducer("group", info), sent::add)).isFalse();
+        assertThat(sent).containsExactly(producer);
+        producer.finishAndReleaseAll();
     }
 
     @Test

@@ -17,6 +17,7 @@
 
 package org.apache.rocketmq.proxy.grpc.v2.channel;
 
+import com.google.common.util.concurrent.Striped;
 import java.util.Collection;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -25,6 +26,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Lock;
 import org.apache.rocketmq.common.ThreadFactoryImpl;
 import org.apache.rocketmq.common.utils.StartAndShutdown;
 import org.apache.rocketmq.common.utils.ThreadUtils;
@@ -37,6 +39,7 @@ import org.apache.rocketmq.proxy.service.relay.ProxyRelayService;
 import org.apache.rocketmq.remoting.protocol.ResponseCode;
 
 public class GrpcChannelManager implements StartAndShutdown {
+    private static final Striped<Lock> SESSION_LOCKS = Striped.lazyWeakLock(4096);
     private final ProxyRelayService proxyRelayService;
     private final GrpcClientSettingsManager grpcClientSettingsManager;
     protected final ConcurrentMap<String, GrpcClientChannel> clientIdChannelMap = new ConcurrentHashMap<>();
@@ -51,6 +54,7 @@ public class GrpcChannelManager implements StartAndShutdown {
     public GrpcChannelManager(ProxyRelayService proxyRelayService, GrpcClientSettingsManager grpcClientSettingsManager) {
         this.proxyRelayService = proxyRelayService;
         this.grpcClientSettingsManager = grpcClientSettingsManager;
+        grpcClientSettingsManager.setChannelManager(this);
         this.init();
     }
 
@@ -61,21 +65,47 @@ public class GrpcChannelManager implements StartAndShutdown {
         );
     }
 
+    public static Object sessionLock(String sessionKey) {
+        return SESSION_LOCKS.get(sessionKey);
+    }
+
     public GrpcClientChannel createChannel(ProxyContext ctx, String clientId) {
-        return this.clientIdChannelMap.computeIfAbsent(clientId,
+        return this.clientIdChannelMap.computeIfAbsent(ctx.getSessionKey(),
             k -> new GrpcClientChannel(proxyRelayService, grpcClientSettingsManager, this, ctx, clientId));
     }
 
-    public GrpcClientChannel getChannel(String clientId) {
-        return clientIdChannelMap.get(clientId);
+    public void expirePending(GrpcClientChannel channel, GrpcClientChannel.LocalConsumerRegistration pending) {
+        scheduledExecutorService.schedule(() -> {
+            synchronized (sessionLock(channel.getSessionKey())) {
+                if (!pending.registered && channel.getRegistration() == pending) {
+                    removeChannel(channel.getSessionKey(), channel);
+                }
+            }
+        }, ConfigurationManager.getProxyConfig().getChannelExpiredTimeout(), TimeUnit.MILLISECONDS);
+    }
+
+    public GrpcClientChannel getChannel(String sessionKey) {
+        return clientIdChannelMap.get(sessionKey);
     }
 
     public Collection<GrpcClientChannel> getClientChannels() {
         return clientIdChannelMap.values();
     }
 
-    public GrpcClientChannel removeChannel(String clientId) {
-        return this.clientIdChannelMap.remove(clientId);
+    public GrpcClientChannel removeChannel(String sessionKey) {
+        GrpcClientChannel channel = clientIdChannelMap.remove(sessionKey);
+        if (channel != null) {
+            channel.unbind();
+        }
+        return channel;
+    }
+
+    public boolean removeChannel(String sessionKey, GrpcClientChannel channel) {
+        if (!clientIdChannelMap.remove(sessionKey, channel)) {
+            return false;
+        }
+        channel.unbind();
+        return true;
     }
 
     public <T> String addResponseFuture(CompletableFuture<ProxyRelayResult<T>> responseFuture) {

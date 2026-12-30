@@ -16,6 +16,7 @@
  */
 package org.apache.rocketmq.proxy.grpc.v2.producer;
 
+import apache.rocketmq.v2.Code;
 import apache.rocketmq.v2.ForwardMessageToDeadLetterQueueRequest;
 import apache.rocketmq.v2.ForwardMessageToDeadLetterQueueResponse;
 import java.util.concurrent.CompletableFuture;
@@ -24,6 +25,7 @@ import org.apache.rocketmq.proxy.common.MessageReceiptHandle;
 import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.grpc.v2.AbstractMessagingActivity;
 import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcChannelManager;
+import org.apache.rocketmq.proxy.grpc.v2.channel.GrpcClientChannel;
 import org.apache.rocketmq.proxy.grpc.v2.common.GrpcClientSettingsManager;
 import org.apache.rocketmq.proxy.grpc.v2.common.ResponseBuilder;
 import org.apache.rocketmq.proxy.processor.MessagingProcessor;
@@ -44,7 +46,14 @@ public class ForwardMessageToDLQActivity extends AbstractMessagingActivity {
 
             String group = request.getGroup().getName();
             String handleString = request.getReceiptHandle();
-            MessageReceiptHandle messageReceiptHandle = messagingProcessor.removeReceiptHandle(ctx, grpcChannelManager.getChannel(ctx.getClientID()), group, request.getMessageId(), request.getReceiptHandle());
+            GrpcClientChannel channel = grpcChannelManager.getChannel(ctx.getSessionKey());
+            if (channel == null) {
+                return CompletableFuture.completedFuture(ForwardMessageToDeadLetterQueueResponse.newBuilder()
+                    .setStatus(ResponseBuilder.getInstance().buildStatus(Code.INTERNAL_SERVER_ERROR, "Client channel not found"))
+                    .build());
+            }
+            MessageReceiptHandle messageReceiptHandle = messagingProcessor.removeReceiptHandle(ctx, channel, group,
+                request.getMessageId(), handleString);
             if (messageReceiptHandle != null) {
                 handleString = messageReceiptHandle.getReceiptHandleStr();
             }

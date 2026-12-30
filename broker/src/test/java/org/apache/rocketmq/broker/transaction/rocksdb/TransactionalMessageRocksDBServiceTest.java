@@ -17,8 +17,11 @@
 package org.apache.rocketmq.broker.transaction.rocksdb;
 
 import io.netty.channel.Channel;
+import io.netty.channel.embedded.EmbeddedChannel;
 import java.lang.reflect.Method;
+import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.broker.BrokerController;
+import org.apache.rocketmq.broker.client.ClientChannelInfo;
 import org.apache.rocketmq.broker.client.ProducerManager;
 import org.apache.rocketmq.broker.client.net.Broker2Client;
 import org.apache.rocketmq.common.BrokerConfig;
@@ -26,6 +29,9 @@ import org.apache.rocketmq.common.message.MessageAccessor;
 import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.topic.TopicValidator;
+import org.apache.rocketmq.remoting.netty.AttributeKeys;
+import org.apache.rocketmq.remoting.protocol.LanguageCode;
+import org.apache.rocketmq.remoting.protocol.RequestCode;
 import org.apache.rocketmq.remoting.protocol.header.CheckTransactionStateRequestHeader;
 import org.apache.rocketmq.store.MessageStore;
 import org.apache.rocketmq.store.rocksdb.MessageRocksDBStorage;
@@ -38,7 +44,9 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -68,6 +76,34 @@ public class TransactionalMessageRocksDBServiceTest {
         when(messageStore.getTransMessageRocksDBStore()).thenReturn(transMessageRocksDBStore);
         when(transMessageRocksDBStore.getMessageRocksDBStorage()).thenReturn(messageRocksDBStorage);
         service = new TransactionalMessageRocksDBService(messageStore, brokerController);
+    }
+
+    @Test
+    public void strictRocksCheckFiltersUnauthenticatedProducers() throws Exception {
+        AuthConfig config = new AuthConfig();
+        config.setAuthenticationEnabled(true);
+        config.setAuthorizationEnabled(true);
+        config.setConfigName("rocks-check");
+        config.setAuthorizationWhitelist(String.valueOf(RequestCode.CHECK_TRANSACTION_STATE));
+        when(brokerController.getAuthConfig()).thenReturn(config);
+        when(brokerController.getBrokerConfig()).thenReturn(brokerConfig);
+        when(brokerController.getBroker2Client()).thenReturn(broker2Client);
+        ProducerManager manager = new ProducerManager();
+        when(brokerController.getProducerManager()).thenReturn(manager);
+        EmbeddedChannel producer = new EmbeddedChannel();
+        manager.registerProducer("group", new ClientChannelInfo(producer, "client", LanguageCode.JAVA, 0));
+        MessageExt message = new MessageExt();
+        MessageAccessor.putProperty(message, MessageConst.PROPERTY_REAL_TOPIC, "orders");
+        MessageAccessor.putProperty(message, MessageConst.PROPERTY_REAL_QUEUE_ID, "1");
+        MessageAccessor.putProperty(message, MessageConst.PROPERTY_PRODUCER_GROUP, "group");
+        Method send = TransactionalMessageRocksDBService.class.getDeclaredMethod("sendCheckMessage", MessageExt.class);
+        send.setAccessible(true);
+        send.invoke(service, message);
+        verify(broker2Client, never()).checkProducerTransactionState(any(), any(), any(), any());
+        producer.attr(AttributeKeys.AUTHENTICATED_PRINCIPAL)
+            .set(new AttributeKeys.AuthenticatedPrincipal("publisher", config.getConfigName()));
+        send.invoke(service, message);
+        verify(broker2Client).checkProducerTransactionState(eq("group"), eq(producer), any(), eq(message));
     }
 
     @Test
