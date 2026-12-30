@@ -60,6 +60,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -71,6 +72,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -200,6 +202,68 @@ public class DefaultMQProducerTest {
             }
         });
         countDownLatch.await(defaultTimeout, TimeUnit.MILLISECONDS);
+    }
+
+    @Test
+    public void testAsyncCountTimeoutDoesNotRetryRejectedCallback() {
+        assertSingleTimeoutCallback(message, 0, "semaphoreAsyncNum");
+    }
+
+    @Test
+    public void testAsyncSizeTimeoutRestoresCountPermitOnce() {
+        int byteLimit = 1024 * 1024;
+        producer.setBackPressureForAsyncSendSize(byteLimit);
+        assertSingleTimeoutCallback(new Message(topic, new byte[byteLimit + 1]), 200, "semaphoreAsyncSize");
+    }
+
+    private void assertSingleTimeoutCallback(Message msg, long timeout, String expectedLimit) {
+        producer.setEnableBackpressureForAsyncMode(true);
+        DefaultMQProducerImpl impl = producer.getDefaultMQProducerImpl();
+        int permits = impl.getSemaphoreAsyncSendNumAvailablePermits();
+        List<Throwable> failures = new ArrayList<>();
+        RejectedExecutionException rejection = new RejectedExecutionException("callback executor full");
+        SendCallback callback = new SendCallback() {
+            @Override
+            public void onSuccess(SendResult sendResult) {
+                throw new AssertionError("Unexpected send");
+            }
+
+            @Override
+            public void onException(Throwable e) {
+                failures.add(e);
+                throw rejection;
+            }
+        };
+
+        assertThat(assertThrows(RejectedExecutionException.class,
+            () -> producer.send(msg, callback, timeout))).isSameAs(rejection);
+        assertThat(impl.getSemaphoreAsyncSendNumAvailablePermits()).isEqualTo(permits);
+        assertThat(failures).hasSize(1);
+        assertThat(failures.get(0)).hasMessageContaining(expectedLimit);
+    }
+
+    @Test
+    public void testAsyncSenderRejectionStillRunsInlineWithBackpressure() throws Exception {
+        producer.setEnableBackpressureForAsyncMode(true);
+        ExecutorService sender = Executors.newSingleThreadExecutor();
+        sender.shutdown();
+        producer.setAsyncSenderExecutor(sender);
+        List<Throwable> failures = new ArrayList<>();
+
+        producer.send(zeroMsg, new SendCallback() {
+            @Override
+            public void onSuccess(SendResult sendResult) {
+                throw new AssertionError("Unexpected send");
+            }
+
+            @Override
+            public void onException(Throwable e) {
+                failures.add(e);
+            }
+        }, defaultTimeout);
+
+        assertThat(failures).hasSize(1);
+        assertThat(failures.get(0)).isInstanceOf(MQClientException.class).hasMessageContaining("message body length is zero");
     }
 
     @Test
