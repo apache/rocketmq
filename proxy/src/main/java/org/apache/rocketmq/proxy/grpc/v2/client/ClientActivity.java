@@ -116,10 +116,6 @@ public class ClientActivity extends AbstractMessagingActivity {
         return ctx.getSessionKey();
     }
 
-    protected String consumerInstance(ProxyContext ctx) {
-        return null;
-    }
-
     protected String consumerConnection(ProxyContext ctx) {
         return ctx.getRemoteAddress();
     }
@@ -267,7 +263,7 @@ public class ClientActivity extends AbstractMessagingActivity {
         if (members == null) {
             return null;
         }
-        String instance = consumerInstance(ctx);
+        String instance = ctx.getNamespaceV2();
         AuthConfig authConfig = ConfigurationManager.getAuthConfig();
         boolean aclDisabled = instance == null && ctx.getClientID().equals(ctx.getSessionKey())
             && authConfig != null && !authConfig.isAuthenticationEnabled() && !authConfig.isAuthorizationEnabled();

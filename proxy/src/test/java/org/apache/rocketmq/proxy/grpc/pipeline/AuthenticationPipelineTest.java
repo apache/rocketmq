@@ -24,6 +24,7 @@ import org.apache.rocketmq.auth.authentication.context.AuthenticationContext;
 import org.apache.rocketmq.auth.authentication.context.DefaultAuthenticationContext;
 import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.common.constant.GrpcConstants;
+import org.apache.rocketmq.proxy.common.ContextVariable;
 import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.processor.MessagingProcessor;
 import org.junit.Test;
@@ -33,6 +34,26 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 public class AuthenticationPipelineTest {
+
+    @Test
+    public void onlyResolvedNamespaceScopesSession() {
+        Metadata headers = new Metadata();
+        headers.put(GrpcConstants.CLIENT_ID, "client");
+        headers.put(GrpcConstants.NAMESPACE_ID, "from-header");
+        ProxyContext context = ProxyContext.create();
+        new ContextInitPipeline().execute(context, headers, TelemetryCommand.getDefaultInstance());
+        assertThat(context.getNamespace()).isEqualTo("from-header");
+        assertThat(context.getNamespaceV2()).isNull();
+        assertThat(context.getSessionKey()).isEqualTo("client");
+        context.bindGrpcSession("user");
+        assertThat(context.getSessionKey()).isEqualTo("client#User:user");
+
+        context.withVal(ContextVariable.NAMESPACE_V2, "a:#%");
+        context.bindGrpcSession("user");
+        assertThat(context.getSessionKey()).isEqualTo("client#Instance:a%3A%23%25#User:user");
+        context.bindGrpcSession(null);
+        assertThat(context.getSessionKey()).isEqualTo("client#Instance:a%3A%23%25#anon");
+    }
 
     @Test
     public void sessionKeyEscapesValuesAndLeavesBlankIdForValidation() {

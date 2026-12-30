@@ -43,6 +43,7 @@ import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
+import org.apache.rocketmq.proxy.common.ContextVariable;
 import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.common.channel.ChannelHelper;
 import org.apache.rocketmq.proxy.config.ConfigurationManager;
@@ -85,6 +86,7 @@ public class GrpcClientChannel extends ProxyChannel implements ChannelExtendAttr
 
     private final AtomicReference<Binding> telemetryCommandRef = new AtomicReference<>();
     private final String sessionKeyHash;
+    private final String instanceId;
     private final String sessionId = UUID.randomUUID().toString();
     private volatile Object registration;
     private final Object telemetryWriteLock = new Object();
@@ -103,6 +105,7 @@ public class GrpcClientChannel extends ProxyChannel implements ChannelExtendAttr
         this.grpcChannelManager = grpcChannelManager;
         this.grpcClientSettingsManager = grpcClientSettingsManager;
         this.clientId = clientId;
+        this.instanceId = ctx.getVal(ContextVariable.NAMESPACE_V2);
         this.sessionKeyHash = includeSessionHash ? sessionKeyHash(getSessionKey()) : null;
     }
 
@@ -204,7 +207,7 @@ public class GrpcClientChannel extends ProxyChannel implements ChannelExtendAttr
     }
 
     public String getInstanceId() {
-        return null;
+        return instanceId;
     }
 
     public Object getRegistration() {

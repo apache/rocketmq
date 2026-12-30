@@ -85,16 +85,17 @@ public class ProxyContext {
         if (StringUtils.isBlank(getClientID())) {
             return;
         }
+        String clientId = escape(getClientID());
+        String namespace = getNamespaceV2();
+        if (StringUtils.isNotBlank(namespace)) {
+            clientId += "#Instance:" + escape(namespace);
+        }
         String subject = StringUtils.isBlank(principal) ? "anon" : User.of(escape(principal)).getSubjectKey();
-        withVal(ContextVariable.SESSION_KEY, buildSessionKey(escape(getClientID()), subject));
+        withVal(ContextVariable.SESSION_KEY, clientId + "#" + subject);
         withVal(ContextVariable.SESSION_PRINCIPAL, StringUtils.isBlank(principal) ? null : principal);
     }
 
-    protected String buildSessionKey(String clientId, String subject) {
-        return clientId + "#" + subject;
-    }
-
-    protected static String escape(String value) {
+    private static String escape(String value) {
         return value.replace("%", "%25").replace("#", "%23").replace(":", "%3A");
     }
 
@@ -168,6 +169,11 @@ public class ProxyContext {
 
     public String getNamespace() {
         return this.getVal(ContextVariable.NAMESPACE);
+    }
+
+    // Only the server-resolved instance participates in session isolation.
+    public String getNamespaceV2() {
+        return this.getVal(ContextVariable.NAMESPACE_V2);
     }
 
     public void setClientType(String clientType) {

@@ -186,7 +186,7 @@ public class RemoteConsumerRecoveryTest extends BaseActivityTest {
 
     @Test
     public void aclDisabledCanReceiveBeforeLocalHeartbeat() throws Exception {
-        ctx = createContext();
+        ctx = createContext().setNamespace("from-header");
         addRemote(null, null, ClientType.PUSH_CONSUMER, TOPIC);
         RemoteChannel remoting = new RemoteChannel("peer", REMOTE_ADDR, LOCAL_ADDR, ChannelProtocolType.REMOTING, null);
         group.getChannelInfoTable().put(remoting, new ClientChannelInfo(remoting, CLIENT_ID, LanguageCode.JAVA, 5));
