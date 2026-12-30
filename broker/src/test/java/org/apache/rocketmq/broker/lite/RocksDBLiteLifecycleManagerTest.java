@@ -266,18 +266,17 @@ public class RocksDBLiteLifecycleManagerTest {
     }
 
     @Test
-    public void testForEachLiteTopicDropsReadMissTombstone() throws Exception {
+    public void testForEachLiteTopicDropsReadMiss() throws Exception {
         String parentTopic = UUID.randomUUID().toString();
         String lmqName = LiteUtil.toLmqName(parentTopic, UUID.randomUUID().toString());
         RocksDBConsumeQueueStore queueStore = (RocksDBConsumeQueueStore) messageStore.getQueueStore();
 
-        // reading the max offset of a never-dispatched lite topic leaves a -1 tombstone in the heap cache
+        // reading the max offset of a never-dispatched lite topic leaves nothing behind in the heap cache
         Assert.assertEquals(0, messageStore.getMaxOffsetInQueue(lmqName, 0));
-        Assert.assertEquals(Long.valueOf(-1L), queueStore.getHeapMaxCqOffsetTable().get(lmqName + "-0"));
+        Assert.assertNull(queueStore.getHeapMaxCqOffsetTable().get(lmqName + "-0"));
         Assert.assertFalse(queueStore.isLmqExist(lmqName));
 
-        // the enumeration must skip the tombstone instead of reporting an empty queue that the TTL
-        // check would repeatedly try to delete
+        // the enumeration must not report an empty queue that the TTL check would repeatedly try to delete
         List<String> visited = new ArrayList<>();
         liteLifecycleManager.forEachLiteTopic(triple -> {
             visited.add(triple.getLeft());

@@ -482,12 +482,12 @@ public class DefaultMessageStore implements MessageStore {
          */
         long maxPhysicalPosInLogicQueue = commitLog.getMinOffset();
         try {
-            Long dispatchFromPhyOffset = this.consumeQueueStore.getDispatchFromPhyOffset(true);
-            if (dispatchFromPhyOffset != null) {
-                maxPhysicalPosInLogicQueue = Math.max(maxPhysicalPosInLogicQueue, dispatchFromPhyOffset);
-            }
+            // the live max phyOffset of the consume queues, not the dispatch offset of the recovery, which would
+            // rewind the reput to a store that only receives a subset of the topics
+            maxPhysicalPosInLogicQueue = Math.max(maxPhysicalPosInLogicQueue,
+                this.consumeQueueStore.getMaxPhyOffsetInConsumeQueue());
         } catch (RocksDBException e) {
-            LOGGER.warn("Failed to get the dispatch offset of the consume queue, fall back to the commitLog min offset", e);
+            LOGGER.warn("Failed to get the max phyOffset of the consume queue, fall back to the commitLog min offset", e);
         }
         // If maxPhyPos(CQs) < minPhyPos(CommitLog), some newly deleted topics may be re-dispatched into cqs mistakenly.
         if (maxPhysicalPosInLogicQueue < 0) {
@@ -1616,7 +1616,10 @@ public class DefaultMessageStore implements MessageStore {
         Set<String> consumeQueueTopicSet = new HashSet<>();
         try {
             this.consumeQueueStore.forEachQueueKey((topic, queueId) -> {
-                consumeQueueTopicSet.add(topic);
+                // only the deletion candidates are collected, a full enumeration would grow with every LMQ
+                if (!retainTopics.contains(topic) && !TopicValidator.isSystemTopic(topic) && !MixAll.isLmq(topic)) {
+                    consumeQueueTopicSet.add(topic);
+                }
                 return true;
             });
         } catch (RocksDBException e) {
@@ -1625,12 +1628,7 @@ public class DefaultMessageStore implements MessageStore {
             return 0;
         }
         int deleteCount = 0;
-        for (String topicName : Sets.difference(consumeQueueTopicSet, retainTopics)) {
-            if (retainTopics.contains(topicName) ||
-                TopicValidator.isSystemTopic(topicName) ||
-                MixAll.isLmq(topicName)) {
-                continue;
-            }
+        for (String topicName : consumeQueueTopicSet) {
             deleteCount += this.deleteTopics(Sets.newHashSet(topicName));
         }
         return deleteCount;

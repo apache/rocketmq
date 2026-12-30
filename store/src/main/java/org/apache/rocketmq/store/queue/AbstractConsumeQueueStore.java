@@ -106,14 +106,6 @@ public abstract class AbstractConsumeQueueStore implements ConsumeQueueStoreInte
     }
 
     /**
-     * get max physic offset in consumeQueue
-     *
-     * @return the max physic offset in consumeQueue
-     * @throws RocksDBException only in rocksdb mode
-     */
-    public abstract long getMaxPhyOffsetInConsumeQueue() throws RocksDBException;
-
-    /**
      * destroy the specific consumeQueue
      *
      * @param consumeQueue consumeQueue to be destroyed

@@ -18,6 +18,7 @@ package org.apache.rocketmq.store.queue;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -261,19 +262,116 @@ public class RocksDBConsumeQueueStoreTest extends QueueTestBase {
     }
 
     @Test
-    public void testReadMissTombstoneDoesNotReportLmqExist() throws Exception {
+    public void testCleanDirtyDropsTheProductionOffset() throws Exception {
+        RocksDBConsumeQueueStore store = (RocksDBConsumeQueueStore) messageStore.getQueueStore();
+        String topic = "test-topic-" + UUID.randomUUID();
+
+        // two real messages reach both the offset column family and the production offset
+        for (int i = 0; i < 2; i++) {
+            MessageExtBrokerInner msg = buildMessage(topic, -1);
+            assertEquals(org.apache.rocketmq.store.PutMessageStatus.PUT_OK,
+                messageStore.putMessage(msg).getPutMessageStatus());
+        }
+        await().atMost(5, SECONDS).until(fullyDispatched(messageStore));
+        assertEquals(2L, store.getMaxOffsetInQueue(topic, 0));
+        assertEquals(Long.valueOf(2L), store.queueOffsetOperator.getTopicQueueNextOffset(topic + "-0"));
+
+        // the topic is gone from the configs, so the background cleanup takes its queues as dirty
+        topicConfigTableMap.remove(topic);
+        cleanDirty(store, topicConfigTableMap.keySet());
+
+        // the queues are gone and so is the production offset, otherwise a recreated topic would start from 2
+        assertEquals(0L, store.getMaxOffsetInQueue(topic, 0));
+        assertNull(store.queueOffsetOperator.getTopicQueueNextOffset(topic + "-0"));
+    }
+
+    private void cleanDirty(RocksDBConsumeQueueStore store, Set<String> existTopicSet) throws Exception {
+        Method method = RocksDBConsumeQueueStore.class.getDeclaredMethod("cleanDirty", Set.class);
+        method.setAccessible(true);
+        method.invoke(store, existTopicSet);
+    }
+
+    @Test
+    public void testCleanDirtySkipsTheRecreatedTopic() throws Exception {
+        RocksDBConsumeQueueStore store = (RocksDBConsumeQueueStore) messageStore.getQueueStore();
+        String topic = "test-topic-" + UUID.randomUUID();
+        topicConfigTableMap.put(topic, new TopicConfig(topic));
+
+        for (int i = 0; i < 2; i++) {
+            MessageExtBrokerInner msg = buildMessage(topic, -1);
+            assertEquals(org.apache.rocketmq.store.PutMessageStatus.PUT_OK,
+                messageStore.putMessage(msg).getPutMessageStatus());
+        }
+        await().atMost(5, SECONDS).until(fullyDispatched(messageStore));
+        assertEquals(2L, store.getMaxOffsetInQueue(topic, 0));
+
+        // the scan still takes the topic as dirty, the configs already hold it again
+        Set<String> scanned = new HashSet<>(topicConfigTableMap.keySet());
+        scanned.remove(topic);
+        cleanDirty(store, scanned);
+
+        // a recreated topic keeps its queues and its production offset, the commitlog does not replay them
+        assertEquals(2L, store.getMaxOffsetInQueue(topic, 0));
+        assertEquals(Long.valueOf(2L), store.queueOffsetOperator.getTopicQueueNextOffset(topic + "-0"));
+    }
+
+    @Test
+    public void testReadMissLeavesNoHeapEntry() throws Exception {
         RocksDBConsumeQueueStore store = (RocksDBConsumeQueueStore) messageStore.getQueueStore();
         String lmqName = MixAll.LMQ_PREFIX + UUID.randomUUID();
 
-        // reading the max offset of a never-dispatched queue leaves a -1 tombstone in the heap cache
+        // reading the max offset of a never-dispatched queue leaves nothing behind in the heap cache
         assertEquals(0, store.getMaxOffsetInQueue(lmqName, 0));
-        assertEquals(Long.valueOf(-1L), store.getHeapMaxCqOffsetTable().get(lmqName + "-0"));
-        // the tombstone records a read miss, not an existing queue
+        assertNull(store.getHeapMaxCqOffsetTable().get(lmqName + "-0"));
         assertFalse(store.isLmqExist(lmqName));
         assertEquals(0, store.getLmqNum());
 
         assertFalse(store.deleteTopic(lmqName));
         assertFalse(store.isLmqExist(lmqName));
+    }
+
+    @Test
+    public void testPersistedEmptyQueueIsNeitherEnumeratedNorCounted() throws Exception {
+        String root = messageStore.getMessageStoreConfig().getStorePathRootDir();
+        String topic = "test-topic-" + UUID.randomUUID();
+        String lmqName = MixAll.LMQ_PREFIX + UUID.randomUUID();
+
+        RocksDBConsumeQueueStore store = (RocksDBConsumeQueueStore) messageStore.getQueueStore();
+        // a queue initialized to an empty state persists a max offset of -1
+        store.updateCqOffset(lmqName, 0, 0L, -1L, true);
+        assertEmptyQueueLeavesNoTrace(store, lmqName);
+
+        // the same holds once the persisted state is loaded instead of written
+        messageStore.shutdown();
+        MessageStoreConfig storeConfig = new MessageStoreConfig();
+        storeConfig.setStoreType(StoreType.DEFAULT_ROCKSDB.getStoreType());
+        storeConfig.setEnableCompaction(false);
+        storeConfig.setEnableLmq(true);
+        storeConfig.setEnableMultiDispatch(true);
+        messageStore = createMessageStore(root, false, topicConfigTableMap, storeConfig);
+        messageStore.load();
+        messageStore.start();
+
+        store = (RocksDBConsumeQueueStore) messageStore.getQueueStore();
+        assertEmptyQueueLeavesNoTrace(store, lmqName);
+
+        // the first real dispatch turns it into a queue
+        putLmqMessage(topic, lmqName);
+        assertTrue(store.isLmqExist(lmqName));
+        assertEquals(1, store.getLmqNum());
+        assertEquals(1L, store.getMaxOffsetInQueue(lmqName, 0));
+
+        // and the deletion takes it out again
+        assertTrue(store.deleteTopic(lmqName));
+        assertFalse(store.isLmqExist(lmqName));
+        assertEquals(0, store.getLmqNum());
+    }
+
+    private void assertEmptyQueueLeavesNoTrace(RocksDBConsumeQueueStore store, String lmqName) throws Exception {
+        assertNull(store.getHeapMaxCqOffsetTable().get(lmqName + "-0"));
+        assertFalse(store.isLmqExist(lmqName));
+        assertEquals(0, store.getLmqNum());
+        assertEquals(0L, store.getMaxOffsetInQueue(lmqName, 0));
     }
 
     @Test

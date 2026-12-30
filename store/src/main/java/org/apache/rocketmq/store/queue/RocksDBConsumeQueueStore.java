@@ -178,7 +178,17 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
 
             for (Map.Entry<String, Set<Integer>> entry : topicQueueIdToBeDeletedMap.entrySet()) {
                 try {
+                    // the topic may have been recreated since the scan, its queues are no longer the dirty ones and
+                    // the commitlog does not replay them
+                    if (messageStore.getTopicConfigs().containsKey(entry.getKey())) {
+                        log.info("cleanDirty skip the recreated topic. topic={}", entry.getKey());
+                        continue;
+                    }
                     destroyQueues(entry.getKey(), entry.getValue());
+                    // the queues existed, so the production offsets must not survive a later recreation of the topic
+                    for (int queueId : entry.getValue()) {
+                        removeTopicQueueTable(entry.getKey(), queueId);
+                    }
                 } catch (Exception e) {
                     // one topic failing must not stop the remaining ones
                     log.error("cleanDirty delete topic failed. topic={}", entry.getKey(), e);
@@ -200,7 +210,9 @@ public class RocksDBConsumeQueueStore extends AbstractConsumeQueueStore {
     @Override
     public void recover(boolean concurrently) throws RocksDBException {
         start();
-        this.dispatchFromPhyOffset = getMaxPhyOffsetInConsumeQueue();
+        long maxPhyOffset = getMaxPhyOffsetInConsumeQueue();
+        // a store that never recorded a checkpoint has no watermark, which is not a real 0
+        this.dispatchFromPhyOffset = maxPhyOffset > 0 ? maxPhyOffset : -1L;
     }
 
     @Override

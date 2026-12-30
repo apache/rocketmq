@@ -99,7 +99,8 @@ public class RocksDBConsumeQueueOffsetTableTest {
         RocksIterator iterator = db.newIterator();
         Mockito.doReturn(iterator).when(rocksDBStorage).seekOffsetCF();
         Mockito.doReturn(columnFamilyHandle).when(rocksDBStorage).getOffsetCFHandle();
-        Mockito.doReturn(messageStoreConfig).when(messageStore).getMessageStoreConfig();
+        // a read miss no longer reaches the config, so this stub is not used by every test
+        Mockito.lenient().doReturn(messageStoreConfig).when(messageStore).getMessageStoreConfig();
         offsetTable = new RocksDBConsumeQueueOffsetTable(consumeQueueTable, rocksDBStorage, messageStore);
     }
 

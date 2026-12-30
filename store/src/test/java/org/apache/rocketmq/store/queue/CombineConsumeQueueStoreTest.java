@@ -18,6 +18,7 @@
 package org.apache.rocketmq.store.queue;
 
 import java.io.File;
+import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -403,6 +404,237 @@ public class CombineConsumeQueueStoreTest extends QueueTestBase {
             // the file store is visited first, its 0 must survive the later rocksdb watermark
             assertEquals(0L, (long) combineConsumeQueueStore.getDispatchFromPhyOffset(false));
         }
+    }
+
+    @Test
+    public void testEmptyAssignStoreKeepsTheFullReplay() throws Exception {
+        assertEmptyAssignStoreReplaysEverything(false);
+    }
+
+    @Test
+    public void testEmptyAssignStoreKeepsTheFullReplayWithRecheck() throws Exception {
+        assertEmptyAssignStoreReplaysEverything(true);
+    }
+
+    private void assertEmptyAssignStoreReplaysEverything(boolean recheckReputOffsetFromCq) throws Exception {
+        final String path = createBaseDir();
+        FileUtils.deleteDirectory(new File(path));
+        topicConfigTableMap.put(topic, new TopicConfig(topic, 1, 1, PermName.PERM_WRITE | PermName.PERM_READ));
+        final List<Long> phyOffsets = new ArrayList<>();
+
+        {
+            // only the rocksdb store ever dispatches, so the file store of the next load holds nothing at all
+            messageStoreConfig.setRocksdbCQDoubleWriteEnable(true);
+            messageStoreConfig.setRecheckReputOffsetFromCq(recheckReputOffsetFromCq);
+            messageStoreConfig.setCombineCQLoadingCQTypes(StoreType.DEFAULT_ROCKSDB.getStoreType());
+            messageStoreConfig.setCombineCQPreferCQType(StoreType.DEFAULT_ROCKSDB.getStoreType());
+            messageStoreConfig.setCombineAssignOffsetCQType(StoreType.DEFAULT_ROCKSDB.getStoreType());
+            messageStore = (DefaultMessageStore) createMessageStore(path, false, topicConfigTableMap, messageStoreConfig);
+            messageStore.load();
+            messageStore.start();
+
+            for (int i = 0; i < 2; i++) {
+                PutMessageResult result = messageStore.putMessage(buildMessage(topic, -1));
+                assertEquals(PutMessageStatus.PUT_OK, result.getPutMessageStatus());
+                phyOffsets.add(result.getAppendMessageResult().getWroteOffset());
+            }
+
+            CombineConsumeQueueStore combineConsumeQueueStore = (CombineConsumeQueueStore) messageStore.getQueueStore();
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(2L,
+                combineConsumeQueueStore.getRocksDBConsumeQueueStore().getMaxOffsetInQueue(topic, queueId)));
+
+            messageStore.shutdown();
+        }
+
+        {
+            // the file store becomes the assign store and has no watermark at all. The assign store is never
+            // skipped, so the commitlog recovery replays everything into the empty file store instead of
+            // selecting the rocksdb end, which would leave the file store empty and reuse logical offset 0.
+            messageStoreConfig.setCombineCQLoadingCQTypes(
+                StoreType.DEFAULT.getStoreType() + ";" + StoreType.DEFAULT_ROCKSDB.getStoreType());
+            messageStoreConfig.setCombineCQPreferCQType(StoreType.DEFAULT.getStoreType());
+            messageStoreConfig.setCombineAssignOffsetCQType(StoreType.DEFAULT.getStoreType());
+            messageStore = (DefaultMessageStore) createMessageStore(path, false, topicConfigTableMap, messageStoreConfig);
+            messageStore.load();
+
+            CombineConsumeQueueStore combineConsumeQueueStore = (CombineConsumeQueueStore) messageStore.getQueueStore();
+            ConsumeQueueStore fileStore = combineConsumeQueueStore.getConsumeQueueStore();
+            RocksDBConsumeQueueStore rocksdbStore = combineConsumeQueueStore.getRocksDBConsumeQueueStore();
+
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
+                assertEquals(2L, fileStore.getConsumeQueue(topic, queueId).getMaxOffsetInQueue());
+                assertEquals(2L, rocksdbStore.getMaxOffsetInQueue(topic, queueId));
+            });
+
+            // every replayed record of both stores points at the physical offset it was appended at
+            for (int i = 0; i < 2; i++) {
+                CqUnit fileUnit = fileStore.getConsumeQueue(topic, queueId).get(i);
+                CqUnit rocksdbUnit = rocksdbStore.getConsumeQueue(topic, queueId).get(i);
+                assertNotNull(fileUnit);
+                assertNotNull(rocksdbUnit);
+                assertEquals((long) phyOffsets.get(i), fileUnit.getPos());
+                assertEquals((long) phyOffsets.get(i), rocksdbUnit.getPos());
+            }
+
+            // the next append must not reuse a logical offset of the records that were just replayed
+            messageStore.start();
+            PutMessageResult result = messageStore.putMessage(buildMessage(topic, -1));
+            assertEquals(PutMessageStatus.PUT_OK, result.getPutMessageStatus());
+            assertEquals(2L, result.getAppendMessageResult().getLogicsOffset());
+        }
+    }
+
+    @Test
+    public void testDispatchFromPhyOffsetWithoutAnyWatermark() throws Exception {
+        topicConfigTableMap.put(topic, new TopicConfig(topic, 1, 1, PermName.PERM_WRITE | PermName.PERM_READ));
+
+        messageStoreConfig.setRocksdbCQDoubleWriteEnable(true);
+        messageStoreConfig.setCombineCQPreferCQType(StoreType.DEFAULT.getStoreType());
+        messageStoreConfig.setCombineAssignOffsetCQType(StoreType.DEFAULT.getStoreType());
+        messageStore = (DefaultMessageStore) createMessageStore(null, false, topicConfigTableMap, messageStoreConfig);
+        messageStore.load();
+        messageStore.start();
+
+        CombineConsumeQueueStore combineConsumeQueueStore = (CombineConsumeQueueStore) messageStore.getQueueStore();
+
+        // an empty store has no watermark at all, which is not a real 0, so the commitlog recovery dispatches from
+        // its beginning instead of skipping the very first message at phyOffset 0
+        assertEquals(-1L, (long) combineConsumeQueueStore.getRocksDBConsumeQueueStore().getDispatchFromPhyOffset(true));
+        assertEquals(-1L, (long) combineConsumeQueueStore.getDispatchFromPhyOffset(true));
+    }
+
+    @Test
+    public void testRecheckReadsTheLiveMaxPhyOffset() throws Exception {
+        topicConfigTableMap.put(topic, new TopicConfig(topic, 1, 1, PermName.PERM_WRITE | PermName.PERM_READ));
+
+        messageStoreConfig.setRocksdbCQDoubleWriteEnable(true);
+        messageStoreConfig.setCombineCQPreferCQType(StoreType.DEFAULT.getStoreType());
+        messageStoreConfig.setCombineAssignOffsetCQType(StoreType.DEFAULT.getStoreType());
+        messageStore = (DefaultMessageStore) createMessageStore(null, false, topicConfigTableMap, messageStoreConfig);
+        messageStore.load();
+        messageStore.start();
+
+        CombineConsumeQueueStore combineConsumeQueueStore = (CombineConsumeQueueStore) messageStore.getQueueStore();
+        ConsumeQueueStore fileStore = combineConsumeQueueStore.getConsumeQueueStore();
+        RocksDBConsumeQueueStore rocksdbStore = combineConsumeQueueStore.getRocksDBConsumeQueueStore();
+
+        // the file store takes two entries, the rocksdb store a single lagging one, which is what a selective
+        // double write leaves behind when the last LITE message is behind the traffic
+        for (int i = 0; i < 2; i++) {
+            fileStore.putMessagePositionInfoWrapper(new DispatchRequest(topic, queueId, (i + 1) * msgSize,
+                msgSize, i, System.currentTimeMillis(), i, null, null, 0, 0, null));
+        }
+        rocksdbStore.putMessagePositionInfoWrapper(new DispatchRequest(topic, queueId, msgSize,
+            msgSize, 0, System.currentTimeMillis(), 0, null, null, 0, 0, null));
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() ->
+            assertTrue(rocksdbStore.getMaxPhyOffsetInConsumeQueue() > 0));
+
+        // the recheck takes the live max of the inner stores, so a lagging store never rewinds the reput
+        assertTrue(rocksdbStore.getMaxPhyOffsetInConsumeQueue() < fileStore.getMaxPhyOffsetInConsumeQueue());
+        assertEquals(fileStore.getMaxPhyOffsetInConsumeQueue(),
+            combineConsumeQueueStore.getMaxPhyOffsetInConsumeQueue());
+    }
+
+    @Test
+    public void testRecheckIsNotAffectedByTheRecoverySnapshot() throws Exception {
+        topicConfigTableMap.put(topic, new TopicConfig(topic, 1, 1, PermName.PERM_WRITE | PermName.PERM_READ));
+
+        messageStoreConfig.setRocksdbCQDoubleWriteEnable(true);
+        messageStore = (DefaultMessageStore) createMessageStore(null, false, topicConfigTableMap, messageStoreConfig);
+        messageStore.load();
+        messageStore.start();
+
+        CombineConsumeQueueStore combineConsumeQueueStore = (CombineConsumeQueueStore) messageStore.getQueueStore();
+        RocksDBConsumeQueueStore rocksdbStore = combineConsumeQueueStore.getRocksDBConsumeQueueStore();
+
+        // the snapshot recovered on load belongs to the recovery only and stays untouched afterwards
+        assertEquals(-1L, (long) rocksdbStore.getDispatchFromPhyOffset(true));
+
+        long firstMsgEnd = 0;
+        long lastMsgEnd = 0;
+        for (int i = 0; i < 2; i++) {
+            PutMessageResult result = messageStore.putMessage(buildMessage(topic, -1));
+            assertEquals(PutMessageStatus.PUT_OK, result.getPutMessageStatus());
+            long msgEnd = result.getAppendMessageResult().getWroteOffset()
+                + result.getAppendMessageResult().getWroteBytes();
+            if (i == 0) {
+                firstMsgEnd = msgEnd;
+            }
+            lastMsgEnd = msgEnd;
+        }
+        final long truncateTo = firstMsgEnd;
+        final long dispatchEnd = lastMsgEnd;
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() ->
+            assertEquals(dispatchEnd, rocksdbStore.getMaxPhyOffsetInConsumeQueue()));
+
+        // a truncated checkpoint is picked up by the recheck, which reads the live value instead of the snapshot
+        rocksdbStore.truncateDirty(truncateTo);
+        assertEquals(truncateTo, rocksdbStore.getMaxPhyOffsetInConsumeQueue());
+        assertEquals(-1L, (long) rocksdbStore.getDispatchFromPhyOffset(true));
+    }
+
+    @Test
+    public void testRecheckReadsTheCheckpointTruncatedByTheRecovery() throws Exception {
+        final String path = createBaseDir();
+        FileUtils.deleteDirectory(new File(path));
+        topicConfigTableMap.put(topic, new TopicConfig(topic, 1, 1, PermName.PERM_WRITE | PermName.PERM_READ));
+
+        final long firstMsgEnd;
+        final int secondMsgBytes;
+        {
+            messageStoreConfig.setRocksdbCQDoubleWriteEnable(true);
+            messageStoreConfig.setRecheckReputOffsetFromCq(true);
+            messageStore = (DefaultMessageStore) createMessageStore(path, false, topicConfigTableMap, messageStoreConfig);
+            messageStore.load();
+            messageStore.start();
+
+            PutMessageResult first = messageStore.putMessage(buildMessage(topic, -1));
+            assertEquals(PutMessageStatus.PUT_OK, first.getPutMessageStatus());
+            firstMsgEnd = first.getAppendMessageResult().getWroteOffset()
+                + first.getAppendMessageResult().getWroteBytes();
+
+            PutMessageResult second = messageStore.putMessage(buildMessage(topic, -1));
+            assertEquals(PutMessageStatus.PUT_OK, second.getPutMessageStatus());
+            assertEquals(firstMsgEnd, second.getAppendMessageResult().getWroteOffset());
+            secondMsgBytes = second.getAppendMessageResult().getWroteBytes();
+
+            CombineConsumeQueueStore combineConsumeQueueStore = (CombineConsumeQueueStore) messageStore.getQueueStore();
+            await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(2L,
+                combineConsumeQueueStore.getRocksDBConsumeQueueStore().getMaxOffsetInQueue(topic, queueId)));
+
+            messageStore.shutdown();
+        }
+
+        // the second record is invalidated on disk, so the next load truncates the log and the checkpoint
+        File commitLogFile = new File(messageStoreConfig.getStorePathCommitLog(), String.format("%020d", 0));
+        try (RandomAccessFile raf = new RandomAccessFile(commitLogFile, "rw")) {
+            raf.seek(firstMsgEnd + secondMsgBytes / 2);
+            raf.write(0xFF);
+        }
+
+        messageStore = (DefaultMessageStore) createMessageStore(path, false, topicConfigTableMap, messageStoreConfig);
+        assertTrue(messageStore.load());
+        messageStore.start();
+
+        CombineConsumeQueueStore combineConsumeQueueStore = (CombineConsumeQueueStore) messageStore.getQueueStore();
+        RocksDBConsumeQueueStore rocksdbStore = combineConsumeQueueStore.getRocksDBConsumeQueueStore();
+
+        // the recheck reads the checkpoint the recovery truncated, so the reput resumes at the truncated end
+        assertEquals(firstMsgEnd, messageStore.getReputFromOffset());
+        assertEquals(1L, rocksdbStore.getMaxOffsetInQueue(topic, queueId));
+
+        // a replacement record written at the truncated end reaches its consume queue
+        PutMessageResult replacement = messageStore.putMessage(buildMessage(topic, -1));
+        assertEquals(PutMessageStatus.PUT_OK, replacement.getPutMessageStatus());
+        assertEquals(firstMsgEnd, replacement.getAppendMessageResult().getWroteOffset());
+        assertEquals(1L, replacement.getAppendMessageResult().getLogicsOffset());
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
+            CqUnit unit = rocksdbStore.getConsumeQueue(topic, queueId).get(1L);
+            assertNotNull(unit);
+            assertEquals(firstMsgEnd, unit.getPos());
+            assertEquals(replacement.getAppendMessageResult().getWroteBytes(), unit.getSize());
+        });
     }
 
     @Test

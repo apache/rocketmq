@@ -83,11 +83,6 @@ public class RocksDBLiteLifecycleManager extends AbstractLiteLifecycleManager {
             if (!LiteUtil.isLiteTopicQueue(queueName)) {
                 continue;
             }
-            if (entry.getValue() == -1L) {
-                // a read miss tombstone is not an existing queue, reporting it as an empty one
-                // would make the TTL check delete it over and over
-                continue;
-            }
             Triple<String, Long, Long> triple = Triple.of(queueName, entry.getValue() + 1, null);
             try {
                 if (!function.apply(triple)) {

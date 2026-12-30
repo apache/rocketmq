@@ -127,6 +127,14 @@ public interface ConsumeQueueStoreInterface extends CommitLogDispatchStore {
     void forEachQueueKey(QueueKeyVisitor visitor) throws RocksDBException;
 
     /**
+     * The live max physic offset the consume queues have been dispatched to.
+     *
+     * @return the max physic offset in consumeQueue
+     * @throws RocksDBException only in rocksdb mode
+     */
+    long getMaxPhyOffsetInConsumeQueue() throws RocksDBException;
+
+    /**
      * Assign queue offset.
      * @param msg message itself
      * @throws RocksDBException only in rocksdb mode

@@ -392,6 +392,12 @@ public abstract class AbstractRocksDBStorage {
                 callback.accept(iterator.key(), iterator.value());
                 iterator.next();
             }
+            try {
+                // an invalid iterator is not a finished scan, log it so an incomplete result can be told apart
+                iterator.status();
+            } catch (RocksDBException e) {
+                LOGGER.error("iterate interrupted, the collected entries are incomplete. dbPath={}", this.dbPath, e);
+            }
         } finally {
             if (startSlice != null) {
                 startSlice.close();
