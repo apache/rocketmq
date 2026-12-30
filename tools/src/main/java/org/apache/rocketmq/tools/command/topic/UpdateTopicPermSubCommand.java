@@ -92,9 +92,7 @@ public class UpdateTopicPermSubCommand implements SubCommand {
             assert queueDatas != null && queueDatas.size() > 0;
             QueueData queueData = queueDatas.get(0);
             topicConfig.setTopicName(topic);
-            topicConfig.setWriteQueueNums(queueData.getWriteQueueNums());
-            topicConfig.setReadQueueNums(queueData.getReadQueueNums());
-            topicConfig.setTopicSysFlag(queueData.getTopicSysFlag());
+            copyQueueData(queueData, topicConfig);
             //new perm
             int perm;
             if (commandLine.hasOption('p')) {
@@ -135,6 +133,7 @@ public class UpdateTopicPermSubCommand implements SubCommand {
                                 System.out.printf("new perm equals to the old one!%n");
                                 return;
                             }
+                            copyQueueData(data, topicConfig);
                             break;
                         }
                     }
@@ -152,8 +151,10 @@ public class UpdateTopicPermSubCommand implements SubCommand {
                 Set<String> masterSet =
                     CommandUtil.fetchMasterAddrByClusterName(defaultMQAdminExt, clusterName);
                 for (String addr : masterSet) {
+                    QueueData brokerQueueData = findQueueData(topicRouteData, addr, queueData);
+                    copyQueueData(brokerQueueData, topicConfig);
                     defaultMQAdminExt.createAndUpdateTopicConfig(addr, topicConfig);
-                    System.out.printf("update topic perm from %s to %s in %s success.%n", queueData.getPerm(), perm, addr);
+                    System.out.printf("update topic perm from %s to %s in %s success.%n", brokerQueueData.getPerm(), perm, addr);
                 }
                 return;
             }
@@ -163,5 +164,29 @@ public class UpdateTopicPermSubCommand implements SubCommand {
         } finally {
             defaultMQAdminExt.shutdown();
         }
+    }
+
+    private static void copyQueueData(QueueData queueData, TopicConfig topicConfig) {
+        topicConfig.setWriteQueueNums(queueData.getWriteQueueNums());
+        topicConfig.setReadQueueNums(queueData.getReadQueueNums());
+        topicConfig.setTopicSysFlag(queueData.getTopicSysFlag());
+    }
+
+    /**
+     * Brokers can hold a different number of queues for the same topic, so look up the data of the given master.
+     */
+    private static QueueData findQueueData(TopicRouteData topicRouteData, String masterAddr, QueueData defaultData) {
+        for (BrokerData brokerData : topicRouteData.getBrokerDatas()) {
+            if (brokerData.getBrokerAddrs() == null
+                || !masterAddr.equals(brokerData.getBrokerAddrs().get(MixAll.MASTER_ID))) {
+                continue;
+            }
+            for (QueueData queueData : topicRouteData.getQueueDatas()) {
+                if (queueData.getBrokerName().equals(brokerData.getBrokerName())) {
+                    return queueData;
+                }
+            }
+        }
+        return defaultData;
     }
 }
