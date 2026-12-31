@@ -38,7 +38,10 @@ import org.apache.rocketmq.broker.subscription.SubscriptionGroupManager;
 import org.apache.rocketmq.broker.topic.TopicConfigManager;
 import org.apache.rocketmq.broker.transaction.TransactionalMessageService;
 import org.apache.rocketmq.common.BrokerConfig;
+import org.apache.rocketmq.common.KeyBuilder;
+import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
+import org.apache.rocketmq.common.constant.PermName;
 import org.apache.rocketmq.common.message.Message;
 import org.apache.rocketmq.common.message.MessageAccessor;
 import org.apache.rocketmq.common.message.MessageClientIDSetter;
@@ -58,6 +61,7 @@ import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.apache.rocketmq.remoting.protocol.header.ConsumerSendMsgBackRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.SendMessageRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.SendMessageResponseHeader;
+import org.apache.rocketmq.remoting.protocol.subscription.SubscriptionGroupConfig;
 import org.apache.rocketmq.store.AppendMessageResult;
 import org.apache.rocketmq.store.AppendMessageStatus;
 import org.apache.rocketmq.store.MessageStore;
@@ -68,6 +72,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -75,8 +80,12 @@ import org.mockito.junit.MockitoJUnitRunner;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
@@ -101,13 +110,15 @@ public class SendMessageProcessorTest {
 
     private String topic = "FooBar";
     private String group = "FooBarGroup";
+    private final MessageExt storedMessage = new MessageExt();
+    private TopicConfigManager topicConfigManager;
 
     @Before
     public void init() {
         brokerController.setMessageStore(messageStore);
         // Initialize BrokerMetricsManager to prevent NPE in tests
         brokerController.setBrokerMetricsManager(new BrokerMetricsManager(brokerController));
-        TopicConfigManager topicConfigManager = new TopicConfigManager(brokerController);
+        topicConfigManager = spy(new TopicConfigManager(brokerController));
         topicConfigManager.getTopicConfigTable().put(topic, new TopicConfig(topic));
         SubscriptionGroupManager subscriptionGroupManager = new SubscriptionGroupManager(brokerController);
         when(brokerController.getSubscriptionGroupManager()).thenReturn(subscriptionGroupManager);
@@ -117,7 +128,8 @@ public class SendMessageProcessorTest {
         when(messageStore.now()).thenReturn(System.currentTimeMillis());
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress(1024));
         when(handlerContext.channel()).thenReturn(channel);
-        when(messageStore.lookMessageByOffset(anyLong())).thenReturn(new MessageExt());
+        storedMessage.setTopic(topic);
+        when(messageStore.lookMessageByOffset(anyLong())).thenReturn(storedMessage);
         sendMessageProcessor = new SendMessageProcessor(brokerController);
     }
 
@@ -291,14 +303,179 @@ public class SendMessageProcessorTest {
 
     @Test
     public void testProcessRequest_WithMsgBack() throws Exception {
-        when(messageStore.putMessage(any(MessageExtBrokerInner.class))).
-            thenReturn(new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK)));
-        final RemotingCommand request = createSendMsgBackCommand(RequestCode.CONSUMER_SEND_MSG_BACK);
+        allowSendBackWrite();
+        final RemotingCommand request = createSendMsgBackCommand(topic, 4);
 
         sendMessageProcessor = new SendMessageProcessor(brokerController);
         final RemotingCommand response = sendMessageProcessor.processRequest(handlerContext, request);
         assertThat(response).isNotNull();
         assertThat(response.getCode()).isEqualTo(ResponseCode.SUCCESS);
+    }
+
+    @Test
+    public void testSendBackLiteTopicUsesParentTopic() throws Exception {
+        MessageAccessor.setLiteTopic(storedMessage, "child");
+        allowSendBackWrite();
+        assertThat(sendBack(topic, 0)).isEqualTo(ResponseCode.SUCCESS);
+        ArgumentCaptor<MessageExtBrokerInner> written = ArgumentCaptor.forClass(MessageExtBrokerInner.class);
+        verify(messageStore).putMessage(written.capture());
+        assertThat(written.getValue().getProperty(MessageConst.PROPERTY_LITE_TOPIC)).isEqualTo("child");
+        assertThat(written.getValue().getProperty(MessageConst.PROPERTY_RETRY_TOPIC)).isEqualTo(topic);
+    }
+
+    @Test
+    public void testSendBackRejectsInvalidOriginBeforeLookup() throws Exception {
+        String retry = MixAll.getRetryTopic(group);
+        for (String origin : new String[] {null, " ", TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC, "rmq_sys_test",
+            "%RETRY%other", retry + "_", retry + "+ ", retry + "_%RETRY%other"}) {
+            assertThat(sendBack(origin, 0)).as("origin %s", origin).isEqualTo(ResponseCode.NO_PERMISSION);
+        }
+        verify(messageStore, never()).lookMessageByOffset(anyLong());
+        verifyNoSendBackWrite();
+    }
+
+    @Test
+    public void testSendBackDisabledGroupSkipsLookupAfterValidation() throws Exception {
+        SubscriptionGroupConfig config = new SubscriptionGroupConfig();
+        config.setGroupName(group);
+        config.setRetryQueueNums(0);
+        brokerController.getSubscriptionGroupManager().getSubscriptionGroupTable().put(group, config);
+        assertThat(sendBack(null, 0)).isEqualTo(ResponseCode.NO_PERMISSION);
+        assertThat(sendBack("%RETRY%other", -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+        assertThat(sendBack(TopicValidator.RMQ_SYS_SCHEDULE_TOPIC, 0)).isEqualTo(ResponseCode.NO_PERMISSION);
+        assertThat(sendBack(topic, 0)).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(sendBack(topic, -1)).isEqualTo(ResponseCode.SUCCESS);
+        verify(messageStore, never()).lookMessageByOffset(anyLong());
+        verifyNoSendBackWrite();
+    }
+
+    @Test
+    public void testSendBackRejectsUnrelatedAndInternalMessagesBeforeTopicCreation() throws Exception {
+        MessageAccessor.putProperty(storedMessage, MessageConst.PROPERTY_REAL_TOPIC, topic);
+        for (String actual : new String[] {"OtherTopic", "%RETRY%other", TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC,
+            TopicValidator.RMQ_SYS_ROCKSDB_TRANS_HALF_TOPIC, TopicValidator.RMQ_SYS_SCHEDULE_TOPIC, "rmq_sys_test"}) {
+            storedMessage.setTopic(actual);
+            assertThat(sendBack(topic, -1)).as("stored topic %s", actual).isEqualTo(ResponseCode.NO_PERMISSION);
+        }
+        assertThat(storedMessage.getProperty(MessageConst.PROPERTY_RETRY_TOPIC)).isNull();
+        verifyNoSendBackWrite();
+    }
+
+    @Test
+    public void testSendBackMissingMessageDoesNotCreateTopic() throws Exception {
+        when(messageStore.lookMessageByOffset(anyLong())).thenReturn(null);
+        assertThat(sendBack(topic, 0)).isEqualTo(ResponseCode.SYSTEM_ERROR);
+        verifyNoSendBackWrite();
+    }
+
+    @Test
+    public void testSendBackPushRetryWithAndWithoutRestoredTopic() throws Exception {
+        String retry = MixAll.getRetryTopic(group);
+        storedMessage.setTopic(retry);
+        assertThat(sendBack(topic, 0)).isEqualTo(ResponseCode.NO_PERMISSION);
+        assertThat(sendBack("%LMQ%child", 0)).isEqualTo(ResponseCode.NO_PERMISSION);
+        MessageAccessor.putProperty(storedMessage, MessageConst.PROPERTY_RETRY_TOPIC, topic);
+        assertThat(sendBack("OtherTopic", 0)).isEqualTo(ResponseCode.NO_PERMISSION);
+        verifyNoSendBackWrite();
+        allowSendBackWrite();
+        assertThat(sendBack(topic, 0)).isEqualTo(ResponseCode.SUCCESS);
+        assertThat(sendBack(retry, 0)).isEqualTo(ResponseCode.SUCCESS);
+    }
+
+    @Test
+    public void testSendBackChecksOriginGroupWhenPopV1AndPushRetryNamesCoincide() throws Exception {
+        String originGroup = group;
+        String popRetry = KeyBuilder.buildPopRetryTopicV1(topic, originGroup);
+        group = originGroup + "_" + topic;
+        String pushRetry = MixAll.getRetryTopic(group);
+        assertThat(pushRetry).isEqualTo(popRetry);
+        storedMessage.setTopic(popRetry);
+        MessageAccessor.putProperty(storedMessage, MessageConst.PROPERTY_ORIGIN_GROUP, originGroup);
+        allowSendBackWrite();
+
+        assertThat(sendBack(pushRetry, -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+        verifyNoSendBackWrite();
+
+        group = originGroup;
+        assertThat(sendBack(popRetry, -1)).isEqualTo(ResponseCode.SUCCESS);
+    }
+
+    @Test
+    public void testSendBackChecksOriginGroupWithRestoredTopic() throws Exception {
+        storedMessage.setTopic(MixAll.getRetryTopic(group));
+        MessageAccessor.putProperty(storedMessage, MessageConst.PROPERTY_RETRY_TOPIC, topic);
+        MessageAccessor.putProperty(storedMessage, MessageConst.PROPERTY_ORIGIN_GROUP, "OtherGroup");
+        allowSendBackWrite();
+
+        assertThat(sendBack(topic, 0)).isEqualTo(ResponseCode.NO_PERMISSION);
+        verifyNoSendBackWrite();
+
+        MessageAccessor.putProperty(storedMessage, MessageConst.PROPERTY_ORIGIN_GROUP, group);
+        assertThat(sendBack(topic, 0)).isEqualTo(ResponseCode.SUCCESS);
+    }
+
+    @Test
+    public void testSendBackPopRetryChecksTopicAndGroup() throws Exception {
+        group = "Group_With_Underscores";
+        String[] popTopics = {KeyBuilder.buildPopRetryTopicV1(topic, group), KeyBuilder.buildPopRetryTopicV2(topic, group)};
+        MessageAccessor.putProperty(storedMessage, MessageConst.PROPERTY_ORIGIN_GROUP, "OtherGroup");
+        for (String popTopic : popTopics) {
+            storedMessage.setTopic(popTopic);
+            assertThat(sendBack(popTopic, -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+            assertThat(sendBack(topic, -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+        }
+        MessageAccessor.putProperty(storedMessage, MessageConst.PROPERTY_ORIGIN_GROUP, group);
+        storedMessage.setTopic(popTopics[1]);
+        assertThat(sendBack("OtherTopic", -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+        assertThat(sendBack(popTopics[0], -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+        verifyNoSendBackWrite();
+        allowSendBackWrite();
+        for (String popTopic : popTopics) {
+            storedMessage.setTopic(popTopic);
+            assertThat(sendBack(popTopic, -1)).isEqualTo(ResponseCode.SUCCESS);
+            assertThat(sendBack(topic, -1)).isEqualTo(ResponseCode.SUCCESS);
+        }
+        MessageAccessor.clearProperty(storedMessage, MessageConst.PROPERTY_ORIGIN_GROUP);
+        assertThat(sendBack(topic, -1)).isEqualTo(ResponseCode.SUCCESS);
+    }
+
+    @Test
+    public void testSendBackLmqDispatchPreservesParentAcrossRetries() throws Exception {
+        String child = "%LMQ%child";
+        String dispatch = "%LMQ%first," + child;
+        MessageAccessor.putProperty(storedMessage, MessageConst.PROPERTY_INNER_MULTI_DISPATCH, dispatch);
+        assertThat(sendBack("%LMQ%chi", 0)).isEqualTo(ResponseCode.NO_PERMISSION);
+        verifyNoSendBackWrite();
+        allowSendBackWrite();
+        assertThat(sendBack(child, 0)).isEqualTo(ResponseCode.SUCCESS);
+        ArgumentCaptor<MessageExtBrokerInner> written = ArgumentCaptor.forClass(MessageExtBrokerInner.class);
+        verify(messageStore).putMessage(written.capture());
+        MessageExt retry = written.getValue();
+        assertThat(retry.getTopic()).isEqualTo(MixAll.getRetryTopic(group));
+        assertThat(retry.getProperty(MessageConst.PROPERTY_RETRY_TOPIC)).isEqualTo(topic);
+        assertThat(retry.getProperty(MessageConst.PROPERTY_INNER_MULTI_DISPATCH)).isEqualTo(dispatch);
+        when(messageStore.lookMessageByOffset(anyLong())).thenReturn(retry);
+        assertThat(sendBack("%LMQ%other", 0)).isEqualTo(ResponseCode.NO_PERMISSION);
+        assertThat(sendBack(child, 0)).isEqualTo(ResponseCode.SUCCESS);
+        verify(messageStore, times(2)).putMessage(any(MessageExtBrokerInner.class));
+    }
+
+    @Test
+    public void testSendBackToDlqStillRequiresWritableRetryTopic() throws Exception {
+        TopicConfig retry = new TopicConfig(MixAll.getRetryTopic(group));
+        retry.setPerm(PermName.PERM_READ);
+        topicConfigManager.getTopicConfigTable().put(retry.getTopicName(), retry);
+        assertThat(sendBack(topic, -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+        storedMessage.setReconsumeTimes(16);
+        assertThat(sendBack(topic, 0)).isEqualTo(ResponseCode.NO_PERMISSION);
+        assertThat(topicConfigManager.getTopicConfigTable()).doesNotContainKey(MixAll.getDLQTopic(group));
+        verify(messageStore, never()).putMessage(any(MessageExtBrokerInner.class));
+        retry.setPerm(PermName.PERM_READ | PermName.PERM_WRITE);
+        allowSendBackWrite();
+        assertThat(sendBack(topic, 0)).isEqualTo(ResponseCode.SUCCESS);
+        ArgumentCaptor<MessageExtBrokerInner> written = ArgumentCaptor.forClass(MessageExtBrokerInner.class);
+        verify(messageStore).putMessage(written.capture());
+        assertThat(written.getValue().getTopic()).isEqualTo(MixAll.getDLQTopic(group));
     }
 
     @Test
@@ -359,9 +536,8 @@ public class SendMessageProcessorTest {
 
     @Test
     public void testProcessRequest_WithMsgBackWithConsumeMessageAfterHook() throws Exception {
-        when(messageStore.putMessage(any(MessageExtBrokerInner.class))).
-            thenReturn(new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK)));
-        final RemotingCommand request = createSendMsgBackCommand(RequestCode.CONSUMER_SEND_MSG_BACK);
+        allowSendBackWrite();
+        final RemotingCommand request = createSendMsgBackCommand(topic, 4);
 
         sendMessageProcessor = new SendMessageProcessor(brokerController);
         List<ConsumeMessageHook> consumeMessageHookList = new ArrayList<>();
@@ -481,15 +657,30 @@ public class SendMessageProcessorTest {
         return request;
     }
 
-    private RemotingCommand createSendMsgBackCommand(int requestCode) {
+    private void verifyNoSendBackWrite() {
+        verify(topicConfigManager, never()).createTopicInSendMessageBackMethod(anyString(), anyInt(), anyInt(), anyInt());
+        verify(messageStore, never()).putMessage(any(MessageExtBrokerInner.class));
+    }
+
+    private void allowSendBackWrite() {
+        when(messageStore.putMessage(any(MessageExtBrokerInner.class))).thenReturn(
+            new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK)));
+    }
+
+    private int sendBack(String originTopic, int delayLevel) throws Exception {
+        return sendMessageProcessor.processRequest(handlerContext, createSendMsgBackCommand(originTopic, delayLevel)).getCode();
+    }
+
+    private RemotingCommand createSendMsgBackCommand(String originTopic, int delayLevel) {
         ConsumerSendMsgBackRequestHeader requestHeader = new ConsumerSendMsgBackRequestHeader();
 
         requestHeader.setMaxReconsumeTimes(3);
-        requestHeader.setDelayLevel(4);
+        requestHeader.setDelayLevel(delayLevel);
         requestHeader.setGroup(group);
+        requestHeader.setOriginTopic(originTopic);
         requestHeader.setOffset(123L);
 
-        RemotingCommand request = RemotingCommand.createRequestCommand(requestCode, requestHeader);
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.CONSUMER_SEND_MSG_BACK, requestHeader);
         request.makeCustomHeaderToNet();
         return request;
     }

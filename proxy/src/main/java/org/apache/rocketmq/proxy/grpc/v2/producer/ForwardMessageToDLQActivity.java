@@ -16,6 +16,7 @@
  */
 package org.apache.rocketmq.proxy.grpc.v2.producer;
 
+import apache.rocketmq.v2.Code;
 import apache.rocketmq.v2.ForwardMessageToDeadLetterQueueRequest;
 import apache.rocketmq.v2.ForwardMessageToDeadLetterQueueResponse;
 import java.util.concurrent.CompletableFuture;
@@ -28,6 +29,7 @@ import org.apache.rocketmq.proxy.grpc.v2.common.GrpcClientSettingsManager;
 import org.apache.rocketmq.proxy.grpc.v2.common.ResponseBuilder;
 import org.apache.rocketmq.proxy.processor.MessagingProcessor;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.ResponseCode;
 
 public class ForwardMessageToDLQActivity extends AbstractMessagingActivity {
 
@@ -68,8 +70,11 @@ public class ForwardMessageToDLQActivity extends AbstractMessagingActivity {
 
     protected ForwardMessageToDeadLetterQueueResponse convertToForwardMessageToDeadLetterQueueResponse(ProxyContext ctx,
         RemotingCommand result) {
+        ResponseBuilder responseBuilder = ResponseBuilder.getInstance();
         return ForwardMessageToDeadLetterQueueResponse.newBuilder()
-            .setStatus(ResponseBuilder.getInstance().buildStatus(result.getCode(), result.getRemark()))
+            .setStatus(result.getCode() == ResponseCode.NO_PERMISSION
+                ? responseBuilder.buildStatus(Code.FORBIDDEN, result.getRemark())
+                : responseBuilder.buildStatus(result.getCode(), result.getRemark()))
             .build();
     }
 }

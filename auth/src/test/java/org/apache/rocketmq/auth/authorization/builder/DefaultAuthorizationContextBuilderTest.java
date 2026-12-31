@@ -412,6 +412,7 @@ public class DefaultAuthorizationContextBuilderTest {
         Assert.assertTrue(builder.build(channelHandlerContext, endTransactionWithoutTopic).isEmpty());
         ConsumerSendMsgBackRequestHeader consumerSendMsgBackRequestHeader = new ConsumerSendMsgBackRequestHeader();
         consumerSendMsgBackRequestHeader.setGroup("group");
+        consumerSendMsgBackRequestHeader.setOriginTopic("%RETRY%group");
         request = RemotingCommand.createRequestCommand(RequestCode.CONSUMER_SEND_MSG_BACK, consumerSendMsgBackRequestHeader);
         request.setVersion(441);
         request.addExtField("AccessKey", "rocketmq");
@@ -577,6 +578,36 @@ public class DefaultAuthorizationContextBuilderTest {
     }
 
     @Test
+    public void buildSendBackChecksGroupAndOriginalTopic() {
+        mockRemotingChannel();
+        ConsumerSendMsgBackRequestHeader header = new ConsumerSendMsgBackRequestHeader();
+        header.setGroup("group_a");
+        for (String originTopic : Arrays.asList("topic_b", "%RETRY%group_a_topic_b", "%RETRY%group_a+topic_b")) {
+            header.setOriginTopic(originTopic);
+            List<DefaultAuthorizationContext> result = builder.build(channelHandlerContext,
+                remotingRequest(RequestCode.CONSUMER_SEND_MSG_BACK, header, null));
+            assertResourceSet(result, "Group:group_a", "Topic:topic_b");
+            assertActions(result, "Group:group_a", Action.SUB);
+            assertActions(result, "Topic:topic_b", Action.SUB);
+        }
+    }
+
+    @Test
+    public void rejectInvalidSendBackOriginTopic() {
+        mockRemotingChannel();
+        ConsumerSendMsgBackRequestHeader header = new ConsumerSendMsgBackRequestHeader();
+        header.setGroup("group");
+        for (String originTopic : Arrays.asList(null, "", " ", "%RETRY%otherGroup", "%RETRY%otherGroup_topic",
+            "%RETRY%otherGroup+topic", "%RETRY%group2_topic", "%RETRY%group_", "%RETRY%group+",
+            "%RETRY%group_ ", "%RETRY%group+ ", "%RETRY%group_%RETRY%group", "%RETRY%group+%RETRY%group")) {
+            header.setOriginTopic(originTopic);
+            RemotingCommand request = remotingRequest(RequestCode.CONSUMER_SEND_MSG_BACK, header, null);
+            Assert.assertThrows("originTopic=" + originTopic, AuthorizationException.class,
+                () -> builder.build(channelHandlerContext, request));
+        }
+    }
+
+    @Test
     public void rejectBlankResourcesForExistingRemotingRequests() {
         mockRemotingChannel();
 
@@ -614,6 +645,7 @@ public class DefaultAuthorizationContextBuilderTest {
 
         RemotingCommand sendBackRequest = remotingRequest(RequestCode.CONSUMER_SEND_MSG_BACK, null, null);
         sendBackRequest.addExtField("group", " ");
+        sendBackRequest.addExtField("originTopic", "topic");
         Assert.assertThrows(AuthorizationException.class,
             () -> builder.build(channelHandlerContext, sendBackRequest));
 

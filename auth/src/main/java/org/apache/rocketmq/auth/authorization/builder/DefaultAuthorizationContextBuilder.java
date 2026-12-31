@@ -101,6 +101,7 @@ import org.apache.rocketmq.remoting.protocol.subscription.SubscriptionGroupConfi
 public class DefaultAuthorizationContextBuilder implements AuthorizationContextBuilder {
 
     private static final String TOPIC = "topic";
+    private static final String ORIGIN_TOPIC = "originTopic";
     private static final String GROUP = "group";
     private static final String B = "b";
     private static final String CONSUMER_GROUP = "consumerGroup";
@@ -263,8 +264,25 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, viewResource, Action.GET, sourceIp));
                     break;
                 case RequestCode.CONSUMER_SEND_MSG_BACK:
-                    group = Resource.ofGroup(requireResource(fields.get(GROUP), "consumer group"));
+                    String sendBackGroup = requireResource(fields.get(GROUP), "consumer group");
+                    group = Resource.ofGroup(sendBackGroup);
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
+                    String originTopic = requireResource(fields.get(ORIGIN_TOPIC), "origin topic");
+                    if (NamespaceUtil.isRetryTopic(originTopic)) {
+                        String retryTopic = MixAll.getRetryTopic(sendBackGroup);
+                        if (originTopic.equals(retryTopic)) {
+                            break;
+                        }
+                        if (!originTopic.startsWith(retryTopic + "_") && !originTopic.startsWith(retryTopic + "+")) {
+                            throw new AuthorizationException("retry topic does not match consumer group.");
+                        }
+                        originTopic = requireResource(originTopic.substring(retryTopic.length() + 1), "origin topic");
+                        if (NamespaceUtil.isRetryTopic(originTopic)) {
+                            throw new AuthorizationException("nested retry topic is not allowed.");
+                        }
+                    }
+                    topic = Resource.ofTopic(originTopic);
+                    result.add(DefaultAuthorizationContext.of(subject, topic, Action.SUB, sourceIp));
                     break;
                 case RequestCode.PULL_MESSAGE:
                 case RequestCode.LITE_PULL_MESSAGE:

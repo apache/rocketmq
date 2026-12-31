@@ -16,16 +16,20 @@
  */
 package org.apache.rocketmq.proxy.service.message;
 
+import java.util.concurrent.CompletableFuture;
 import org.apache.rocketmq.client.exception.MQClientException;
+import org.apache.rocketmq.client.impl.mqclient.MQClientAPIExt;
+import org.apache.rocketmq.client.impl.mqclient.MQClientAPIFactory;
 import org.apache.rocketmq.common.consumer.ReceiptHandle;
 import org.apache.rocketmq.common.message.MessageClientIDSetter;
 import org.apache.rocketmq.proxy.common.ProxyContext;
 import org.apache.rocketmq.proxy.common.ProxyException;
 import org.apache.rocketmq.proxy.common.ProxyExceptionCode;
-import org.apache.rocketmq.client.impl.mqclient.MQClientAPIFactory;
 import org.apache.rocketmq.proxy.service.route.TopicRouteService;
+import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.apache.rocketmq.remoting.protocol.header.AckMessageRequestHeader;
+import org.apache.rocketmq.remoting.protocol.header.ConsumerSendMsgBackRequestHeader;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -40,13 +44,32 @@ import static org.mockito.Mockito.when;
 public class ClusterMessageServiceTest {
 
     private TopicRouteService topicRouteService;
+    private MQClientAPIFactory mqClientAPIFactory;
     private ClusterMessageService clusterMessageService;
 
     @Before
     public void before() {
         this.topicRouteService = mock(TopicRouteService.class);
-        MQClientAPIFactory mqClientAPIFactory = mock(MQClientAPIFactory.class);
+        this.mqClientAPIFactory = mock(MQClientAPIFactory.class);
         this.clusterMessageService = new ClusterMessageService(this.topicRouteService, mqClientAPIFactory);
+    }
+
+    @Test
+    public void testSendMessageBackDenied() throws Exception {
+        ProxyContext context = ProxyContext.create();
+        ReceiptHandle handle = ReceiptHandle.builder().brokerName("broker").build();
+        ConsumerSendMsgBackRequestHeader header = new ConsumerSendMsgBackRequestHeader();
+        MQClientAPIExt client = mock(MQClientAPIExt.class);
+        when(mqClientAPIFactory.getClient()).thenReturn(client);
+        when(topicRouteService.getBrokerAddr(context, handle.getBrokerName())).thenReturn("127.0.0.1:10911");
+        when(client.sendMessageBackAsync("127.0.0.1:10911", header, 1000L))
+            .thenReturn(CompletableFuture.completedFuture(
+                RemotingCommand.createResponseCommand(ResponseCode.NO_PERMISSION, "permission denied")));
+
+        RemotingCommand response = clusterMessageService.sendMessageBack(context, handle, "msgId", header, 1000L).get();
+
+        assertEquals(ResponseCode.NO_PERMISSION, response.getCode());
+        assertEquals("permission denied", response.getRemark());
     }
 
     @Test

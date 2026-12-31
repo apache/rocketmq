@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.metrics.BrokerMetricsManager;
 import org.apache.rocketmq.broker.mqtrace.ConsumeMessageContext;
@@ -32,6 +33,7 @@ import org.apache.rocketmq.broker.mqtrace.SendMessageContext;
 import org.apache.rocketmq.broker.mqtrace.SendMessageHook;
 import org.apache.rocketmq.common.AbortProcessException;
 import org.apache.rocketmq.common.BrokerConfig;
+import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.MQVersion;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
@@ -123,13 +125,34 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
             return response;
         }
 
+        String group = requestHeader.getGroup();
+        String originTopic = requestHeader.getOriginTopic();
+        if (!isValidOriginTopic(group, originTopic)) {
+            response.setCode(ResponseCode.NO_PERMISSION);
+            response.setRemark("invalid origin topic for send back");
+            return response;
+        }
+
         if (subscriptionGroupConfig.getRetryQueueNums() <= 0) {
             response.setCode(ResponseCode.SUCCESS);
             response.setRemark(null);
             return response;
         }
 
-        String newTopic = MixAll.getRetryTopic(requestHeader.getGroup());
+        // Check ownership on the receiving broker before creating any topic on the master.
+        MessageExt msgExt = currentBroker.getMessageStore().lookMessageByOffset(requestHeader.getOffset());
+        if (null == msgExt) {
+            response.setCode(ResponseCode.SYSTEM_ERROR);
+            response.setRemark("look message by offset failed, " + requestHeader.getOffset());
+            return response;
+        }
+        if (!matchesSendBackMessage(group, originTopic, msgExt)) {
+            response.setCode(ResponseCode.NO_PERMISSION);
+            response.setRemark("message does not match the origin topic and consumer group");
+            return response;
+        }
+
+        String newTopic = MixAll.getRetryTopic(group);
         int queueIdInt = this.random.nextInt(subscriptionGroupConfig.getRetryQueueNums());
 
         int topicSysFlag = 0;
@@ -151,14 +174,6 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
         if (!PermName.isWriteable(topicConfig.getPerm())) {
             response.setCode(ResponseCode.NO_PERMISSION);
             response.setRemark(String.format("the topic[%s] sending message is forbidden", newTopic));
-            return response;
-        }
-
-        // Look message from the origin message store
-        MessageExt msgExt = currentBroker.getMessageStore().lookMessageByOffset(requestHeader.getOffset());
-        if (null == msgExt) {
-            response.setCode(ResponseCode.SYSTEM_ERROR);
-            response.setRemark("look message by offset failed, " + requestHeader.getOffset());
             return response;
         }
 
@@ -331,6 +346,73 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
         }
 
         return response;
+    }
+
+    private static boolean isForbiddenSystemTopic(String topic) {
+        return StringUtils.isBlank(topic) || TopicValidator.isNotAllowedSendTopic(topic)
+            || topic.startsWith(TopicValidator.SYSTEM_TOPIC_PREFIX);
+    }
+
+    private static boolean isValidOriginTopic(String group, String originTopic) {
+        if (isForbiddenSystemTopic(originTopic)) {
+            return false;
+        }
+        if (!NamespaceUtil.isRetryTopic(originTopic)) {
+            return true;
+        }
+        String retryTopic = MixAll.getRetryTopic(group);
+        if (retryTopic.equals(originTopic)) {
+            return true;
+        }
+        if (!originTopic.startsWith(retryTopic + "_") && !originTopic.startsWith(retryTopic + "+")) {
+            return false;
+        }
+        String topic = originTopic.substring(retryTopic.length() + 1);
+        return !isForbiddenSystemTopic(topic) && !NamespaceUtil.isRetryTopic(topic);
+    }
+
+    private static boolean matchesSendBackMessage(String group, String originTopic, MessageExt msgExt) {
+        String topic = msgExt.getTopic();
+        if (isForbiddenSystemTopic(topic)) {
+            return false;
+        }
+        if (!NamespaceUtil.isRetryTopic(topic)) {
+            return originTopic.equals(topic) || matchesLmqDispatch(originTopic, topic, msgExt);
+        }
+
+        // Pop V1 and Push retry topic names can coincide.
+        String originGroup = msgExt.getProperty(MessageConst.PROPERTY_ORIGIN_GROUP);
+        if (StringUtils.isNotEmpty(originGroup) && !group.equals(originGroup)) {
+            return false;
+        }
+        if (MixAll.getRetryTopic(group).equals(topic)) {
+            if (NamespaceUtil.isRetryTopic(originTopic)) {
+                return originTopic.equals(topic);
+            }
+            String retryTopic = msgExt.getProperty(MessageConst.PROPERTY_RETRY_TOPIC);
+            return originTopic.equals(retryTopic) || matchesLmqDispatch(originTopic, retryTopic, msgExt);
+        }
+
+        if (NamespaceUtil.isRetryTopic(originTopic)) {
+            return originTopic.equals(topic);
+        }
+        return topic.equals(KeyBuilder.buildPopRetryTopicV1(originTopic, group))
+            || topic.equals(KeyBuilder.buildPopRetryTopicV2(originTopic, group));
+    }
+
+    private static boolean matchesLmqDispatch(String originTopic, String parentTopic, MessageExt msgExt) {
+        if (!MixAll.isLmq(originTopic) || StringUtils.isBlank(parentTopic) || !MixAll.topicAllowsLMQ(parentTopic)) {
+            return false;
+        }
+        String dispatch = msgExt.getProperty(MessageConst.PROPERTY_INNER_MULTI_DISPATCH);
+        if (StringUtils.isNotBlank(dispatch)) {
+            for (String queue : StringUtils.split(dispatch, MixAll.LMQ_DISPATCH_SEPARATOR)) {
+                if (originTopic.equals(queue)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public boolean hasConsumeMessageHook() {
