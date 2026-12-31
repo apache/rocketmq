@@ -56,6 +56,7 @@ import org.apache.rocketmq.auth.authorization.context.DefaultAuthorizationContex
 import org.apache.rocketmq.auth.authorization.exception.AuthorizationException;
 import org.apache.rocketmq.auth.authorization.model.Resource;
 import org.apache.rocketmq.auth.config.AuthConfig;
+import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.action.Action;
@@ -104,6 +105,8 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
     private static final String GROUP = "group";
     private static final String B = "b";
     private static final String CONSUMER_GROUP = "consumerGroup";
+    private static final String SRC_GROUP = "srcGroup";
+    private static final String DEST_GROUP = "destGroup";
     private final AuthConfig authConfig;
     private final RequestHeaderRegistry requestHeaderRegistry;
 
@@ -261,6 +264,45 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     Resource viewResource = NamespaceUtil.isRetryTopic(viewTopic)
                         ? Resource.ofGroup(viewTopic) : Resource.ofTopic(viewTopic);
                     result.add(DefaultAuthorizationContext.of(subject, viewResource, Action.GET, sourceIp));
+                    break;
+                case RequestCode.CONSUME_MESSAGE_DIRECTLY:
+                    String directGroup = requireResource(fields.get(CONSUMER_GROUP), "consumer group");
+                    String directTopic = requireResource(fields.get(TOPIC), "topic");
+                    group = Resource.ofGroup(directGroup);
+                    result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
+                    if (NamespaceUtil.isRetryTopic(directTopic)) {
+                        String retryGroup = requireResource(
+                            KeyBuilder.parseGroup(directTopic, directGroup), "retry group");
+                        Resource retryResource = Resource.ofGroup(retryGroup);
+                        if (!group.equals(retryResource)) {
+                            result.add(DefaultAuthorizationContext.of(subject, retryResource, Action.SUB, sourceIp));
+                        }
+                        if (directTopic.equals(MixAll.getRetryTopic(retryGroup))) {
+                            break;
+                        }
+                        directTopic = requireResource(KeyBuilder.parseNormalTopic(directTopic, retryGroup), "topic");
+                    }
+                    topic = Resource.ofTopic(directTopic);
+                    result.add(DefaultAuthorizationContext.of(subject, topic, Action.SUB, sourceIp));
+                    break;
+                case RequestCode.CLONE_GROUP_OFFSET:
+                    String srcGroup = requireResource(fields.get(SRC_GROUP), "source group");
+                    String destGroup = requireResource(fields.get(DEST_GROUP), "destination group");
+                    String cloneTopic = requireResource(fields.get(TOPIC), "topic");
+                    result.add(DefaultAuthorizationContext.of(subject,
+                        Resource.ofGroup(srcGroup), Action.GET, sourceIp));
+                    result.add(DefaultAuthorizationContext.of(subject,
+                        Resource.ofGroup(destGroup), Action.UPDATE, sourceIp));
+                    if (!NamespaceUtil.isRetryTopic(cloneTopic)) {
+                        result.add(DefaultAuthorizationContext.of(subject,
+                            Resource.ofTopic(cloneTopic), Action.UPDATE, sourceIp));
+                    } else if (!cloneTopic.equals(MixAll.getRetryTopic(srcGroup))) {
+                        String prefix = KeyBuilder.buildPopRetryTopic("", srcGroup,
+                            KeyBuilder.isPopRetryTopicV2(cloneTopic));
+                        if (!cloneTopic.startsWith(prefix)) {
+                            throw new AuthorizationException("retry topic does not match source group.");
+                        }
+                    }
                     break;
                 case RequestCode.CONSUMER_SEND_MSG_BACK:
                     group = Resource.ofGroup(requireResource(fields.get(GROUP), "consumer group"));

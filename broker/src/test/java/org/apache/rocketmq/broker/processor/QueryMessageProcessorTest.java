@@ -210,6 +210,30 @@ public class QueryMessageProcessorTest {
         verify(channel).writeAndFlush(any());
     }
 
+    @Test
+    public void testViewMessageByIdMatchesFullRetryAndDlqTopic() throws Exception {
+        for (String topic : Arrays.asList("%RETRY%group", "%RETRY%group_T", "%RETRY%group+T", "%DLQ%group")) {
+            when(messageStore.selectOneMessageByOffset(0L))
+                .thenReturn(messageResult(topic, null), messageResult(topic, null));
+            Assert.assertNull(queryMessageProcessor.processRequest(handlerContext, createViewMessageRequest(topic)));
+            RemotingCommand response = queryMessageProcessor.processRequest(handlerContext,
+                createViewMessageRequest("T"));
+            Assert.assertEquals(ResponseCode.NO_PERMISSION, response.getCode());
+        }
+    }
+
+    @Test
+    public void testViewMessageByIdMatchesLmqAfterRestoringTimerTopic() throws Exception {
+        RemotingCommand request = createViewMessageRequest("%LMQ%target");
+        when(messageStore.selectOneMessageByOffset(0L)).thenReturn(
+            messageResult(TimerMessageStore.TIMER_TOPIC, "parentTopic", "%LMQ%target"),
+            messageResult(TimerMessageStore.TIMER_TOPIC, "parentTopic", "%LMQ%other"));
+        Assert.assertNull(queryMessageProcessor.processRequest(handlerContext, request));
+        RemotingCommand response = queryMessageProcessor.processRequest(handlerContext, request);
+        Assert.assertEquals(ResponseCode.NO_PERMISSION, response.getCode());
+        verify(channel).writeAndFlush(any());
+    }
+
     private RemotingCommand createViewMessageRequest(String topic) {
         ViewMessageRequestHeader header = new ViewMessageRequestHeader();
         header.setTopic(topic);

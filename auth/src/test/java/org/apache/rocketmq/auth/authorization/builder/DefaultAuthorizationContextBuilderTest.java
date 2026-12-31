@@ -82,6 +82,8 @@ import org.apache.rocketmq.remoting.protocol.body.QueryAssignmentRequestBody;
 import org.apache.rocketmq.remoting.protocol.body.SetMessageRequestModeRequestBody;
 import org.apache.rocketmq.remoting.protocol.body.SubscriptionGroupList;
 import org.apache.rocketmq.remoting.protocol.body.UnlockBatchRequestBody;
+import org.apache.rocketmq.remoting.protocol.header.CloneGroupOffsetRequestHeader;
+import org.apache.rocketmq.remoting.protocol.header.ConsumeMessageDirectlyResultRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.ConsumerSendMsgBackRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateTopicRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateUserRequestHeader;
@@ -899,6 +901,101 @@ public class DefaultAuthorizationContextBuilderTest {
     }
 
     @Test
+    public void buildConsumeDirectlyAndCloneOffsetForNonRetryTopics() {
+        mockRemotingChannel();
+
+        for (String topic : Arrays.asList("orders", "%DLQ%group", "%LMQ%queue")) {
+            assertDirectConsumeResources("group", topic, "Group:group", "Topic:" + topic);
+
+            List<DefaultAuthorizationContext> result = cloneOffsetContexts("src", "dest", topic);
+            assertResourceSet(result, "Group:src", "Group:dest", "Topic:" + topic);
+            assertActions(result, "Group:src", Action.GET);
+            assertActions(result, "Group:dest", Action.UPDATE);
+            assertActions(result, "Topic:" + topic, Action.UPDATE);
+        }
+    }
+
+    @Test
+    public void rejectMissingConsumeDirectlyAndCloneOffsetResources() {
+        mockRemotingChannel();
+
+        for (String blank : Arrays.asList(null, " ")) {
+            Assert.assertThrows(AuthorizationException.class, () -> directConsumeContexts(blank, "topic"));
+            Assert.assertThrows(AuthorizationException.class, () -> directConsumeContexts("group", blank));
+            Assert.assertThrows(AuthorizationException.class, () -> cloneOffsetContexts(blank, "dest", "topic"));
+            Assert.assertThrows(AuthorizationException.class, () -> cloneOffsetContexts("src", blank, "topic"));
+            Assert.assertThrows(AuthorizationException.class, () -> cloneOffsetContexts("src", "dest", blank));
+        }
+    }
+
+    @Test
+    public void buildConsumeDirectlyForRetryTopics() {
+        mockRemotingChannel();
+
+        assertDirectConsumeResources("group", "%RETRY%group", "Group:group");
+        assertDirectConsumeResources("group", "%RETRY%other", "Group:group", "Group:other");
+        assertDirectConsumeResources("group", "%RETRY%group+topic", "Group:group", "Topic:topic");
+        assertDirectConsumeResources("group", "%RETRY%group_other+topic",
+            "Group:group", "Group:group_other", "Topic:topic");
+
+        assertDirectConsumeResources("orders_v1", "%RETRY%orders_v1_pay_eu", "Group:orders_v1", "Topic:pay_eu");
+        assertDirectConsumeResources("orders_eu", "%RETRY%orders_eu", "Group:orders_eu");
+        assertDirectConsumeResources("orders", "%RETRY%orders_eu", "Group:orders", "Topic:eu");
+        assertDirectConsumeResources("other", "%RETRY%orders_eu", "Group:other", "Group:orders_eu");
+        assertDirectConsumeResources("group", "%RETRY%%RETRY%group", "Group:group");
+        assertDirectConsumeResources("group", "%RETRY%group_%RETRY%topic", "Group:group", "Topic:%RETRY%topic");
+        assertDirectConsumeResources("group", "%RETRY%group+%RETRY%topic", "Group:group", "Topic:%RETRY%topic");
+    }
+
+    @Test
+    public void buildCloneOffsetOnlyForSourceGroupRetryTopics() {
+        mockRemotingChannel();
+
+        for (String suffix : Arrays.asList("", "_pay_eu", "+pay_eu", "+pay+eu", "+pay+",
+            "_", "_ ", "_%RETRY%topic", "+", "+ ", "+%RETRY%topic")) {
+            List<DefaultAuthorizationContext> result = cloneOffsetContexts("src_v1", "dest", "%RETRY%src_v1" + suffix);
+            assertResourceSet(result, "Group:src_v1", "Group:dest");
+            assertActions(result, "Group:src_v1", Action.GET);
+            assertActions(result, "Group:dest", Action.UPDATE);
+        }
+
+        for (String topic : Arrays.asList("%RETRY%", "%RETRY%  ", "%RETRY%%RETRY%src", "%RETRY%+topic",
+            "%RETRY% +topic", "%RETRY%src2", "%RETRY%dest", "%RETRY%other_topic",
+            "%RETRY%src_other+topic", "%RETRY%dest+pay+eu", "%RETRY%src_other+pay+eu")) {
+            Assert.assertThrows(topic, AuthorizationException.class, () -> cloneOffsetContexts("src", "dest", topic));
+        }
+    }
+
+    @Test
+    public void rejectMalformedDirectConsumeRetryTopics() {
+        mockRemotingChannel();
+
+        for (String topic : Arrays.asList("%RETRY%", "%RETRY%  ", "%RETRY%group_", "%RETRY%group_ ",
+            "%RETRY%+topic", "%RETRY% +topic", "%RETRY%group+", "%RETRY%group+ ",
+            "%RETRY%group+topic+extra", "%RETRY%group+topic+")) {
+            Assert.assertThrows(topic, AuthorizationException.class, () -> directConsumeContexts("group", topic));
+        }
+    }
+
+    @Test
+    public void buildCloneOffsetKeepsBothActionsForSameGroup() {
+        mockRemotingChannel();
+
+        List<DefaultAuthorizationContext> normal = cloneOffsetContexts("group", "group", "topic");
+        assertResourceSet(normal, "Group:group", "Group:group", "Topic:topic");
+        assertActions(normal, "Topic:topic", Action.UPDATE);
+        List<DefaultAuthorizationContext> retry = cloneOffsetContexts("group", "group", "%RETRY%group");
+        assertResourceSet(retry, "Group:group", "Group:group");
+        for (List<DefaultAuthorizationContext> result : Arrays.asList(normal, retry)) {
+            for (Action action : Arrays.asList(Action.GET, Action.UPDATE)) {
+                Assert.assertTrue(result.stream().anyMatch(context ->
+                    "Group:group".equals(context.getResource().getResourceKey())
+                        && Collections.singletonList(action).equals(context.getActions())));
+            }
+        }
+    }
+
+    @Test
     public void buildConsumerStartOffsetRequestsForTopicReadAndSubscription() {
         mockRemotingChannel();
 
@@ -1545,6 +1642,30 @@ public class DefaultAuthorizationContextBuilderTest {
         assertResourceOrder(result, "Group:group", "Topic:parentTopic");
         assertActions(result, "Group:group", Action.SUB);
         assertActions(result, "Topic:parentTopic", Action.SUB);
+    }
+
+    private List<DefaultAuthorizationContext> directConsumeContexts(String group, String topic) {
+        ConsumeMessageDirectlyResultRequestHeader header = new ConsumeMessageDirectlyResultRequestHeader();
+        header.setConsumerGroup(group);
+        header.setTopic(topic);
+        return builder.build(channelHandlerContext,
+            remotingRequest(RequestCode.CONSUME_MESSAGE_DIRECTLY, header, null));
+    }
+
+    private void assertDirectConsumeResources(String group, String topic, String... resourceKeys) {
+        List<DefaultAuthorizationContext> result = directConsumeContexts(group, topic);
+        assertResourceSet(result, resourceKeys);
+        for (DefaultAuthorizationContext context : result) {
+            Assert.assertEquals(Collections.singletonList(Action.SUB), context.getActions());
+        }
+    }
+
+    private List<DefaultAuthorizationContext> cloneOffsetContexts(String src, String dest, String topic) {
+        CloneGroupOffsetRequestHeader header = new CloneGroupOffsetRequestHeader();
+        header.setSrcGroup(src);
+        header.setDestGroup(dest);
+        header.setTopic(topic);
+        return builder.build(channelHandlerContext, remotingRequest(RequestCode.CLONE_GROUP_OFFSET, header, null));
     }
 
     private BatchAck batchAck(String topic, String group, String retry) {

@@ -23,18 +23,31 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.DefaultChannelId;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.acl.common.SessionCredentials;
+import org.apache.rocketmq.auth.authentication.enums.UserStatus;
 import org.apache.rocketmq.auth.authentication.enums.UserType;
+import org.apache.rocketmq.auth.authentication.factory.AuthenticationFactory;
 import org.apache.rocketmq.auth.authentication.manager.AuthenticationMetadataManager;
 import org.apache.rocketmq.auth.authentication.model.Subject;
 import org.apache.rocketmq.auth.authentication.model.User;
+import org.apache.rocketmq.auth.authentication.provider.AuthenticationMetadataProvider;
+import org.apache.rocketmq.auth.authentication.provider.LocalAuthenticationMetadataProvider;
 import org.apache.rocketmq.auth.authorization.enums.Decision;
+import org.apache.rocketmq.auth.authorization.enums.PolicyType;
+import org.apache.rocketmq.auth.authorization.factory.AuthorizationFactory;
 import org.apache.rocketmq.auth.authorization.manager.AuthorizationMetadataManager;
 import org.apache.rocketmq.auth.authorization.model.Acl;
 import org.apache.rocketmq.auth.authorization.model.Environment;
+import org.apache.rocketmq.auth.authorization.model.Policy;
+import org.apache.rocketmq.auth.authorization.model.PolicyEntry;
 import org.apache.rocketmq.auth.authorization.model.Resource;
+import org.apache.rocketmq.auth.authorization.provider.AuthorizationMetadataProvider;
+import org.apache.rocketmq.auth.authorization.provider.LocalAuthorizationMetadataProvider;
 import org.apache.rocketmq.auth.config.AuthConfig;
 import org.apache.rocketmq.broker.BrokerController;
+import org.apache.rocketmq.broker.auth.pipeline.AuthorizationPipeline;
 import org.apache.rocketmq.broker.client.ClientChannelInfo;
 import org.apache.rocketmq.broker.client.ConsumerGroupInfo;
 import org.apache.rocketmq.broker.client.ConsumerManager;
@@ -47,6 +60,7 @@ import org.apache.rocketmq.broker.offset.ConsumerOffsetManager;
 import org.apache.rocketmq.broker.schedule.ScheduleMessageService;
 import org.apache.rocketmq.broker.subscription.SubscriptionGroupManager;
 import org.apache.rocketmq.broker.topic.TopicConfigManager;
+import org.apache.rocketmq.common.AbortProcessException;
 import org.apache.rocketmq.common.BoundaryType;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.KeyBuilder;
@@ -55,6 +69,7 @@ import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.TopicFilterType;
 import org.apache.rocketmq.common.TopicQueueId;
+import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.action.Action;
 import org.apache.rocketmq.common.attribute.AttributeParser;
 import org.apache.rocketmq.common.constant.FIleReadaheadMode;
@@ -76,6 +91,7 @@ import org.apache.rocketmq.remoting.protocol.DataVersion;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
 import org.apache.rocketmq.remoting.protocol.RemotingSerializable;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
+import org.apache.rocketmq.remoting.protocol.RequestHeaderRegistry;
 import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.apache.rocketmq.remoting.protocol.body.AclInfo;
 import org.apache.rocketmq.remoting.protocol.body.ConsumerOffsetSerializeWrapper;
@@ -92,6 +108,8 @@ import org.apache.rocketmq.remoting.protocol.body.TopicConfigSerializeWrapper;
 import org.apache.rocketmq.remoting.protocol.body.UnlockBatchRequestBody;
 import org.apache.rocketmq.remoting.protocol.body.UserInfo;
 import org.apache.rocketmq.remoting.protocol.header.CheckRocksdbCqWriteProgressRequestHeader;
+import org.apache.rocketmq.remoting.protocol.header.CloneGroupOffsetRequestHeader;
+import org.apache.rocketmq.remoting.protocol.header.ConsumeMessageDirectlyResultRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateAclRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateTopicRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.CreateUserRequestHeader;
@@ -149,6 +167,7 @@ import org.apache.rocketmq.store.util.LibC;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -163,6 +182,8 @@ import java.net.SocketAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -193,15 +214,20 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
 public class AdminBrokerProcessorTest {
+
+    private static final String IPV4_MSG_ID = MessageDecoder.createMessageId(new InetSocketAddress("127.0.0.1", 10911), 42L);
 
     private AdminBrokerProcessor adminBrokerProcessor;
 
@@ -265,6 +291,11 @@ public class AdminBrokerProcessorTest {
 
     @Mock
     private ClientChannelInfo clientChannelInfo;
+
+    @BeforeClass
+    public static void initRequestHeaders() {
+        RequestHeaderRegistry.getInstance().initialize();
+    }
 
     @Before
     public void init() throws Exception {
@@ -2247,11 +2278,15 @@ public class AdminBrokerProcessorTest {
 
     private SelectMappedBufferResult createSelectMappedBufferResult(String realTopic) throws Exception {
         MessageExt message = createDefaultMessageExt();
-        message.setBody("body".getBytes(StandardCharsets.UTF_8));
         message.setTopic(TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC);
+        MessageAccessor.putProperty(message, MessageConst.PROPERTY_REAL_TOPIC, realTopic);
+        return createSelectMappedBufferResult(message);
+    }
+
+    private SelectMappedBufferResult createSelectMappedBufferResult(MessageExt message) throws Exception {
+        message.setBody("body".getBytes(StandardCharsets.UTF_8));
         message.setBornHost(new InetSocketAddress("127.0.0.1", 10911));
         message.setStoreHost(new InetSocketAddress("127.0.0.1", 10911));
-        MessageAccessor.putProperty(message, MessageConst.PROPERTY_REAL_TOPIC, realTopic);
         ByteBuffer buffer = ByteBuffer.wrap(MessageDecoder.encode(message, false));
         return new SelectMappedBufferResult(0, buffer, buffer.remaining(), null);
     }
@@ -2297,6 +2332,243 @@ public class AdminBrokerProcessorTest {
             Map<String, String> attr = ImmutableMap.of("+test", "true");
             subscriptionGroupConfig.setAttributes(attr);
             brokerController.getSubscriptionGroupManager().getSubscriptionGroupTable().put(groupName, subscriptionGroupConfig);
+        }
+    }
+
+    @Test
+    public void testConsumeMessageDirectlyRequiresTopicWhenAuthorized() throws Exception {
+        RemotingCommand request = directConsumeRequest(null, IPV4_MSG_ID);
+
+        AbortProcessException denied = Assert.assertThrows(AbortProcessException.class,
+            () -> processWithAuthorization(request, true, allow(Resource.ofGroup("group"), Action.SUB)));
+
+        assertEquals(ResponseCode.NO_PERMISSION, denied.getResponseCode());
+        verify(messageStore, never()).selectOneMessageByOffset(anyLong());
+        verify(broker2Client, never()).callClient(any(), any());
+    }
+
+    private RemotingCommand directConsumeRequest(String requestedTopic, String msgId) {
+        ConsumeMessageDirectlyResultRequestHeader header = new ConsumeMessageDirectlyResultRequestHeader();
+        header.setConsumerGroup("group");
+        header.setClientId("client");
+        header.setTopic(requestedTopic);
+        header.setMsgId(msgId);
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.CONSUME_MESSAGE_DIRECTLY, header);
+        request.makeCustomHeaderToNet();
+        return request;
+    }
+
+    @Test
+    public void testConsumeMessageDirectlyPropagatesMessageIdDecodeErrors() throws Exception {
+        String invalidPort = IPV4_MSG_ID.substring(0, 8) + "FFFFFFFF" + IPV4_MSG_ID.substring(16);
+        for (String msgId : Arrays.asList(null, "", IPV4_MSG_ID.substring(1), invalidPort)) {
+            RemotingCommand request = directConsumeRequest(topic, msgId);
+            Assert.assertThrows(RuntimeException.class,
+                () -> adminBrokerProcessor.processRequest(handlerContext, request));
+        }
+        verify(messageStore, never()).selectOneMessageByOffset(anyLong());
+        verify(broker2Client, never()).callClient(any(), any());
+    }
+
+    @Test
+    public void testConsumeMessageDirectlyRejectsMissingOrUndecodableMessage() throws Exception {
+        SelectMappedBufferResult invalid = spy(new SelectMappedBufferResult(42L, ByteBuffer.allocate(1), 1, null));
+        when(messageStore.selectOneMessageByOffset(42L)).thenReturn(null, invalid);
+        for (int i = 0; i < 2; i++) {
+            RemotingCommand request = directConsumeRequest(topic, IPV4_MSG_ID);
+            RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
+            assertEquals(ResponseCode.SYSTEM_ERROR, response.getCode());
+            Assert.assertNull(request.getBody());
+        }
+        verify(invalid).release();
+        verify(broker2Client, never()).callClient(any(), any());
+    }
+
+    @Test
+    public void testConsumeMessageDirectlyForwardsOriginalBytes() throws Exception {
+        when(brokerController.getConsumerManager()).thenReturn(consumerManager);
+        when(consumerManager.findChannel("group", "client")).thenReturn(clientChannelInfo);
+        when(clientChannelInfo.getVersion()).thenReturn(MQVersion.CURRENT_VERSION);
+        when(clientChannelInfo.getChannel()).thenReturn(channel);
+        when(broker2Client.callClient(eq(channel), any()))
+            .thenReturn(RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, null));
+        for (String name : Arrays.asList(topic, MixAll.getRetryTopic("group"),
+            KeyBuilder.buildPopRetryTopicV1("T", "group"), KeyBuilder.buildPopRetryTopicV2("T", "group"),
+            MixAll.getDLQTopic("group"))) {
+            assertDirectConsume(IPV4_MSG_ID, name, name, null, null, ResponseCode.SUCCESS);
+        }
+        String ipv6MsgId = MessageDecoder.createMessageId(new InetSocketAddress("::1", 10911), 42L);
+        assertDirectConsume(ipv6MsgId, topic, topic, null, null, ResponseCode.SUCCESS);
+        assertDirectConsume(IPV4_MSG_ID, null, topic, null, null, ResponseCode.SUCCESS);
+        assertDirectConsume(IPV4_MSG_ID, topic, TopicValidator.RMQ_SYS_SCHEDULE_TOPIC, topic, null, ResponseCode.SUCCESS);
+        assertDirectConsume(IPV4_MSG_ID, topic, TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC, topic, null, ResponseCode.SUCCESS);
+        assertDirectConsume(IPV4_MSG_ID, "%LMQ%target", TimerMessageStore.TIMER_TOPIC, topic,
+            "%LMQ%other,%LMQ%target", ResponseCode.SUCCESS);
+    }
+
+    @Test
+    public void testConsumeMessageDirectlyRejectsMismatchedTopic() throws Exception {
+        assertDirectConsume(IPV4_MSG_ID, topic, "other", null, null, ResponseCode.NO_PERMISSION);
+        assertDirectConsume(IPV4_MSG_ID, topic, "other", topic, null, ResponseCode.NO_PERMISSION);
+        assertDirectConsume(IPV4_MSG_ID, MixAll.getRetryTopic("group"), MixAll.getRetryTopic("other"),
+            null, null, ResponseCode.NO_PERMISSION);
+        assertDirectConsume(IPV4_MSG_ID, MixAll.getDLQTopic("group"), MixAll.getDLQTopic("other"),
+            null, null, ResponseCode.NO_PERMISSION);
+        for (boolean enableRetryV2 : Arrays.asList(false, true)) {
+            String retry = KeyBuilder.buildPopRetryTopic("T", "group", enableRetryV2);
+            assertDirectConsume(IPV4_MSG_ID, "T", retry, null, null, ResponseCode.NO_PERMISSION);
+            assertDirectConsume(IPV4_MSG_ID, KeyBuilder.buildPopRetryTopic("other", "group", enableRetryV2), retry,
+                null, null, ResponseCode.NO_PERMISSION);
+            assertDirectConsume(IPV4_MSG_ID, KeyBuilder.buildPopRetryTopic("T", "other", enableRetryV2), retry,
+                null, null, ResponseCode.NO_PERMISSION);
+        }
+        assertDirectConsume(IPV4_MSG_ID, "%LMQ%target", TimerMessageStore.TIMER_TOPIC, topic,
+            "%LMQ%other", ResponseCode.NO_PERMISSION);
+        verify(broker2Client, never()).callClient(any(), any());
+    }
+
+    private void assertDirectConsume(String msgId, String requestedTopic, String storedTopic, String realTopic,
+        String dispatch, int expectedCode) throws Exception {
+        MessageExt message = new MessageExt();
+        message.setTopic(storedTopic);
+        if (realTopic != null) {
+            MessageAccessor.putProperty(message, MessageConst.PROPERTY_REAL_TOPIC, realTopic);
+        }
+        if (dispatch != null) {
+            MessageAccessor.putProperty(message, MessageConst.PROPERTY_INNER_MULTI_DISPATCH, dispatch);
+        }
+        RemotingCommand request = directConsumeRequest(requestedTopic, msgId);
+        SelectMappedBufferResult result = spy(createSelectMappedBufferResult(message));
+        when(messageStore.selectOneMessageByOffset(42L)).thenReturn(result);
+        RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
+        assertEquals(expectedCode, response.getCode());
+        verify(result).release();
+        if (expectedCode == ResponseCode.SUCCESS) {
+            ArgumentCaptor<RemotingCommand> forwarded = ArgumentCaptor.forClass(RemotingCommand.class);
+            verify(broker2Client).callClient(eq(channel), forwarded.capture());
+            Assert.assertArrayEquals(result.getByteBuffer().array(), forwarded.getValue().getBody());
+            clearInvocations(broker2Client);
+        } else {
+            Assert.assertNull(request.getBody());
+        }
+    }
+
+    @Test
+    public void testCloneGroupOffsetPermissions() throws Exception {
+        PolicyEntry readSource = allow(Resource.ofGroup("S"), Action.GET);
+        PolicyEntry updateSource = allow(Resource.ofGroup("S"), Action.UPDATE);
+        PolicyEntry updateDest = allow(Resource.ofGroup("D"), Action.UPDATE);
+        PolicyEntry updateTopic = allow(Resource.ofTopic(topic), Action.UPDATE);
+        for (String name : Arrays.asList(topic, MixAll.getRetryTopic("S"),
+            KeyBuilder.buildPopRetryTopicV1(topic, "S"), KeyBuilder.buildPopRetryTopicV2(topic, "S"))) {
+            assertCloneGroupOffset(name, "D", true, ResponseCode.SUCCESS, readSource, updateDest, updateTopic);
+            assertCloneGroupOffset(name, "D", true, ResponseCode.NO_PERMISSION, updateDest, updateTopic);
+            assertCloneGroupOffset(name, "D", true, ResponseCode.NO_PERMISSION, updateSource, updateDest, updateTopic);
+            assertCloneGroupOffset(name, "D", true, ResponseCode.NO_PERMISSION, readSource, updateTopic);
+            assertCloneGroupOffset(name, "D", true,
+                topic.equals(name) ? ResponseCode.NO_PERMISSION : ResponseCode.SUCCESS, readSource, updateDest);
+        }
+        for (String name : Arrays.asList("%RETRY%S+T+X", "%RETRY%S+", "%RETRY%S_%RETRY%T")) {
+            assertCloneGroupOffset(name, "D", true, ResponseCode.SUCCESS, readSource, updateDest);
+        }
+        assertCloneGroupOffset("%RETRY%D+T+X", "D", true, ResponseCode.NO_PERMISSION, readSource, updateDest);
+        assertCloneGroupOffset(MixAll.getRetryTopic("D"), "D", true,
+            ResponseCode.NO_PERMISSION, readSource, updateDest);
+    }
+
+    @Test
+    public void testCloneGroupOffsetRequiresBothActionsForSameGroup() throws Exception {
+        Resource group = Resource.ofGroup("S");
+        PolicyEntry updateTopic = allow(Resource.ofTopic(topic), Action.UPDATE);
+        assertCloneGroupOffset(topic, "S", true, ResponseCode.NO_PERMISSION, allow(group, Action.GET), updateTopic);
+        assertCloneGroupOffset(topic, "S", true, ResponseCode.NO_PERMISSION, allow(group, Action.UPDATE), updateTopic);
+        assertCloneGroupOffset(topic, "S", true, ResponseCode.SUCCESS,
+            allow(group, Action.GET, Action.UPDATE), updateTopic);
+    }
+
+    @Test
+    public void testCloneGroupOffsetWithoutTopic() throws Exception {
+        PolicyEntry readSource = allow(Resource.ofGroup("S"), Action.GET);
+        PolicyEntry updateDest = allow(Resource.ofGroup("D"), Action.UPDATE);
+        assertCloneGroupOffset(null, "D", true, ResponseCode.NO_PERMISSION, readSource, updateDest);
+        assertCloneGroupOffset(null, "D", false, ResponseCode.SUCCESS, readSource, updateDest);
+    }
+
+    private void assertCloneGroupOffset(String requestedTopic, String destGroup, boolean authorizationEnabled,
+        int expectedCode, PolicyEntry... grants) throws Exception {
+        String offsetTopic = requestedTopic == null ? topic : requestedTopic;
+        brokerController.getTopicConfigManager().getTopicConfigTable().put(offsetTopic, new TopicConfig(offsetTopic));
+        ConsumerOffsetManager offsets = spy(new ConsumerOffsetManager(brokerController));
+        brokerController.setConsumerOffsetManager(offsets);
+        offsets.commitOffset("client", "S", offsetTopic, 0, 20L);
+        offsets.commitOffset("client", "S", offsetTopic, 1, 30L);
+        if (!"S".equals(destGroup)) {
+            offsets.commitOffset("client", destGroup, offsetTopic, 0, 5L);
+        }
+        if (!topic.equals(offsetTopic)) {
+            offsets.commitOffset("client", destGroup, topic, 0, 7L);
+        }
+        Map<Integer, Long> originalDest = new HashMap<>(offsets.queryOffset(destGroup, offsetTopic));
+        CloneGroupOffsetRequestHeader header = new CloneGroupOffsetRequestHeader();
+        header.setSrcGroup("S");
+        header.setDestGroup(destGroup);
+        header.setTopic(requestedTopic);
+        header.setOffline(true);
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.CLONE_GROUP_OFFSET, header);
+        request.makeCustomHeaderToNet();
+
+        if (expectedCode == ResponseCode.NO_PERMISSION) {
+            AbortProcessException denied = Assert.assertThrows(AbortProcessException.class,
+                () -> processWithAuthorization(request, authorizationEnabled, grants));
+            assertEquals(expectedCode, denied.getResponseCode());
+            verify(offsets, never()).cloneOffset(any(), any(), any());
+        } else {
+            assertEquals(expectedCode, processWithAuthorization(request, authorizationEnabled, grants).getCode());
+        }
+        Map<Integer, Long> source = ImmutableMap.of(0, 20L, 1, 30L);
+        assertEquals(source, offsets.queryOffset("S", offsetTopic));
+        boolean copied = expectedCode == ResponseCode.SUCCESS && requestedTopic != null;
+        assertEquals(copied ? source : originalDest, offsets.queryOffset(destGroup, offsetTopic));
+        if (!topic.equals(offsetTopic)) {
+            assertEquals(ImmutableMap.of(0, 7L), offsets.queryOffset(destGroup, topic));
+        }
+    }
+
+    private PolicyEntry allow(Resource resource, Action... actions) {
+        return PolicyEntry.of(resource, Arrays.asList(actions), null, Decision.ALLOW);
+    }
+
+    private RemotingCommand processWithAuthorization(RemotingCommand request, boolean enabled,
+        PolicyEntry... grants) throws Exception {
+        Path dir = Files.createTempDirectory("acl-06-");
+        AuthConfig config = new AuthConfig();
+        config.setConfigName(dir.getFileName().toString());
+        config.setAuthConfigPath(dir.toString());
+        config.setAuthorizationEnabled(enabled);
+        config.setAuthenticationMetadataProvider(LocalAuthenticationMetadataProvider.class.getName());
+        config.setAuthorizationMetadataProvider(LocalAuthorizationMetadataProvider.class.getName());
+        AuthenticationMetadataProvider users = null;
+        AuthorizationMetadataProvider acls = null;
+        try {
+            users = AuthenticationFactory.getMetadataProvider(config);
+            acls = AuthorizationFactory.getMetadataProvider(config);
+            User user = User.of("test-user");
+            user.setUserStatus(UserStatus.ENABLE);
+            user.setUserType(UserType.NORMAL);
+            users.createUser(user).join();
+            acls.createAcl(Acl.of(user, Policy.of(PolicyType.CUSTOM, Arrays.asList(grants)))).join();
+            request.addExtField(SessionCredentials.ACCESS_KEY, user.getUsername());
+            lenient().when(channel.id()).thenReturn(DefaultChannelId.newInstance());
+            new AuthorizationPipeline(config).execute(handlerContext, request);
+            return adminBrokerProcessor.processRequest(handlerContext, request);
+        } finally {
+            if (acls != null) {
+                acls.shutdown();
+            }
+            if (users != null) {
+                users.shutdown();
+            }
+            UtilAll.deleteFile(dir.toFile());
         }
     }
 }
