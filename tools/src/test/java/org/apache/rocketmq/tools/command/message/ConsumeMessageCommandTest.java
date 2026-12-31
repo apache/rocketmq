@@ -42,7 +42,7 @@ import org.apache.rocketmq.srvutil.ServerUtil;
 import org.apache.rocketmq.tools.command.SubCommandException;
 import org.junit.AfterClass;
 import org.junit.Assert;
-import org.junit.BeforeClass;
+import org.junit.Before;
 import org.junit.Test;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -54,7 +54,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 public class ConsumeMessageCommandTest {
-    private static ConsumeMessageCommand consumeMessageCommand;
+    private ConsumeMessageCommand consumeMessageCommand;
 
     private static final PullResult PULL_RESULT = mockPullResult();
 
@@ -67,8 +67,8 @@ public class ConsumeMessageCommandTest {
     }
 
 
-    @BeforeClass
-    public static void init() throws MQClientException, RemotingException, MQBrokerException, InterruptedException,
+    @Before
+    public void init() throws MQClientException, RemotingException, MQBrokerException, InterruptedException,
         NoSuchFieldException, IllegalAccessException {
         consumeMessageCommand = new ConsumeMessageCommand();
         DefaultMQPullConsumer defaultMQPullConsumer = mock(DefaultMQPullConsumer.class);
@@ -90,11 +90,11 @@ public class ConsumeMessageCommandTest {
     public static void terminate() {
     }
 
-    private static void assignPullResult() {
+    private void assignPullResult() {
         assignPullResult(null);
     }
 
-    private static void assignPullResult(DefaultMQPullConsumer defaultMQPullConsumer) {
+    private void assignPullResult(DefaultMQPullConsumer defaultMQPullConsumer) {
         try {
             if (defaultMQPullConsumer == null) {
                 Field producerField = ConsumeMessageCommand.class.getDeclaredField("defaultMQPullConsumer");
@@ -203,16 +203,38 @@ public class ConsumeMessageCommandTest {
         assertDefaultConsumption(new int[] {1, 1, 1}, 2, 2);
     }
 
+    @Test
+    public void testDefaultConsumptionIgnoresAppendsAfterMaxOffset() throws Exception {
+        assertConsumption(new int[] {1}, new int[] {2}, new String[] {"-t", "mytopic", "-c", "1"}, 1);
+    }
+
+    @Test
+    public void testQueueConsumptionIgnoresAppendsAfterMaxOffset() throws Exception {
+        assertConsumption(new int[] {2}, new int[] {3},
+            new String[] {"-t", "mytopic", "-b", "broker-a", "-i", "0", "-o", "1", "-c", "1"}, 1);
+    }
+
+    @Test
+    public void testEmptyQueueDoesNotConsumeFromTheNextQueuesBudget() throws Exception {
+        assertConsumption(new int[] {0, 1}, new int[] {1, 1}, new String[] {"-t", "mytopic", "-c", "1"}, 1);
+    }
+
     private void assertDefaultConsumption(int[] queueSizes, int messageLimit, int expectedCount) throws Exception {
+        assertConsumption(queueSizes, queueSizes, new String[] {"-t", "mytopic", "-c", Integer.toString(messageLimit)},
+            expectedCount);
+    }
+
+    private void assertConsumption(int[] snapshotSizes, int[] sizesAtPull, String[] args, int expectedCount)
+        throws Exception {
         ConsumeMessageCommand command = new ConsumeMessageCommand();
         DefaultMQPullConsumer consumer = mock(DefaultMQPullConsumer.class);
         Set<MessageQueue> queues = new LinkedHashSet<>();
-        for (int queueId = 0; queueId < queueSizes.length; queueId++) {
+        for (int queueId = 0; queueId < snapshotSizes.length; queueId++) {
             MessageQueue queue = new MessageQueue("mytopic", "broker-a", queueId);
-            int queueSize = queueSizes[queueId];
+            int queueSize = sizesAtPull[queueId];
             queues.add(queue);
             when(consumer.minOffset(queue)).thenReturn(0L);
-            when(consumer.maxOffset(queue)).thenReturn((long) queueSize);
+            when(consumer.maxOffset(queue)).thenReturn((long) snapshotSizes[queueId]);
             when(consumer.pull(eq(queue), eq("*"), anyLong(), anyInt())).thenAnswer(invocation -> {
                 long offset = invocation.getArgument(2);
                 int maxMessages = invocation.getArgument(3);
@@ -235,8 +257,7 @@ public class ConsumeMessageCommandTest {
         consumerField.set(command, consumer);
 
         Options options = command.buildCommandlineOptions(new Options());
-        CommandLine commandLine = new DefaultParser().parse(options,
-            new String[] {"-t", "mytopic", "-c", Integer.toString(messageLimit)});
+        CommandLine commandLine = new DefaultParser().parse(options, args);
         PrintStream originalOut = System.out;
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try {
@@ -252,6 +273,9 @@ public class ConsumeMessageCommandTest {
     @Test
     public void testExecuteDefaultWhenPullMessageByQueueGotException() throws SubCommandException, InterruptedException, RemotingException, MQClientException, MQBrokerException, NoSuchFieldException, IllegalAccessException {
         DefaultMQPullConsumer defaultMQPullConsumer = mock(DefaultMQPullConsumer.class);
+        when(defaultMQPullConsumer.fetchSubscribeMessageQueues(anyString()))
+            .thenReturn(Collections.singleton(new MessageQueue("mytopic", "broker-a", 0)));
+        when(defaultMQPullConsumer.maxOffset(any(MessageQueue.class))).thenReturn(1L);
         when(defaultMQPullConsumer.pull(any(MessageQueue.class), anyString(), anyLong(), anyInt())).thenThrow(MQClientException.class);
         Field producerField = ConsumeMessageCommand.class.getDeclaredField("defaultMQPullConsumer");
         producerField.setAccessible(true);
@@ -274,6 +298,7 @@ public class ConsumeMessageCommandTest {
     @Test
     public void testExecuteByConditionWhenPullMessageByQueueGotException() throws IllegalAccessException, InterruptedException, RemotingException, MQClientException, MQBrokerException, NoSuchFieldException, SubCommandException {
         DefaultMQPullConsumer defaultMQPullConsumer = mock(DefaultMQPullConsumer.class);
+        when(defaultMQPullConsumer.maxOffset(any(MessageQueue.class))).thenReturn(1L);
         when(defaultMQPullConsumer.pull(any(MessageQueue.class), anyString(), anyLong(), anyInt())).thenThrow(MQClientException.class);
         Field producerField = ConsumeMessageCommand.class.getDeclaredField("defaultMQPullConsumer");
         producerField.setAccessible(true);
