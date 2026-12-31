@@ -268,6 +268,8 @@ public class SendMessageProcessor extends AbstractSendMessageProcessor implement
         msgInner.setQueueId(queueIdInt);
 
         Map<String, String> oriProps = MessageDecoder.string2messageProperties(requestHeader.getProperties());
+        // Classify the wire properties before retry handling or the store modifies them.
+        TopicMessageType messageType = BrokerMetricsManager.getMessageType(oriProps);
         if (!handleRetryAndDLQ(requestHeader, response, request, msgInner, topicConfig, oriProps)) {
             return response;
         }
@@ -351,7 +353,7 @@ public class SendMessageProcessor extends AbstractSendMessageProcessor implement
             asyncPutMessageFuture.thenAcceptAsync(putMessageResult -> {
                 RemotingCommand responseFuture =
                     handlePutMessageResult(putMessageResult, response, request, finalMsgInner, responseHeader, sendMessageContext,
-                        ctx, finalQueueIdInt, beginTimeMillis, mappingContext, BrokerMetricsManager.getMessageType(requestHeader));
+                        ctx, finalQueueIdInt, beginTimeMillis, mappingContext, messageType);
                 if (responseFuture != null) {
                     doResponse(ctx, request, responseFuture);
                 }
@@ -372,7 +374,7 @@ public class SendMessageProcessor extends AbstractSendMessageProcessor implement
             } else {
                 putMessageResult = this.brokerController.getMessageStore().putMessage(msgInner);
             }
-            handlePutMessageResult(putMessageResult, response, request, msgInner, responseHeader, sendMessageContext, ctx, queueIdInt, beginTimeMillis, mappingContext, BrokerMetricsManager.getMessageType(requestHeader));
+            handlePutMessageResult(putMessageResult, response, request, msgInner, responseHeader, sendMessageContext, ctx, queueIdInt, beginTimeMillis, mappingContext, messageType);
             // record the transaction metrics
             if (sendTransactionPrepareMessage && putMessageResult.getPutMessageStatus() == PutMessageStatus.PUT_OK && putMessageResult.getAppendMessageResult().isOk()) {
                 this.brokerController.getTransactionalMessageService().getTransactionMetrics().addAndGet(msgInner.getProperty(MessageConst.PROPERTY_REAL_TOPIC), 1);
@@ -604,7 +606,9 @@ public class SendMessageProcessor extends AbstractSendMessageProcessor implement
         messageExtBatch.setSysFlag(sysFlag);
 
         messageExtBatch.setFlag(requestHeader.getFlag());
-        MessageAccessor.setProperties(messageExtBatch, MessageDecoder.string2messageProperties(requestHeader.getProperties()));
+        Map<String, String> properties = MessageDecoder.string2messageProperties(requestHeader.getProperties());
+        TopicMessageType messageType = BrokerMetricsManager.getMessageType(properties);
+        MessageAccessor.setProperties(messageExtBatch, properties);
         messageExtBatch.setBody(request.getBody());
         messageExtBatch.setBornTimestamp(requestHeader.getBornTimestamp());
         messageExtBatch.setBornHost(ctx.channel().remoteAddress());
@@ -645,7 +649,7 @@ public class SendMessageProcessor extends AbstractSendMessageProcessor implement
             asyncPutMessageFuture.thenAcceptAsync(putMessageResult -> {
                 RemotingCommand responseFuture =
                     handlePutMessageResult(putMessageResult, response, request, messageExtBatch, responseHeader,
-                        sendMessageContext, ctx, finalQueueIdInt, beginTimeMillis, mappingContext, BrokerMetricsManager.getMessageType(requestHeader));
+                        sendMessageContext, ctx, finalQueueIdInt, beginTimeMillis, mappingContext, messageType);
                 if (responseFuture != null) {
                     doResponse(ctx, request, responseFuture);
                 }
@@ -661,7 +665,7 @@ public class SendMessageProcessor extends AbstractSendMessageProcessor implement
                 putMessageResult = this.brokerController.getMessageStore().putMessages(messageExtBatch);
             }
             handlePutMessageResult(putMessageResult, response, request, messageExtBatch, responseHeader,
-                sendMessageContext, ctx, queueIdInt, beginTimeMillis, mappingContext, BrokerMetricsManager.getMessageType(requestHeader));
+                sendMessageContext, ctx, queueIdInt, beginTimeMillis, mappingContext, messageType);
             sendMessageCallback.onComplete(sendMessageContext, response);
             return response;
         }

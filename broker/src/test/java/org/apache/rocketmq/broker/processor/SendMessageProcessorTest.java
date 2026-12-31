@@ -16,8 +16,13 @@
  */
 package org.apache.rocketmq.broker.processor;
 
+import com.google.common.base.Stopwatch;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.DefaultChannelPromise;
+import io.netty.util.concurrent.ImmediateEventExecutor;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.metrics.LongCounter;
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -28,6 +33,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import org.apache.commons.codec.DecoderException;
 import org.apache.rocketmq.broker.BrokerController;
+import org.apache.rocketmq.broker.metrics.BrokerMetricsConstant;
 import org.apache.rocketmq.broker.metrics.BrokerMetricsManager;
 import org.apache.rocketmq.common.AbortProcessException;
 import org.apache.rocketmq.broker.mqtrace.ConsumeMessageContext;
@@ -45,6 +51,7 @@ import org.apache.rocketmq.common.message.MessageClientIDSetter;
 import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageExt;
+import org.apache.rocketmq.common.message.MessageExtBatch;
 import org.apache.rocketmq.common.message.MessageExtBrokerInner;
 import org.apache.rocketmq.common.producer.RecallMessageHandle;
 import org.apache.rocketmq.common.sysflag.MessageSysFlag;
@@ -68,6 +75,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
@@ -77,6 +85,9 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
@@ -126,6 +137,60 @@ public class SendMessageProcessorTest {
         when(messageStore.asyncPutMessage(any(MessageExtBrokerInner.class))).
             thenReturn(CompletableFuture.completedFuture(new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK))));
         assertPutResult(ResponseCode.SUCCESS);
+    }
+
+    @Test
+    public void testAsyncStoreChangesDoNotChangeMessageTypeMetric() throws Exception {
+        BrokerMetricsManager metrics = spy(brokerController.getBrokerMetricsManager());
+        LongCounter messagesIn = mock(LongCounter.class);
+        when(metrics.getMessagesInTotal()).thenReturn(messagesIn);
+        brokerController.setBrokerMetricsManager(metrics);
+
+        when(messageStore.asyncPutMessage(any(MessageExtBrokerInner.class))).thenAnswer(invocation -> {
+            MessageExtBrokerInner stored = invocation.getArgument(0);
+            MessageAccessor.putProperty(stored, MessageConst.PROPERTY_SHARDING_KEY, "added-by-store");
+            return CompletableFuture.completedFuture(
+                new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK)));
+        });
+        RemotingCommand request = createSendMsgCommand(RequestCode.SEND_MESSAGE);
+        sendAndCompleteWrite(request);
+
+        ArgumentCaptor<Attributes> labels = ArgumentCaptor.forClass(Attributes.class);
+        verify(messagesIn, timeout(5000)).add(anyLong(), labels.capture());
+        assertThat(labels.getValue().get(BrokerMetricsConstant.LABEL_MESSAGE_TYPE_KEY)).isEqualTo("normal");
+    }
+
+    @Test
+    public void testSyncBatchMetricUsesOriginalHeaderProperties() throws Exception {
+        brokerConfig.setAsyncSendEnable(false);
+        BrokerMetricsManager metrics = spy(brokerController.getBrokerMetricsManager());
+        LongCounter messagesIn = mock(LongCounter.class);
+        when(metrics.getMessagesInTotal()).thenReturn(messagesIn);
+        brokerController.setBrokerMetricsManager(metrics);
+        when(messageStore.putMessages(any(MessageExtBatch.class))).thenAnswer(invocation -> {
+            MessageExtBatch batch = invocation.getArgument(0);
+            MessageAccessor.clearProperty(batch, MessageConst.PROPERTY_SHARDING_KEY);
+            return new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK));
+        });
+        SendMessageRequestHeader header = createSendMsgRequestHeader();
+        header.setBatch(true);
+        header.setProperties(MessageDecoder.messageProperties2String(
+            Collections.singletonMap(MessageConst.PROPERTY_SHARDING_KEY, "group")));
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.SEND_MESSAGE, header);
+        request.setBody(MessageDecoder.encodeMessages(Collections.singletonList(new Message(topic, new byte[] {1}))));
+        request.makeCustomHeaderToNet();
+        sendAndCompleteWrite(request);
+
+        ArgumentCaptor<Attributes> labels = ArgumentCaptor.forClass(Attributes.class);
+        verify(messagesIn).add(anyLong(), labels.capture());
+        assertThat(labels.getValue().get(BrokerMetricsConstant.LABEL_MESSAGE_TYPE_KEY)).isEqualTo("fifo");
+    }
+
+    private void sendAndCompleteWrite(RemotingCommand request) throws Exception {
+        request.setProcessTimer(Stopwatch.createStarted());
+        when(channel.writeAndFlush(any(Object.class))).thenReturn(
+            new DefaultChannelPromise(channel, ImmediateEventExecutor.INSTANCE).setSuccess());
+        sendMessageProcessor.processRequest(handlerContext, request);
     }
 
     @Test
