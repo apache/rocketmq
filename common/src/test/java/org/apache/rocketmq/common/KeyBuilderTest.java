@@ -48,6 +48,26 @@ public class KeyBuilderTest {
     }
 
     @Test
+    public void testParsePopRetryTopicForGroup() {
+        for (String retryTopic : new String[] {"%RETRY%group_a_topic_b", "%RETRY%group_a+topic_b"}) {
+            assertThat(KeyBuilder.parsePopRetryTopicForGroup(retryTopic, "group_a")).isEqualTo("topic_b");
+            assertThat(KeyBuilder.parsePopRetryTopicForGroup(retryTopic, "group_b")).isNull();
+        }
+        assertThat(KeyBuilder.parsePopRetryTopicForGroup("%RETRY%group_a+topic_b", "group")).isNull();
+        assertThat(KeyBuilder.parsePopRetryTopicForGroup("%RETRY%group_", "group")).isEmpty();
+        assertThat(KeyBuilder.parsePopRetryTopicForGroup("%RETRY%group+ ", "group")).isEqualTo(" ");
+    }
+
+    @Test
+    public void testParsePopRetryTopicRequiresGroupAndSeparator() {
+        for (String retryTopic : new String[] {null, "topic", "%RETRY%group", "%RETRY%group2_topic", "%RETRY%group-topic"}) {
+            assertThat(KeyBuilder.parsePopRetryTopicForGroup(retryTopic, "group")).isNull();
+        }
+        assertThat(KeyBuilder.parsePopRetryTopicForGroup("%RETRY%null+topic", null)).isNull();
+        assertThat(KeyBuilder.parsePopRetryTopicForGroup("%RETRY%_topic", "")).isNull();
+    }
+
+    @Test
     public void testParseGroup() {
         String popRetryTopic = KeyBuilder.buildPopRetryTopicV2(topic, group);
         assertThat(KeyBuilder.parseGroup(popRetryTopic)).isEqualTo(group);

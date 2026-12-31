@@ -278,6 +278,18 @@ public class LocalMessageServiceTest extends InitConfigTest {
     }
 
     @Test
+    public void testSendMessageBackDenied() throws Exception {
+        Mockito.when(sendMessageProcessorMock.processRequest(Mockito.any(), Mockito.any()))
+            .thenReturn(RemotingCommand.createResponseCommand(ResponseCode.NO_PERMISSION, "permission denied"));
+
+        RemotingCommand response = localMessageService.sendMessageBack(proxyContext, null, null,
+            new ConsumerSendMsgBackRequestHeader(), 1000L).get();
+
+        assertThat(response.getCode()).isEqualTo(ResponseCode.NO_PERMISSION);
+        assertThat(response.getRemark()).isEqualTo("permission denied");
+    }
+
+    @Test
     public void testEndTransaction() throws Exception {
         EndTransactionRequestHeader requestHeader = new EndTransactionRequestHeader();
         localMessageService.endTransactionOneway(proxyContext, null, requestHeader, 1000L);

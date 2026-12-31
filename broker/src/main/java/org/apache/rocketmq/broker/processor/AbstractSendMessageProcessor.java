@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.broker.metrics.BrokerMetricsManager;
 import org.apache.rocketmq.broker.mqtrace.ConsumeMessageContext;
@@ -32,6 +33,7 @@ import org.apache.rocketmq.broker.mqtrace.SendMessageContext;
 import org.apache.rocketmq.broker.mqtrace.SendMessageHook;
 import org.apache.rocketmq.common.AbortProcessException;
 import org.apache.rocketmq.common.BrokerConfig;
+import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.MQVersion;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
@@ -50,6 +52,7 @@ import org.apache.rocketmq.common.message.MessageType;
 import org.apache.rocketmq.common.sysflag.MessageSysFlag;
 import org.apache.rocketmq.common.sysflag.TopicSysFlag;
 import org.apache.rocketmq.common.topic.TopicValidator;
+import org.apache.rocketmq.common.utils.MessageUtils;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.remoting.common.RemotingHelper;
@@ -123,13 +126,35 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
             return response;
         }
 
+        String group = requestHeader.getGroup();
+        String originTopic = requestHeader.getOriginTopic();
+        if (!isValidOriginTopic(group, originTopic)) {
+            response.setCode(ResponseCode.NO_PERMISSION);
+            response.setRemark("invalid origin topic for send back");
+            return response;
+        }
+
         if (subscriptionGroupConfig.getRetryQueueNums() <= 0) {
             response.setCode(ResponseCode.SUCCESS);
             response.setRemark(null);
             return response;
         }
 
-        String newTopic = MixAll.getRetryTopic(requestHeader.getGroup());
+        // Check ownership on the receiving broker before creating any topic on the master.
+        MessageExt msgExt = currentBroker.getMessageStore().lookMessageByOffset(requestHeader.getOffset());
+        if (null == msgExt) {
+            response.setCode(ResponseCode.SYSTEM_ERROR);
+            response.setRemark("look message by offset failed, " + requestHeader.getOffset());
+            return response;
+        }
+        if (currentBroker.getBrokerConfig().isEnableSendBackMessageOwnershipCheck()
+            && !matchesSendBackMessage(group, originTopic, msgExt)) {
+            response.setCode(ResponseCode.NO_PERMISSION);
+            response.setRemark("message does not match the origin topic and consumer group");
+            return response;
+        }
+
+        String newTopic = MixAll.getRetryTopic(group);
         int queueIdInt = this.random.nextInt(subscriptionGroupConfig.getRetryQueueNums());
 
         int topicSysFlag = 0;
@@ -151,14 +176,6 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
         if (!PermName.isWriteable(topicConfig.getPerm())) {
             response.setCode(ResponseCode.NO_PERMISSION);
             response.setRemark(String.format("the topic[%s] sending message is forbidden", newTopic));
-            return response;
-        }
-
-        // Look message from the origin message store
-        MessageExt msgExt = currentBroker.getMessageStore().lookMessageByOffset(requestHeader.getOffset());
-        if (null == msgExt) {
-            response.setCode(ResponseCode.SYSTEM_ERROR);
-            response.setRemark("look message by offset failed, " + requestHeader.getOffset());
             return response;
         }
 
@@ -331,6 +348,40 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
         }
 
         return response;
+    }
+
+    private static boolean isValidOriginTopic(String group, String originTopic) {
+        if (TopicValidator.isNotAllowedSendBackTopic(originTopic)) {
+            return false;
+        }
+        if (!NamespaceUtil.isRetryTopic(originTopic) || MixAll.getRetryTopic(group).equals(originTopic)) {
+            return true;
+        }
+        String topic = KeyBuilder.parsePopRetryTopicForGroup(originTopic, group);
+        return !TopicValidator.isNotAllowedSendBackTopic(topic) && !NamespaceUtil.isRetryTopic(topic);
+    }
+
+    private static boolean matchesSendBackMessage(String group, String originTopic, MessageExt msgExt) {
+        String topic = msgExt.getTopic();
+        if (TopicValidator.isNotAllowedSendBackTopic(topic)) {
+            return false;
+        }
+        if (NamespaceUtil.isRetryTopic(topic)) {
+            // Pop V1 and Push retry topic names can coincide.
+            String originGroup = msgExt.getProperty(MessageConst.PROPERTY_ORIGIN_GROUP);
+            if (StringUtils.isNotEmpty(originGroup) && !group.equals(originGroup)) {
+                return false;
+            }
+            if (NamespaceUtil.isRetryTopic(originTopic)) {
+                return originTopic.equals(topic);
+            }
+            if (!MixAll.getRetryTopic(group).equals(topic)) {
+                return topic.equals(KeyBuilder.buildPopRetryTopicV1(originTopic, group))
+                    || topic.equals(KeyBuilder.buildPopRetryTopicV2(originTopic, group));
+            }
+            topic = msgExt.getProperty(MessageConst.PROPERTY_RETRY_TOPIC);
+        }
+        return originTopic.equals(topic) || MessageUtils.matchesLmqDispatch(originTopic, topic, msgExt);
     }
 
     public boolean hasConsumeMessageHook() {

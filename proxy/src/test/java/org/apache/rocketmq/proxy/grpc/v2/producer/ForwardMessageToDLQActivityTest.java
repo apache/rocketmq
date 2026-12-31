@@ -69,6 +69,21 @@ public class ForwardMessageToDLQActivityTest extends BaseActivityTest {
     }
 
     @Test
+    public void testForwardMessageToDLQResponseCodes() {
+        ForwardMessageToDeadLetterQueueResponse denied = forwardMessageToDLQActivity
+            .convertToForwardMessageToDeadLetterQueueResponse(createContext(),
+                RemotingCommand.createResponseCommand(ResponseCode.NO_PERMISSION, "permission denied"));
+        assertEquals(Code.FORBIDDEN, denied.getStatus().getCode());
+        assertEquals("permission denied", denied.getStatus().getMessage());
+
+        ForwardMessageToDeadLetterQueueResponse busy = forwardMessageToDLQActivity
+            .convertToForwardMessageToDeadLetterQueueResponse(createContext(),
+                RemotingCommand.createResponseCommand(ResponseCode.SYSTEM_BUSY, "busy"));
+        assertEquals(Code.TOO_MANY_REQUESTS, busy.getStatus().getCode());
+        assertEquals("busy", busy.getStatus().getMessage());
+    }
+
+    @Test
     public void testForwardMessageToDeadLetterQueueWhenHasMappingHandle() throws Throwable {
         ArgumentCaptor<ReceiptHandle> receiptHandleCaptor = ArgumentCaptor.forClass(ReceiptHandle.class);
         when(this.messagingProcessor.forwardMessageToDeadLetterQueue(any(), receiptHandleCaptor.capture(), anyString(), anyString(), anyString(), any()))

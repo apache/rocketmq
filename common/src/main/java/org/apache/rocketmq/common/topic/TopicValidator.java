@@ -193,6 +193,10 @@ public class TopicValidator {
         return NOT_ALLOWED_SEND_TOPIC_SET.contains(topic);
     }
 
+    public static boolean isNotAllowedSendBackTopic(String topic) {
+        return UtilAll.isBlank(topic) || isNotAllowedSendTopic(topic) || topic.startsWith(SYSTEM_TOPIC_PREFIX);
+    }
+
     public static void addSystemTopic(String systemTopic) {
         SYSTEM_TOPIC_SET.add(systemTopic);
     }

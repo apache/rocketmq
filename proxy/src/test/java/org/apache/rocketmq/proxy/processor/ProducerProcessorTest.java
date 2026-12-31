@@ -43,6 +43,7 @@ import org.apache.rocketmq.proxy.common.ProxyExceptionCode;
 import org.apache.rocketmq.proxy.service.route.AddressableMessageQueue;
 import org.apache.rocketmq.proxy.service.transaction.TransactionData;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.apache.rocketmq.remoting.protocol.header.ConsumerSendMsgBackRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.SendMessageRequestHeader;
 import org.assertj.core.util.Lists;
@@ -59,6 +60,8 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class ProducerProcessorTest extends BaseProcessorTest {
@@ -192,7 +195,8 @@ public class ProducerProcessorTest extends BaseProcessorTest {
     public void testForwardMessageToDeadLetterQueue() throws Throwable {
         ArgumentCaptor<ConsumerSendMsgBackRequestHeader> requestHeaderArgumentCaptor = ArgumentCaptor.forClass(ConsumerSendMsgBackRequestHeader.class);
         when(this.messageService.sendMessageBack(any(), any(), anyString(), requestHeaderArgumentCaptor.capture(), anyLong()))
-            .thenReturn(CompletableFuture.completedFuture(mock(RemotingCommand.class)));
+            .thenReturn(CompletableFuture.completedFuture(
+                RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, "")));
 
         MessageExt messageExt = createMessageExt(KeyBuilder.buildPopRetryTopic(TOPIC, CONSUMER_GROUP, new BrokerConfig().isEnableRetryTopicV2()), "", 16, 3000);
         RemotingCommand remotingCommand = this.producerProcessor.forwardMessageToDeadLetterQueue(
@@ -205,11 +209,27 @@ public class ProducerProcessorTest extends BaseProcessorTest {
             3000
         ).get();
 
-        assertNotNull(remotingCommand);
+        assertEquals(ResponseCode.SUCCESS, remotingCommand.getCode());
+        verify(messagingProcessor).ackMessage(any(), any(), eq(messageExt.getMsgId()), eq(CONSUMER_GROUP),
+            eq(TOPIC), any(), anyLong());
         ConsumerSendMsgBackRequestHeader requestHeader = requestHeaderArgumentCaptor.getValue();
         assertEquals(messageExt.getTopic(), requestHeader.getOriginTopic());
         assertEquals(messageExt.getMsgId(), requestHeader.getOriginMsgId());
         assertEquals(CONSUMER_GROUP, requestHeader.getGroup());
+    }
+
+    @Test
+    public void testForwardMessageToDeadLetterQueueDenied() throws Exception {
+        when(messageService.sendMessageBack(any(), any(), anyString(), any(), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(
+                RemotingCommand.createResponseCommand(ResponseCode.NO_PERMISSION, "permission denied")));
+        MessageExt message = createMessageExt(TOPIC, "", 16, 3000);
+
+        RemotingCommand response = producerProcessor.forwardMessageToDeadLetterQueue(
+            createContext(), create(message), message.getMsgId(), CONSUMER_GROUP, TOPIC, null, 3000).get();
+
+        assertEquals(ResponseCode.NO_PERMISSION, response.getCode());
+        verify(messagingProcessor, never()).ackMessage(any(), any(), any(), any(), any(), any(), anyLong());
     }
 
     @Test

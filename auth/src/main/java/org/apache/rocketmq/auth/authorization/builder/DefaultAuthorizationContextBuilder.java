@@ -56,6 +56,7 @@ import org.apache.rocketmq.auth.authorization.context.DefaultAuthorizationContex
 import org.apache.rocketmq.auth.authorization.exception.AuthorizationException;
 import org.apache.rocketmq.auth.authorization.model.Resource;
 import org.apache.rocketmq.auth.config.AuthConfig;
+import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.action.Action;
@@ -101,6 +102,7 @@ import org.apache.rocketmq.remoting.protocol.subscription.SubscriptionGroupConfi
 public class DefaultAuthorizationContextBuilder implements AuthorizationContextBuilder {
 
     private static final String TOPIC = "topic";
+    private static final String ORIGIN_TOPIC = "originTopic";
     private static final String GROUP = "group";
     private static final String B = "b";
     private static final String CONSUMER_GROUP = "consumerGroup";
@@ -263,8 +265,24 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, viewResource, Action.GET, sourceIp));
                     break;
                 case RequestCode.CONSUMER_SEND_MSG_BACK:
-                    group = Resource.ofGroup(requireResource(fields.get(GROUP), "consumer group"));
+                    String sendBackGroup = requireResource(fields.get(GROUP), "consumer group");
+                    group = Resource.ofGroup(sendBackGroup);
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
+                    String originTopic = fields.get(ORIGIN_TOPIC);
+                    if (NamespaceUtil.isRetryTopic(originTopic)) {
+                        if (originTopic.equals(MixAll.getRetryTopic(sendBackGroup))) {
+                            break;
+                        }
+                        originTopic = KeyBuilder.parsePopRetryTopicForGroup(originTopic, sendBackGroup);
+                        if (originTopic == null) {
+                            throw new AuthorizationException("retry topic does not match consumer group.");
+                        }
+                        if (NamespaceUtil.isRetryTopic(originTopic)) {
+                            throw new AuthorizationException("nested retry topic is not allowed.");
+                        }
+                    }
+                    topic = Resource.ofTopic(requireResource(originTopic, "origin topic"));
+                    result.add(DefaultAuthorizationContext.of(subject, topic, Action.SUB, sourceIp));
                     break;
                 case RequestCode.PULL_MESSAGE:
                 case RequestCode.LITE_PULL_MESSAGE:

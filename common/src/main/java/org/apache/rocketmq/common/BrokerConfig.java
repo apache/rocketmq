@@ -186,6 +186,8 @@ public class BrokerConfig extends BrokerIdentity {
 
     // whether do filter when retry.
     private boolean filterSupportRetry = false;
+
+    private volatile boolean enableSendBackMessageOwnershipCheck = true;
     private boolean enablePropertyFilter = false;
 
     private boolean compressedRegister = false;
@@ -1357,6 +1359,14 @@ public class BrokerConfig extends BrokerIdentity {
 
     public void setFilterSupportRetry(boolean filterSupportRetry) {
         this.filterSupportRetry = filterSupportRetry;
+    }
+
+    public boolean isEnableSendBackMessageOwnershipCheck() {
+        return enableSendBackMessageOwnershipCheck;
+    }
+
+    public void setEnableSendBackMessageOwnershipCheck(boolean enableSendBackMessageOwnershipCheck) {
+        this.enableSendBackMessageOwnershipCheck = enableSendBackMessageOwnershipCheck;
     }
 
     public boolean isEnablePropertyFilter() {

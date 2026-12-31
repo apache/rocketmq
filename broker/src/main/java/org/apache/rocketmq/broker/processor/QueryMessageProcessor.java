@@ -35,6 +35,7 @@ import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageDecoder;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.topic.TopicValidator;
+import org.apache.rocketmq.common.utils.MessageUtils;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.remoting.common.RemotingHelper;
@@ -217,21 +218,7 @@ public class QueryMessageProcessor implements NettyRequestProcessor {
         if (REAL_TOPIC_STORAGE_TOPICS.contains(logicalTopic)) {
             logicalTopic = message.getProperty(MessageConst.PROPERTY_REAL_TOPIC);
         }
-        if (Objects.equals(requestTopic, logicalTopic)) {
-            return true;
-        }
-        if (MixAll.isLmq(requestTopic)
-            && StringUtils.isNotBlank(logicalTopic)
-            && MixAll.topicAllowsLMQ(logicalTopic)) {
-            String multiDispatch = message.getProperty(MessageConst.PROPERTY_INNER_MULTI_DISPATCH);
-            if (StringUtils.isNotBlank(multiDispatch)) {
-                for (String dispatchTopic : StringUtils.split(multiDispatch, MixAll.LMQ_DISPATCH_SEPARATOR)) {
-                    if (Objects.equals(requestTopic, dispatchTopic)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        return Objects.equals(requestTopic, logicalTopic)
+            || MessageUtils.matchesLmqDispatch(requestTopic, logicalTopic, message);
     }
 }

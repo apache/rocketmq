@@ -159,6 +159,18 @@ public class TopicValidatorTest {
     }
 
     @Test
+    public void testIsNotAllowedSendBackTopic() {
+        assertThat(TopicValidator.isNotAllowedSendBackTopic(null)).isTrue();
+        assertThat(TopicValidator.isNotAllowedSendBackTopic(" ")).isTrue();
+        assertThat(TopicValidator.isNotAllowedSendBackTopic(TopicValidator.RMQ_SYS_SCHEDULE_TOPIC)).isTrue();
+        assertThat(TopicValidator.isNotAllowedSendBackTopic("rmq_sys_test")).isTrue();
+        assertThat(TopicValidator.isNotAllowedSendBackTopic(TopicValidator.RMQ_SYS_BENCHMARK_TOPIC)).isFalse();
+        assertThat(TopicValidator.isNotAllowedSendBackTopic(TopicValidator.RMQ_SYS_TRACE_TOPIC)).isFalse();
+        assertThat(TopicValidator.isNotAllowedSendBackTopic("%RETRY%group")).isFalse();
+        assertThat(TopicValidator.isNotAllowedSendBackTopic("topic")).isFalse();
+    }
+
+    @Test
     public void testTimerTopicCannotBeSentByClient() {
         assertThat(TopicValidator.isNotAllowedSendTopic(TopicValidator.RMQ_SYS_WHEEL_TIMER_TOPIC))
             .isTrue();

@@ -16,6 +16,8 @@
  */
 package org.apache.rocketmq.common;
 
+import org.apache.commons.lang3.StringUtils;
+
 public class KeyBuilder {
     public static final int POP_ORDER_REVIVE_QUEUE = 999;
     private static final char POP_RETRY_SEPARATOR_V1 = '_';
@@ -39,6 +41,18 @@ public class KeyBuilder {
 
     public static String buildPopRetryTopicV1(String topic, String cid) {
         return MixAll.RETRY_GROUP_TOPIC_PREFIX + cid + POP_RETRY_SEPARATOR_V1 + topic;
+    }
+
+    /**
+     * Returns the raw topic suffix for this group, or null if the Pop retry prefix does not match.
+     * Callers validate the suffix, which may be empty.
+     */
+    public static String parsePopRetryTopicForGroup(String retryTopic, String cid) {
+        if (retryTopic == null || StringUtils.isBlank(cid)) {
+            return null;
+        }
+        String prefix = buildPopRetryTopic("", cid, isPopRetryTopicV2(retryTopic));
+        return retryTopic.startsWith(prefix) ? retryTopic.substring(prefix.length()) : null;
     }
 
     public static String parseNormalTopic(String topic, String cid) {
