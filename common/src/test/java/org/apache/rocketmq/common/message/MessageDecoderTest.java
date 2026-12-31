@@ -19,6 +19,7 @@ package org.apache.rocketmq.common.message;
 
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.sysflag.MessageSysFlag;
+import org.apache.rocketmq.common.topic.TopicValidator;
 import org.junit.Test;
 
 import java.net.InetAddress;
@@ -34,6 +35,45 @@ import static org.apache.rocketmq.common.message.MessageDecoder.decodeMessageId;
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class MessageDecoderTest {
+
+    @Test
+    public void testRetryTopicEncodingBoundary() throws Exception {
+        for (int length : new int[] {127, 128, 255}) {
+            MessageExt message = retryMessage(length);
+            int magic = length <= Byte.MAX_VALUE
+                ? MessageDecoder.MESSAGE_MAGIC_CODE : MessageDecoder.MESSAGE_MAGIC_CODE_V2;
+            byte[] encoded = MessageDecoder.encode(message, false);
+            ByteBuffer buffer = ByteBuffer.wrap(encoded);
+            assertThat(buffer.getInt(MessageDecoder.MESSAGE_MAGIC_CODE_POSITION)).isEqualTo(magic);
+            assertThat(buffer.getInt(0)).isEqualTo(encoded.length);
+            MessageExt decoded = MessageDecoder.decode(buffer);
+            assertThat(decoded.getTopic()).isEqualTo(message.getTopic());
+            assertThat(decoded.getBody()).isEqualTo(message.getBody());
+            assertThat(decoded.getUserProperty("key")).isEqualTo("value");
+            assertThat(MessageDecoder.encode(decoded, false)).isEqualTo(encoded);
+        }
+    }
+
+    @Test
+    public void testUniqueEncodingForLongRetryTopic() throws Exception {
+        byte[] shortTopic = MessageDecoder.encodeUniquely(retryMessage(127), false);
+        byte[] longTopic = MessageDecoder.encodeUniquely(retryMessage(128), false);
+        assertThat(longTopic.length).isEqualTo(shortTopic.length + 2);
+        assertThat(ByteBuffer.wrap(longTopic).getInt(MessageDecoder.MESSAGE_MAGIC_CODE_POSITION))
+            .isEqualTo(MessageDecoder.MESSAGE_MAGIC_CODE_V2);
+    }
+
+    private MessageExt retryMessage(int length) {
+        MessageExt message = new MessageExt();
+        String prefix = "%RETRY%";
+        message.setTopic(prefix + new String(new char[length - prefix.length()]).replace('\0', 'g'));
+        assertThat(TopicValidator.validateTopic(message.getTopic()).isValid()).isTrue();
+        message.setBornHost(new InetSocketAddress("127.0.0.1", 1000));
+        message.setStoreHost(new InetSocketAddress("127.0.0.1", 2000));
+        message.setBody(new byte[] {1, 2, 3});
+        message.putUserProperty("key", "value");
+        return message;
+    }
 
     @Test
     public void testDecodeProperties() {

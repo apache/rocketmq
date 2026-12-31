@@ -193,10 +193,14 @@ public class MessageDecoder {
         return decode(byteBuffer, readBody, true, false);
     }
 
+    private static MessageVersion versionForTopic(byte[] topic) {
+        return topic.length > Byte.MAX_VALUE ? MessageVersion.MESSAGE_VERSION_V2 : MessageVersion.MESSAGE_VERSION_V1;
+    }
+
     public static byte[] encode(MessageExt messageExt, boolean needCompress) throws Exception {
         byte[] body = messageExt.getBody();
         byte[] topics = messageExt.getTopic().getBytes(CHARSET_UTF8);
-        byte topicLen = (byte) topics.length;
+        MessageVersion version = versionForTopic(topics);
         String properties = messageProperties2String(messageExt.getProperties());
         byte[] propertiesBytes = properties.getBytes(CHARSET_UTF8);
         short propertiesLength = (short) propertiesBytes.length;
@@ -229,7 +233,7 @@ public class MessageDecoder {
                 + 4 // 13 RECONSUMETIMES
                 + 8 // 14 Prepared Transaction Offset
                 + 4 + bodyLength // 14 BODY
-                + 1 + topicLen // 15 TOPIC
+                + version.getTopicLengthSize() + topics.length // 15 TOPIC
                 + 2 + propertiesLength // 16 propertiesLength
                 + 0;
             byteBuffer = ByteBuffer.allocate(storeSize);
@@ -238,7 +242,7 @@ public class MessageDecoder {
         byteBuffer.putInt(storeSize);
 
         // 2 MAGICCODE
-        byteBuffer.putInt(MESSAGE_MAGIC_CODE);
+        byteBuffer.putInt(version.getMagicCode());
 
         // 3 BODYCRC
         int bodyCRC = messageExt.getBodyCRC();
@@ -294,7 +298,7 @@ public class MessageDecoder {
         byteBuffer.put(newBody);
 
         // 16 TOPIC
-        byteBuffer.put(topicLen);
+        version.putTopicLength(byteBuffer, topics.length);
         byteBuffer.put(topics);
 
         // 17 properties
@@ -315,7 +319,7 @@ public class MessageDecoder {
     public static byte[] encodeUniquely(MessageExt messageExt, boolean needCompress) throws IOException {
         byte[] body = messageExt.getBody();
         byte[] topics = messageExt.getTopic().getBytes(CHARSET_UTF8);
-        byte topicLen = (byte) topics.length;
+        MessageVersion version = versionForTopic(topics);
         String properties = messageProperties2String(messageExt.getProperties());
         byte[] propertiesBytes = properties.getBytes(CHARSET_UTF8);
         short propertiesLength = (short) propertiesBytes.length;
@@ -344,7 +348,7 @@ public class MessageDecoder {
                 4 +  // 11 RECONSUMETIMES
                 8 +  // 12 Prepared Transaction Offset
                 4 + bodyLength +  // 13 BODY
-                +1 + topicLen +  // 14 TOPIC
+                version.getTopicLengthSize() + topics.length +  // 14 TOPIC
                 2 + propertiesLength // 15 propertiesLength
             ;
             byteBuffer = ByteBuffer.allocate(storeSize);
@@ -354,7 +358,7 @@ public class MessageDecoder {
         byteBuffer.putInt(storeSize);
 
         // 2 MAGICCODE
-        byteBuffer.putInt(MESSAGE_MAGIC_CODE);
+        byteBuffer.putInt(version.getMagicCode());
 
         // 3 BODYCRC
         int bodyCRC = messageExt.getBodyCRC();
@@ -401,7 +405,7 @@ public class MessageDecoder {
         byteBuffer.put(newBody);
 
         // 14 TOPIC
-        byteBuffer.put(topicLen);
+        version.putTopicLength(byteBuffer, topics.length);
         byteBuffer.put(topics);
 
         // 15 properties
