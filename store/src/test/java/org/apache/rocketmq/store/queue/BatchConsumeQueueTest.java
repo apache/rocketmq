@@ -262,6 +262,28 @@ public class BatchConsumeQueueTest extends StoreTestBase {
         Assert.assertEquals(-1, batchConsumeQueue.getEarliestUnitAndStoreTime().getObject2().longValue());
     }
 
+    @Test(timeout = 20000)
+    public void testSearchWithEmptyLastFileAndCacheMiss() {
+        BatchConsumeQueue batchConsumeQueue = createBatchConsume(null);
+        batchConsumeQueue.load();
+        short batchSize = 10;
+        for (int i = 0; i < 40; i++) {
+            batchConsumeQueue.putBatchMessagePositionInfo(i, 100, 0, i * batchSize, i * batchSize + 1, batchSize);
+        }
+        // both files are full, so this rolls to a new file that has nothing written yet
+        batchConsumeQueue.mappedFileQueue.getLastMappedFile(2L * fileSize);
+        Assert.assertEquals(3, getBcqFileSize(batchConsumeQueue));
+        batchConsumeQueue.offsetCache.clear();
+
+        SelectMappedBufferResult result = batchConsumeQueue.getBatchMsgIndexBuffer(15);
+        Assert.assertNotNull(result);
+        try {
+            Assert.assertEquals(11, result.getByteBuffer().getLong(BatchConsumeQueue.MSG_BASE_OFFSET_INDEX));
+        } finally {
+            result.release();
+        }
+    }
+
     @After
     @Override
     public void clear() {
