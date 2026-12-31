@@ -28,6 +28,28 @@ import org.junit.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class MixAllTest {
+
+    @Test
+    public void testGetHoursIncludesLastPartialHourAtThirtyDays() {
+        long firstHour = 1000 * MixAll.MILLS_FOR_HOUR;
+        long lastHour = firstHour + 30 * 24 * MixAll.MILLS_FOR_HOUR;
+        List<Long> hours = MixAll.getHours(firstHour + 1, lastHour + 1);
+        assertThat(hours).hasSize(721);
+        assertThat(hours.get(0)).isEqualTo(firstHour);
+        assertThat(hours.get(720)).isEqualTo(lastHour);
+    }
+
+    @Test
+    public void testGetHoursStopsAtLastRepresentableHour() {
+        long lastHour = MixAll.dealTimeToHourStamps(Long.MAX_VALUE);
+        assertThat(MixAll.getHours(lastHour, Long.MAX_VALUE)).containsExactly(lastHour);
+    }
+
+    @Test
+    public void testGetHoursKeepsBoundForLargeRanges() {
+        assertThat(MixAll.getHours(MixAll.MILLS_FOR_HOUR, Long.MAX_VALUE)).hasSize(721);
+    }
+
     @Test
     public void testGetLocalInetAddress() throws Exception {
         List<String> localInetAddress = MixAll.getLocalInetAddress();
