@@ -212,7 +212,7 @@ public class QueryMessageProcessor implements NettyRequestProcessor {
         return response;
     }
 
-    private boolean matchesRequestTopic(String requestTopic, MessageExt message) {
+    static boolean matchesRequestTopic(String requestTopic, MessageExt message) {
         String logicalTopic = message.getTopic();
         if (REAL_TOPIC_STORAGE_TOPICS.contains(logicalTopic)) {
             logicalTopic = message.getProperty(MessageConst.PROPERTY_REAL_TOPIC);
