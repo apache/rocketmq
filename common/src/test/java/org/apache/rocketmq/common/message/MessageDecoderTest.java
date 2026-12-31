@@ -25,6 +25,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Map;
 
 import static org.apache.rocketmq.common.message.MessageDecoder.NAME_VALUE_SEPARATOR;
@@ -32,6 +33,7 @@ import static org.apache.rocketmq.common.message.MessageDecoder.PROPERTY_SEPARAT
 import static org.apache.rocketmq.common.message.MessageDecoder.createMessageId;
 import static org.apache.rocketmq.common.message.MessageDecoder.decodeMessageId;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class MessageDecoderTest {
 
@@ -427,5 +429,17 @@ public class MessageDecoderTest {
         MessageId messageId = decodeMessageId(msgId);
         assertThat(messageId.getAddress()).isEqualTo(msgExt.getStoreHost());
         assertThat(messageId.getOffset()).isEqualTo(msgExt.getCommitLogOffset());
+    }
+
+    @Test
+    public void testEncodeMessageWithOversizedProperties() {
+        char[] value = new char[Short.MAX_VALUE];
+        Arrays.fill(value, 'a');
+        Message message = new Message("topic", "body".getBytes());
+        message.putUserProperty("key", new String(value));
+
+        assertThatThrownBy(() -> MessageDecoder.encodeMessage(message))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("Properties size of message exceeded");
     }
 }
