@@ -539,24 +539,57 @@ public class LocalMessageServiceTest extends InitConfigTest {
 
     @Test
     public void testChangeInvisibleTime() throws Exception {
-        String messageId = "messageId";
-        long popTime = System.currentTimeMillis();
-        long invisibleTime = 3000L;
-        int reviveQueueId = 1;
-        ReceiptHandle handle = ReceiptHandle.builder()
-            .startOffset(0L)
+        assertChangeInvisibleTime(0L, queueOffset);
+    }
+
+    @Test
+    public void testChangeInvisibleTimeUpdatesStartOffsetToOffset() throws Exception {
+        assertChangeInvisibleTime(10L, 12L);
+    }
+
+    @Test
+    public void testChangeInvisibleTimeNotSuccess() throws Exception {
+        ReceiptHandle handle = buildReceiptHandle(10L, 12L, System.currentTimeMillis(), 1000L);
+        RemotingCommand remotingCommand = RemotingCommand.createResponseCommand(ChangeInvisibleTimeResponseHeader.class);
+        remotingCommand.setCode(ResponseCode.NO_MESSAGE);
+        remotingCommand.setRemark("");
+        Mockito.when(changeInvisibleTimeProcessorMock.processRequestAsync(Mockito.any(Channel.class),
+            Mockito.any(RemotingCommand.class), Mockito.any(Boolean.class)))
+            .thenReturn(CompletableFuture.completedFuture(remotingCommand));
+        ChangeInvisibleTimeRequestHeader requestHeader = new ChangeInvisibleTimeRequestHeader();
+        requestHeader.setTopic(topic);
+        requestHeader.setQueueId(queueId);
+        requestHeader.setOffset(12L);
+        AckResult ackResult = localMessageService.changeInvisibleTime(proxyContext, handle, "messageId",
+            requestHeader, 1000L).get();
+        assertThat(ackResult.getStatus()).isEqualTo(AckStatus.NO_EXIST);
+        assertThat(ackResult.getPopTime()).isZero();
+        assertThat(ackResult.getExtraInfo()).isNull();
+    }
+
+    private ReceiptHandle buildReceiptHandle(long startOffset, long offset, long popTime, long commitLogOffset) {
+        return ReceiptHandle.builder()
+            .startOffset(startOffset)
             .retrieveTime(popTime)
-            .invisibleTime(invisibleTime)
-            .reviveQueueId(reviveQueueId)
+            .invisibleTime(3000L)
+            .reviveQueueId(1)
             .topicType(ReceiptHandle.NORMAL_TOPIC)
             .brokerName(brokerName)
             .queueId(queueId)
-            .offset(queueOffset)
+            .offset(offset)
+            .commitLogOffset(commitLogOffset)
             .build();
+    }
+
+    private void assertChangeInvisibleTime(long startOffset, long offset) throws Exception {
+        String messageId = "messageId";
+        long popTime = System.currentTimeMillis();
+        long commitLogOffset = 1000L;
+        ReceiptHandle handle = buildReceiptHandle(startOffset, offset, popTime, commitLogOffset);
         RemotingCommand remotingCommand = RemotingCommand.createResponseCommand(ChangeInvisibleTimeResponseHeader.class);
         remotingCommand.setCode(ResponseCode.SUCCESS);
         remotingCommand.setRemark("");
-        long newPopTime = System.currentTimeMillis();
+        long newPopTime = popTime + 1000L;
         long newInvisibleTime = 5000L;
         int newReviveQueueId = 2;
         ChangeInvisibleTimeResponseHeader responseHeader = (ChangeInvisibleTimeResponseHeader) remotingCommand.readCustomHeader();
@@ -569,22 +602,21 @@ public class LocalMessageServiceTest extends InitConfigTest {
             return first && second;
         }), Mockito.any(Boolean.class))).thenReturn(CompletableFuture.completedFuture(remotingCommand));
         ChangeInvisibleTimeRequestHeader requestHeader = new ChangeInvisibleTimeRequestHeader();
+        requestHeader.setTopic(topic);
+        requestHeader.setQueueId(queueId);
+        requestHeader.setOffset(offset);
         CompletableFuture<AckResult> future = localMessageService.changeInvisibleTime(proxyContext, handle, messageId,
             requestHeader, 1000L);
         AckResult ackResult = future.get();
         assertThat(ackResult.getStatus()).isEqualTo(AckStatus.OK);
         assertThat(ackResult.getPopTime()).isEqualTo(newPopTime);
-        assertThat(ackResult.getExtraInfo()).isEqualTo(ReceiptHandle.builder()
-            .startOffset(0L)
-            .retrieveTime(newPopTime)
-            .invisibleTime(newInvisibleTime)
-            .reviveQueueId(newReviveQueueId)
-            .topicType(ReceiptHandle.NORMAL_TOPIC)
-            .brokerName(brokerName)
-            .queueId(queueId)
-            .offset(queueOffset)
-            .build()
-            .encode());
+        assertThat(ackResult.getExtraInfo()).isEqualTo(ExtraInfoUtil.buildExtraInfo(
+            offset, newPopTime, newInvisibleTime, newReviveQueueId, topic, brokerName, queueId, offset));
+        ReceiptHandle decodedWithCommitLogOffset = ReceiptHandle.decode(
+            ackResult.getExtraInfo() + MessageConst.KEY_SEPARATOR + commitLogOffset);
+        assertThat(decodedWithCommitLogOffset.getStartOffset()).isEqualTo(offset);
+        assertThat(decodedWithCommitLogOffset.getOffset()).isEqualTo(offset);
+        assertThat(decodedWithCommitLogOffset.getCommitLogOffset()).isEqualTo(commitLogOffset);
     }
 
     @Test
