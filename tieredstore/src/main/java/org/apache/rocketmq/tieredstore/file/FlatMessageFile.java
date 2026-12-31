@@ -312,7 +312,8 @@ public class FlatMessageFile implements FlatFileInterface {
         FileSegment target = consumeQueueFileList.get(mid);
 
         // binary search lower bound index in a sorted array
-        long minOffset = target.getBaseOffset() / MessageFormatUtil.CONSUME_QUEUE_UNIT_SIZE;
+        // the first items in this file may refer to messages which have already expired in the commit log
+        long minOffset = Math.max(cqMin, target.getBaseOffset() / MessageFormatUtil.CONSUME_QUEUE_UNIT_SIZE);
         long maxOffset = target.getCommitOffset() / MessageFormatUtil.CONSUME_QUEUE_UNIT_SIZE - 1;
         List<String> queryLog = new ArrayList<>();
         while (minOffset < maxOffset) {
