@@ -2622,13 +2622,6 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
         final ConsumeMessageDirectlyResultRequestHeader requestHeader = (ConsumeMessageDirectlyResultRequestHeader) request
             .decodeCommandCustomHeader(ConsumeMessageDirectlyResultRequestHeader.class);
 
-        MessageId messageId;
-        try {
-            messageId = MessageDecoder.decodeMessageId(requestHeader.getMsgId());
-        } catch (UnknownHostException | RuntimeException e) {
-            return RemotingCommand.createResponseCommand(ResponseCode.SYSTEM_ERROR, "Invalid message ID");
-        }
-
         // brokerName
         request.getExtFields().put("brokerName", this.brokerController.getBrokerConfig().getBrokerName());
         // topicSysFlag
@@ -2645,12 +2638,13 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
                 request.addExtField("groupSysFlag", String.valueOf(groupConfig.getGroupSysFlag()));
             }
         }
-        SelectMappedBufferResult selectMappedBufferResult =
-            this.brokerController.getMessageStore().selectOneMessageByOffset(messageId.getOffset());
-        if (selectMappedBufferResult == null) {
-            return RemotingCommand.createResponseCommand(ResponseCode.SYSTEM_ERROR, "Message not found");
-        }
+        SelectMappedBufferResult selectMappedBufferResult = null;
         try {
+            MessageId messageId = MessageDecoder.decodeMessageId(requestHeader.getMsgId());
+            selectMappedBufferResult = this.brokerController.getMessageStore().selectOneMessageByOffset(messageId.getOffset());
+            if (selectMappedBufferResult == null) {
+                return RemotingCommand.createResponseCommand(ResponseCode.SYSTEM_ERROR, "Message not found");
+            }
             if (StringUtils.isNotBlank(requestHeader.getTopic())) {
                 MessageExt message = MessageDecoder.decode(
                     selectMappedBufferResult.getByteBuffer().duplicate(), false, false);
@@ -2662,11 +2656,16 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
                         "The topic does not match the message");
                 }
             }
+
             byte[] body = new byte[selectMappedBufferResult.getSize()];
             selectMappedBufferResult.getByteBuffer().get(body);
             request.setBody(body);
+        } catch (UnknownHostException e) {
+            return RemotingCommand.createResponseCommand(ResponseCode.SYSTEM_ERROR, "Invalid message ID");
         } finally {
-            selectMappedBufferResult.release();
+            if (selectMappedBufferResult != null) {
+                selectMappedBufferResult.release();
+            }
         }
 
         return this.callConsumer(RequestCode.CONSUME_MESSAGE_DIRECTLY, request, requestHeader.getConsumerGroup(),

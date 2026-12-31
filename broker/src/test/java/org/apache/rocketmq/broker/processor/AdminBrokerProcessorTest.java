@@ -2354,13 +2354,13 @@ public class AdminBrokerProcessorTest {
     }
 
     @Test
-    public void testConsumeMessageDirectlyRejectsUndecodableMessageId() throws Exception {
+    public void testConsumeMessageDirectlyPropagatesMessageIdDecodeErrors() throws Exception {
         String id = MessageDecoder.createMessageId(new InetSocketAddress("127.0.0.1", 10911), 42L);
         String invalidPort = id.substring(0, 8) + "FFFFFFFF" + id.substring(16);
         for (String msgId : Arrays.asList(null, "", id.substring(1), invalidPort)) {
             RemotingCommand request = directConsumeRequest(topic, msgId);
-            RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
-            assertEquals(ResponseCode.SYSTEM_ERROR, response.getCode());
+            Assert.assertThrows(RuntimeException.class,
+                () -> adminBrokerProcessor.processRequest(handlerContext, request));
         }
         verify(messageStore, never()).selectOneMessageByOffset(anyLong());
         verify(broker2Client, never()).callClient(any(), any());
