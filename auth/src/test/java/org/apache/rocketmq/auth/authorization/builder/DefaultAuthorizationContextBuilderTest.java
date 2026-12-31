@@ -942,6 +942,9 @@ public class DefaultAuthorizationContextBuilderTest {
         assertDirectConsumeResources("orders_eu", "%RETRY%orders_eu", "Group:orders_eu");
         assertDirectConsumeResources("orders", "%RETRY%orders_eu", "Group:orders", "Topic:eu");
         assertDirectConsumeResources("other", "%RETRY%orders_eu", "Group:other", "Group:orders_eu");
+        assertDirectConsumeResources("group", "%RETRY%%RETRY%group", "Group:group");
+        assertDirectConsumeResources("group", "%RETRY%group_%RETRY%topic", "Group:group", "Topic:%RETRY%topic");
+        assertDirectConsumeResources("group", "%RETRY%group+%RETRY%topic", "Group:group", "Topic:%RETRY%topic");
     }
 
     @Test
@@ -949,7 +952,8 @@ public class DefaultAuthorizationContextBuilderTest {
         mockRemotingChannel();
 
         for (String src : Arrays.asList("src", "src_v1")) {
-            for (String suffix : Arrays.asList("", "_pay_eu", "+pay_eu", "+pay+eu", "+pay+")) {
+            for (String suffix : Arrays.asList("", "_pay_eu", "+pay_eu", "+pay+eu", "+pay+",
+                "_", "_ ", "_%RETRY%topic", "+", "+ ", "+%RETRY%topic")) {
                 List<DefaultAuthorizationContext> result = cloneOffsetContexts(src, "dest", "%RETRY%" + src + suffix);
                 assertResourceSet(result, "Group:" + src, "Group:dest");
                 assertActions(result, "Group:" + src, Action.GET);
@@ -957,25 +961,20 @@ public class DefaultAuthorizationContextBuilderTest {
             }
         }
 
-        for (String topic : Arrays.asList("%RETRY%src2", "%RETRY%dest", "%RETRY%other_topic",
+        for (String topic : Arrays.asList("%RETRY%", "%RETRY%  ", "%RETRY%%RETRY%src", "%RETRY%+topic",
+            "%RETRY% +topic", "%RETRY%src2", "%RETRY%dest", "%RETRY%other_topic",
             "%RETRY%src_other+topic", "%RETRY%dest+pay+eu", "%RETRY%src_other+pay+eu")) {
             Assert.assertThrows(topic, AuthorizationException.class, () -> cloneOffsetContexts("src", "dest", topic));
         }
     }
 
     @Test
-    public void rejectMalformedConsumeDirectlyAndCloneOffsetRetryTopics() {
+    public void rejectMalformedDirectConsumeRetryTopics() {
         mockRemotingChannel();
 
-        for (String topic : Arrays.asList("%RETRY%", "%RETRY%  ", "%RETRY%%RETRY%group",
-            "%RETRY%group_", "%RETRY%group_ ", "%RETRY%group_%RETRY%topic",
+        for (String topic : Arrays.asList("%RETRY%", "%RETRY%  ", "%RETRY%group_", "%RETRY%group_ ",
             "%RETRY%+topic", "%RETRY% +topic", "%RETRY%group+", "%RETRY%group+ ",
-            "%RETRY%group+%RETRY%topic")) {
-            Assert.assertThrows(topic, AuthorizationException.class, () -> directConsumeContexts("group", topic));
-            Assert.assertThrows(topic, AuthorizationException.class, () -> cloneOffsetContexts("group", "dest", topic));
-        }
-
-        for (String topic : Arrays.asList("%RETRY%group+topic+extra", "%RETRY%group+topic+")) {
+            "%RETRY%group+topic+extra", "%RETRY%group+topic+")) {
             Assert.assertThrows(topic, AuthorizationException.class, () -> directConsumeContexts("group", topic));
         }
     }

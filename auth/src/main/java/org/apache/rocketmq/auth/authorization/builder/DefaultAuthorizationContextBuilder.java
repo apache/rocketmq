@@ -271,11 +271,8 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     group = Resource.ofGroup(directGroup);
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
                     if (NamespaceUtil.isRetryTopic(directTopic)) {
-                        String retryGroup = KeyBuilder.parseGroup(directTopic, directGroup);
-                        if (retryGroup == null) {
-                            throw new AuthorizationException("invalid POP retry topic.");
-                        }
-                        validateRetryPart(retryGroup);
+                        String retryGroup = requireResource(
+                            KeyBuilder.parseGroup(directTopic, directGroup), "retry group");
                         Resource retryResource = Resource.ofGroup(retryGroup);
                         if (!group.equals(retryResource)) {
                             result.add(DefaultAuthorizationContext.of(subject, retryResource, Action.SUB, sourceIp));
@@ -283,8 +280,7 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                         if (directTopic.equals(MixAll.getRetryTopic(retryGroup))) {
                             break;
                         }
-                        directTopic = KeyBuilder.parseNormalTopic(directTopic, retryGroup);
-                        validateRetryPart(directTopic);
+                        directTopic = requireResource(KeyBuilder.parseNormalTopic(directTopic, retryGroup), "topic");
                     }
                     topic = Resource.ofTopic(directTopic);
                     result.add(DefaultAuthorizationContext.of(subject, topic, Action.SUB, sourceIp));
@@ -297,11 +293,15 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                         Resource.ofGroup(srcGroup), Action.GET, sourceIp));
                     result.add(DefaultAuthorizationContext.of(subject,
                         Resource.ofGroup(destGroup), Action.UPDATE, sourceIp));
-                    if (NamespaceUtil.isRetryTopic(cloneTopic)) {
-                        validateCloneRetryTopic(cloneTopic, srcGroup);
-                    } else {
+                    if (!NamespaceUtil.isRetryTopic(cloneTopic)) {
                         result.add(DefaultAuthorizationContext.of(subject,
                             Resource.ofTopic(cloneTopic), Action.UPDATE, sourceIp));
+                    } else if (!cloneTopic.equals(MixAll.getRetryTopic(srcGroup))) {
+                        String prefix = KeyBuilder.buildPopRetryTopic("", srcGroup,
+                            KeyBuilder.isPopRetryTopicV2(cloneTopic));
+                        if (!cloneTopic.startsWith(prefix)) {
+                            throw new AuthorizationException("retry topic does not match source group.");
+                        }
                     }
                     break;
                 case RequestCode.CONSUMER_SEND_MSG_BACK:
@@ -685,24 +685,6 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
             throw new AuthorizationException(resourceName + " is null.");
         }
         return resource;
-    }
-
-    private static void validateCloneRetryTopic(String topic, String srcGroup) {
-        validateRetryPart(srcGroup);
-        if (topic.equals(MixAll.getRetryTopic(srcGroup))) {
-            return;
-        }
-        String prefix = KeyBuilder.buildPopRetryTopic("", srcGroup, KeyBuilder.isPopRetryTopicV2(topic));
-        if (!topic.startsWith(prefix)) {
-            throw new AuthorizationException("retry topic does not match source group.");
-        }
-        validateRetryPart(topic.substring(prefix.length()));
-    }
-
-    private static void validateRetryPart(String value) {
-        if (StringUtils.isBlank(value) || NamespaceUtil.isRetryTopic(value)) {
-            throw new AuthorizationException("invalid retry topic.");
-        }
     }
 
     private static void addUniqueContext(List<DefaultAuthorizationContext> contexts,
