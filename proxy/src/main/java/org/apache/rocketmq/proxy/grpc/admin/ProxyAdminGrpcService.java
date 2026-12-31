@@ -264,6 +264,16 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
         return new ArrayList<>(addrs);
     }
 
+    private static final class BrokerQueryResult<T> {
+        final T value;
+        final boolean complete;
+
+        BrokerQueryResult(T value, boolean complete) {
+            this.value = value;
+            this.complete = complete;
+        }
+    }
+
     /**
      * Runs a query against every broker concurrently and keeps the successful answers. A broker
      * that fails does not fail the whole call — a partially available cluster should still return
@@ -272,8 +282,13 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
      */
     private <T> CompletableFuture<Map<String, T>> queryAllBrokers(Collection<String> brokerAddrs,
         BiFunction<String, Long, CompletableFuture<T>> query) {
+        return queryAllBrokersWithCoverage(brokerAddrs, query).thenApply(result -> result.value);
+    }
+
+    private <T> CompletableFuture<BrokerQueryResult<Map<String, T>>> queryAllBrokersWithCoverage(
+        Collection<String> brokerAddrs, BiFunction<String, Long, CompletableFuture<T>> query) {
         if (brokerAddrs == null || brokerAddrs.isEmpty()) {
-            return CompletableFuture.completedFuture(Collections.emptyMap());
+            return CompletableFuture.completedFuture(new BrokerQueryResult<>(Collections.emptyMap(), false));
         }
         long timeout = timeoutMillis();
         Map<String, CompletableFuture<T>> pending = new LinkedHashMap<>();
@@ -304,11 +319,13 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
             })
             .thenCompose(succeeded -> {
                 if (succeeded.isEmpty() && !failures.isEmpty()) {
-                    CompletableFuture<Map<String, T>> failed = new CompletableFuture<>();
+                    CompletableFuture<BrokerQueryResult<Map<String, T>>> failed = new CompletableFuture<>();
                     failed.completeExceptionally(failures.get(0));
                     return failed;
                 }
-                return CompletableFuture.completedFuture(succeeded);
+                // Empty replies count as observations, but missing or exceptional replies do not.
+                return CompletableFuture.completedFuture(new BrokerQueryResult<>(succeeded,
+                    succeeded.size() == pending.size()));
             });
     }
 
@@ -920,43 +937,35 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
         // The contract says an empty topic list means "the whole group". Resolving that by treating
         // the group name as a topic name cannot work, so the topics the group actually consumes are
         // asked from the brokers instead.
-        CompletableFuture<Set<String>> topics = requested.isEmpty()
+        CompletableFuture<BrokerQueryResult<Set<String>>> topics = requested.isEmpty()
             ? resolveTopicsOfGroup(group)
-            : CompletableFuture.completedFuture(requested);
+            : CompletableFuture.completedFuture(new BrokerQueryResult<>(requested, true));
 
-        topics.thenCompose(topicSet -> allMasterBrokerAddrs()
-                .thenCompose(brokers -> queryAllBrokers(brokers,
+        topics.thenCompose(discovery -> allMasterBrokerAddrs()
+                .thenCompose(brokers -> queryAllBrokersWithCoverage(brokers,
                     (addr, timeout) -> admin().getConsumeStats(addr, group, "", timeout)))
-                .thenApply(byBroker -> AdminModelConverter.toAccumulation(
-                    filterToTopics(byBroker, group, topicSet), group)))
-            .whenComplete((result, throwable) -> {
-                if (throwable != null) {
-                    respond(responseObserver, DescribeGroupAccumulationResponse.newBuilder()
-                        .setStatus(err(throwable)).build());
-                    return;
-                }
-                try {
-                    DescribeGroupAccumulationResponse.Builder builder = DescribeGroupAccumulationResponse.newBuilder()
+                .thenApply(stats -> {
+                    AdminModelConverter.AccumulationResult result = AdminModelConverter.toAccumulation(
+                        filterToTopics(stats.value, group, discovery.value), group);
+                    return DescribeGroupAccumulationResponse.newBuilder()
                         .setStatus(ok())
-                        .setAccumulation(result.total);
-                    for (Map.Entry<String, apache.rocketmq.v2.DescribeGroupAccumulationResponse.GroupAccumulation> e :
-                        result.byTopic.entrySet()) {
-                        builder.putTopicAccumulation(e.getKey(), e.getValue());
-                    }
-                    respond(responseObserver, builder.build());
-                } catch (Throwable t) {
-                    respond(responseObserver, DescribeGroupAccumulationResponse.newBuilder().setStatus(err(t)).build());
-                }
-            });
+                        .setComplete(discovery.complete && stats.complete)
+                        .setAccumulation(result.total)
+                        .putAllTopicAccumulation(result.byTopic)
+                        .build();
+                }))
+            .whenComplete((response, throwable) -> respond(responseObserver, throwable == null ? response :
+                DescribeGroupAccumulationResponse.newBuilder().setStatus(err(throwable)).build()));
     }
 
     /** Topics a group consumes, including its pop retry topics, asked from the brokers. */
-    private CompletableFuture<Set<String>> resolveTopicsOfGroup(String group) {
+    private CompletableFuture<BrokerQueryResult<Set<String>>> resolveTopicsOfGroup(String group) {
         return allMasterBrokerAddrs().thenCompose(brokers ->
-            queryAllBrokers(brokers, (addr, timeout) -> admin().queryTopicsByConsumer(addr, group, timeout))
-                .thenApply(byBroker -> {
+            queryAllBrokersWithCoverage(brokers,
+                (addr, timeout) -> admin().queryTopicsByConsumer(addr, group, timeout))
+                .thenApply(discovery -> {
                     Set<String> topics = new LinkedHashSet<>();
-                    for (TopicList topicList : byBroker.values()) {
+                    for (TopicList topicList : discovery.value.values()) {
                         if (topicList == null || topicList.getTopicList() == null) {
                             continue;
                         }
@@ -967,7 +976,7 @@ public class ProxyAdminGrpcService extends AdminGrpc.AdminImplBase implements St
                             topics.add(topic);
                         }
                     }
-                    return topics;
+                    return new BrokerQueryResult<>(topics, discovery.complete);
                 }));
     }
 
