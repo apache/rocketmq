@@ -17,6 +17,10 @@
 package org.apache.rocketmq.store.ha.autoswitch;
 
 import java.io.File;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.channels.SocketChannel;
 import java.util.List;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.remoting.protocol.EpochEntry;
@@ -27,7 +31,9 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -142,6 +148,43 @@ public class AutoSwitchHAServiceTest {
             assertEquals(4800L, epochEntries.get(1).getStartOffset());
         } finally {
             haService.shutdown();
+        }
+    }
+
+    @Test
+    public void testOnlyMasterAcceptsHaConnections() throws Exception {
+        final AutoSwitchHAService haService = new AutoSwitchHAService();
+        haService.init(mockMessageStore(epochFilePath(), 0L));
+        try {
+            // A broker in slave role must reject incoming HA connections. Otherwise a replica may
+            // attach to a stale master, which keeps the connection alive with heartbeats and the
+            // replica never reconnects to the real master.
+            assertFalse(haService.isMaster());
+            assertHaConnectionRejected(haService);
+
+            assertTrue(haService.changeToMaster(1));
+            assertTrue(haService.isMaster());
+
+            assertTrue(haService.changeToSlave("127.0.0.1:10911", 2, 2L));
+            assertFalse(haService.isMaster());
+            assertHaConnectionRejected(haService);
+        } finally {
+            haService.shutdown();
+        }
+    }
+
+    private void assertHaConnectionRejected(final AutoSwitchHAService haService) throws IOException {
+        final AutoSwitchHAService.AutoSwitchAcceptSocketService acceptService =
+            haService.new AutoSwitchAcceptSocketService(new MessageStoreConfig());
+        final SocketChannel socketChannel = mock(SocketChannel.class);
+        final Socket socket = mock(Socket.class);
+        when(socketChannel.socket()).thenReturn(socket);
+        when(socket.getRemoteSocketAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 12345));
+        try {
+            acceptService.createConnection(socketChannel);
+            fail("HA connection should be rejected when the broker is not the master");
+        } catch (IOException e) {
+            assertTrue(e.getMessage().contains("not the master"));
         }
     }
 

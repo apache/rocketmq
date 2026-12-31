@@ -117,6 +117,12 @@ public class AutoSwitchHAClient extends ServiceThread implements HAClient {
 
     private SocketChannel socketChannel;
     private Selector selector;
+    /**
+     * The address the current socket channel is connected to. It may differ from
+     * masterHaAddress when the master address is corrected by a later broker registration
+     * while the connection to the previous address is still alive.
+     */
+    private volatile String connectedMasterAddress;
     private AbstractHAReader haReader;
     private HAWriter haWriter;
     private FlowMonitor flowMonitor;
@@ -247,6 +253,7 @@ public class AutoSwitchHAClient extends ServiceThread implements HAClient {
 
                 this.socketChannel.close();
                 this.socketChannel = null;
+                this.connectedMasterAddress = null;
 
                 LOGGER.info("AutoSwitchHAClient close connection with master {}", this.masterHaAddress.get());
                 this.changeCurrentState(HAConnectionState.READY);
@@ -280,6 +287,21 @@ public class AutoSwitchHAClient extends ServiceThread implements HAClient {
         } catch (IOException e) {
             LOGGER.warn("Close the selector of AutoSwitchHAClient error, ", e);
         }
+    }
+
+    /**
+     * A later broker registration may correct the master HA address while a connection to the
+     * previous address is still alive. The connection must then be closed to reconnect to the
+     * corrected address. Otherwise the client can stay attached to a stale address forever,
+     * because a live connection is never rebuilt: the previous master keeps it alive with
+     * heartbeats even after it has been changed to slave.
+     */
+    private boolean shouldReconnectToNewMaster() {
+        return isMasterAddressChanged(this.masterHaAddress.get(), this.connectedMasterAddress);
+    }
+
+    static boolean isMasterAddressChanged(String newAddress, String currentAddress) {
+        return newAddress != null && currentAddress != null && !newAddress.equals(currentAddress);
     }
 
     private boolean isTimeToReportOffset() {
@@ -346,6 +368,7 @@ public class AutoSwitchHAClient extends ServiceThread implements HAClient {
                 this.socketChannel = RemotingHelper.connect(socketAddress);
                 if (this.socketChannel != null) {
                     this.socketChannel.register(this.selector, SelectionKey.OP_READ);
+                    this.connectedMasterAddress = addr;
                     LOGGER.info("AutoSwitchHAClient connect to master {}", addr);
                     changeCurrentState(HAConnectionState.HANDSHAKE);
                 }
@@ -383,6 +406,12 @@ public class AutoSwitchHAClient extends ServiceThread implements HAClient {
         this.flowMonitor.start();
         while (!this.isStopped()) {
             try {
+                if (this.shouldReconnectToNewMaster()) {
+                    LOGGER.info("Master ha address has been updated from {} to {}, close the current connection to reconnect",
+                        this.connectedMasterAddress, this.masterHaAddress.get());
+                    closeMaster();
+                    continue;
+                }
                 switch (this.currentState) {
                     case SHUTDOWN:
                         this.flowMonitor.shutdown(true);

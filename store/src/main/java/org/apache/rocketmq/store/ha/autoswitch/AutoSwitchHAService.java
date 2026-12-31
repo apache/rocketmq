@@ -75,7 +75,19 @@ public class AutoSwitchHAService extends DefaultHAService {
 
     private Long localBrokerId = null;
 
+    /**
+     * Whether this broker is currently the master. Only the master may accept HA connections:
+     * the commit log of a slave is not the source of truth, and serving replicas while being a
+     * slave keeps them attached to a stale broker that still sends heartbeats, so they never
+     * reconnect to the real master.
+     */
+    private volatile boolean isMaster = false;
+
     public AutoSwitchHAService() {
+    }
+
+    boolean isMaster() {
+        return this.isMaster;
     }
 
     @Override
@@ -161,6 +173,7 @@ public class AutoSwitchHAService extends DefaultHAService {
         this.defaultMessageStore.recoverTopicQueueTable();
         this.defaultMessageStore.setStateMachineVersion(masterEpoch);
         LOGGER.info("Change ha to master success, newMasterEpoch:{}, startOffset:{}", masterEpoch, newEpochEntry.getStartOffset());
+        this.isMaster = true;
         return true;
     }
 
@@ -171,6 +184,7 @@ public class AutoSwitchHAService extends DefaultHAService {
             LOGGER.warn("newMasterEpoch {} < lastEpoch {}, fail to change to slave", newMasterEpoch, lastEpoch);
             return false;
         }
+        this.isMaster = false;
         try {
             destroyConnections();
             if (this.haClient == null) {
@@ -210,6 +224,7 @@ public class AutoSwitchHAService extends DefaultHAService {
         this.defaultMessageStore.setStateMachineVersion(masterEpoch);
         LOGGER.info("Change ha to master success, last role is master, newMasterEpoch:{}, startOffset:{}",
             masterEpoch, newEpochEntry.getStartOffset());
+        this.isMaster = true;
         return true;
     }
 
@@ -252,6 +267,7 @@ public class AutoSwitchHAService extends DefaultHAService {
             return false;
         }
 
+        this.isMaster = false;
         this.defaultMessageStore.setStateMachineVersion(newMasterEpoch);
         LOGGER.info("Change ha to slave success, master doesn't change, newMasterAddress:{}, newMasterEpoch:{}",
             newMasterAddr, newMasterEpoch);
@@ -601,6 +617,10 @@ public class AutoSwitchHAService extends DefaultHAService {
 
         @Override
         protected HAConnection createConnection(SocketChannel sc) throws IOException {
+            if (!AutoSwitchHAService.this.isMaster) {
+                throw new IOException("Reject the HA connection from " + sc.socket().getRemoteSocketAddress()
+                    + ", because this broker is not the master");
+            }
             return new AutoSwitchHAConnection(AutoSwitchHAService.this, sc, AutoSwitchHAService.this.epochCache);
         }
     }
