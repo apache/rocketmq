@@ -47,6 +47,34 @@ import static org.mockito.Mockito.verify;
 public class ProcessQueueTest {
 
     @Test
+    public void testCommitAfterOffsetResetClearsInFlightMessages() {
+        ProcessQueue pq = new ProcessQueue();
+        pq.putMessage(createMessageList(2));
+        assertThat(pq.takeMessages(1)).hasSize(1);
+
+        pq.setDropped(true);
+        pq.clear();
+
+        assertThat(pq.commit()).isEqualTo(-1L);
+        assertThat(pq.getMsgCount().get()).isZero();
+        assertThat(pq.getMsgSize().get()).isZero();
+    }
+
+    @Test
+    public void testEmptyCommitPreservesPendingMessages() {
+        ProcessQueue pq = new ProcessQueue();
+        pq.putMessage(createMessageList(2));
+        pq.takeMessages(1);
+        assertThat(pq.commit()).isEqualTo(1L);
+
+        assertThat(pq.commit()).isEqualTo(-1L);
+        assertThat(pq.getMsgCount().get()).isEqualTo(1);
+        assertThat(pq.getMsgSize().get()).isEqualTo(123);
+        pq.takeMessages(1);
+        assertThat(pq.commit()).isEqualTo(2L);
+    }
+
+    @Test
     public void testCachedMessageCount() {
         ProcessQueue pq = new ProcessQueue();
 

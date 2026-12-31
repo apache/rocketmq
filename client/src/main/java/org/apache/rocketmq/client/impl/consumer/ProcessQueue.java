@@ -268,7 +268,11 @@ public class ProcessQueue {
         try {
             this.treeMapLock.writeLock().lockInterruptibly();
             try {
-                Long offset = this.consumingMsgOrderlyTreeMap.lastKey();
+                // An offset reset may clear the batch while the orderly listener is running.
+                if (this.consumingMsgOrderlyTreeMap.isEmpty()) {
+                    return -1;
+                }
+                long offset = this.consumingMsgOrderlyTreeMap.lastKey();
                 if (msgCount.addAndGet(-this.consumingMsgOrderlyTreeMap.size()) == 0) {
                     msgSize.set(0);
                 } else {
@@ -280,9 +284,7 @@ public class ProcessQueue {
                     }
                 }
                 this.consumingMsgOrderlyTreeMap.clear();
-                if (offset != null) {
-                    return offset + 1;
-                }
+                return offset + 1;
             } finally {
                 this.treeMapLock.writeLock().unlock();
             }
