@@ -438,6 +438,64 @@ public class ExpressionTest {
         eval(expression, context, Boolean.TRUE);
     }
 
+    @Test
+    public void testEvaluate_integerStringRange() throws Exception {
+        EvaluationContext context = genContext(
+            KeyValue.c("a", "9007199254740993"),
+            KeyValue.c("b", "9007199254740992")
+        );
+
+        eval(genExp("a > b"), context, Boolean.TRUE);
+        eval(genExp("a <= b"), context, Boolean.FALSE);
+        eval(genExp("b < a"), context, Boolean.TRUE);
+        eval(genExp("b >= b"), context, Boolean.TRUE);
+        eval(genExp("a between b and b"), context, Boolean.FALSE);
+        eval(genExp("a not between b and b"), context, Boolean.TRUE);
+        eval(genExp("a > 9007199254740992"), context, Boolean.TRUE);
+    }
+
+    @Test
+    public void testEvaluate_integerStringLimits() throws Exception {
+        EvaluationContext context = genContext(
+            KeyValue.c("a", String.valueOf(Long.MAX_VALUE)),
+            KeyValue.c("b", String.valueOf(Long.MAX_VALUE - 1))
+        );
+        eval(genExp("a > b"), context, Boolean.TRUE);
+
+        context = genContext(
+            KeyValue.c("a", String.valueOf(Long.MIN_VALUE)),
+            KeyValue.c("b", String.valueOf(Long.MIN_VALUE + 1))
+        );
+        eval(genExp("a < b"), context, Boolean.TRUE);
+    }
+
+    @Test
+    public void testEvaluate_nonIntegerStringRange() throws Exception {
+        EvaluationContext context = genContext(
+            KeyValue.c("a", "1.5"),
+            KeyValue.c("b", "1.4e0")
+        );
+        eval(genExp("a > b"), context, Boolean.TRUE);
+
+        context = genContext(
+            KeyValue.c("a", "1.50"),
+            KeyValue.c("b", "1.5")
+        );
+        eval(genExp("a >= b"), context, Boolean.TRUE);
+
+        context = genContext(
+            KeyValue.c("a", "9007199254740992.0"),
+            KeyValue.c("b", "9007199254740992")
+        );
+        eval(genExp("a >= b"), context, Boolean.TRUE);
+
+        context = genContext(
+            KeyValue.c("a", "-0"),
+            KeyValue.c("b", "0")
+        );
+        eval(genExp("a < b"), context, Boolean.TRUE);
+    }
+
     @Test(expected = RuntimeException.class)
     public void testEvaluate_stringCompare() throws Exception {
         Expression expression = genExp("a between up and low");
