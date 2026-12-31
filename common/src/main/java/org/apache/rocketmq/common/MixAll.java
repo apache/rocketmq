@@ -617,8 +617,8 @@ public class MixAll {
         long current = startHour;
         while (current <= endHour) {
             result.add(current);
-            //protect system self 30 * 24
-            if (result.size() >= 720) {
+            // An inclusive 30-day range can touch 721 hourly partitions.
+            if (current == endHour || result.size() >= 30 * 24 + 1) {
                 return result;
             }
             current += MILLS_FOR_HOUR;
