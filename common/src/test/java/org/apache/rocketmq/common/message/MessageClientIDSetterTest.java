@@ -20,16 +20,39 @@ package org.apache.rocketmq.common.message;
 import org.apache.rocketmq.common.UtilAll;
 import org.junit.Test;
 
+import java.nio.ByteBuffer;
+import java.util.Calendar;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 public class MessageClientIDSetterTest {
 
     @Test
+    public void testTimeAtCurrentMillisecond() {
+        Calendar month = Calendar.getInstance();
+        month.clear();
+        month.set(2024, Calendar.JANUARY, 1);
+        long start = month.getTimeInMillis();
+        month.add(Calendar.MONTH, -1);
+        long previousStart = month.getTimeInMillis();
+
+        for (int length : new int[] {16, 28}) {
+            byte[] bytes = new byte[length];
+            ByteBuffer.wrap(bytes).putInt(length - 6, 1234);
+            String id = UtilAll.bytes2string(bytes);
+            assertThat(MessageClientIDSetter.getNearlyTimeFromID(id, start + 1234).getTime()).isEqualTo(start + 1234);
+            assertThat(MessageClientIDSetter.getNearlyTimeFromID(id, start + 1235).getTime()).isEqualTo(start + 1234);
+            assertThat(MessageClientIDSetter.getNearlyTimeFromID(id, start + 1233).getTime())
+                .isEqualTo(previousStart + 1234);
+        }
+    }
+
+    @Test
     public void testGetTimeFromID() {
-        long t = System.currentTimeMillis();
+        long before = System.currentTimeMillis();
         String uniqID = MessageClientIDSetter.createUniqID();
-        long t2 = MessageClientIDSetter.getNearlyTimeFromID(uniqID).getTime();
-        assertThat(t2 - t < 20).isTrue();
+        long after = System.currentTimeMillis();
+        assertThat(MessageClientIDSetter.getNearlyTimeFromID(uniqID).getTime()).isBetween(before, after);
     }
 
     @Test

@@ -61,6 +61,10 @@ public class MessageClientIDSetter {
     }
 
     public static Date getNearlyTimeFromID(String msgID) {
+        return getNearlyTimeFromID(msgID, System.currentTimeMillis());
+    }
+
+    static Date getNearlyTimeFromID(String msgID, long now) {
         ByteBuffer buf = ByteBuffer.allocate(8);
         byte[] bytes = UtilAll.string2bytes(msgID);
         int ipLength = bytes.length == 28 ? 16 : 4;
@@ -72,14 +76,14 @@ public class MessageClientIDSetter {
         buf.position(0);
         long spanMS = buf.getLong();
         Calendar cal = Calendar.getInstance();
-        long now = cal.getTimeInMillis();
+        cal.setTimeInMillis(now);
         cal.set(Calendar.DAY_OF_MONTH, 1);
         cal.set(Calendar.HOUR_OF_DAY, 0);
         cal.set(Calendar.MINUTE, 0);
         cal.set(Calendar.SECOND, 0);
         cal.set(Calendar.MILLISECOND, 0);
         long monStartTime = cal.getTimeInMillis();
-        if (monStartTime + spanMS >= now) {
+        if (monStartTime + spanMS > now) {
             cal.add(Calendar.MONTH, -1);
             monStartTime = cal.getTimeInMillis();
         }
