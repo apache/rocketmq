@@ -54,14 +54,22 @@ public class ConsumeMessageOrderlyService extends AbstractConsumeMessageService 
     private final String consumerGroup;
     private final MessageQueueLock messageQueueLock = new MessageQueueLock();
     private final ScheduledExecutorService scheduledExecutorService;
+    private final OrderlyConsumeWatchdog watchdog;
     private volatile boolean stopped = false;
 
     public ConsumeMessageOrderlyService(DefaultMQPushConsumerImpl defaultMQPushConsumerImpl,
         MessageListenerOrderly messageListener) {
+        this(defaultMQPushConsumerImpl, messageListener,
+            new OrderlyConsumeWatchdog(defaultMQPushConsumerImpl.getDefaultMQPushConsumer().getConsumerGroup()));
+    }
+
+    ConsumeMessageOrderlyService(DefaultMQPushConsumerImpl defaultMQPushConsumerImpl,
+        MessageListenerOrderly messageListener, OrderlyConsumeWatchdog watchdog) {
         super(defaultMQPushConsumerImpl.getDefaultMQPushConsumer(), new ThreadFactoryImpl("ConsumeMessageThread_"
             + getConsumerGroupTag(defaultMQPushConsumerImpl.getDefaultMQPushConsumer().getConsumerGroup())));
         this.defaultMQPushConsumerImpl = defaultMQPushConsumerImpl;
         this.messageListener = messageListener;
+        this.watchdog = watchdog;
 
         this.consumerGroup = this.defaultMQPushConsumer.getConsumerGroup();
 
@@ -71,6 +79,7 @@ public class ConsumeMessageOrderlyService extends AbstractConsumeMessageService 
 
     @Override
     public void start() {
+        watchdog.start();
         if (MessageModel.CLUSTERING.equals(ConsumeMessageOrderlyService.this.defaultMQPushConsumerImpl.messageModel())) {
             this.scheduledExecutorService.scheduleAtFixedRate(new Runnable() {
                 @Override
@@ -88,6 +97,7 @@ public class ConsumeMessageOrderlyService extends AbstractConsumeMessageService 
     @Override
     public void shutdown(long awaitTerminateMillis) {
         this.stopped = true;
+        watchdog.shutdown();
         this.scheduledExecutorService.shutdown();
         shutdownConsumeExecutor(awaitTerminateMillis);
         if (MessageModel.CLUSTERING.equals(this.defaultMQPushConsumerImpl.messageModel())) {
@@ -394,7 +404,18 @@ public class ConsumeMessageOrderlyService extends AbstractConsumeMessageService 
             }
 
             final Object objLock = messageQueueLock.fetchLockObject(this.messageQueue);
+            OrderlyConsumeWatchdog.Task pending = watchdog.watch(messageQueue, processQueue, objLock);
             synchronized (objLock) {
+                consume(pending);
+            }
+        }
+
+        private void consume(OrderlyConsumeWatchdog.Task pending) {
+            // Register ownership and remove the task while still holding the queue monitor.
+            try (OrderlyConsumeWatchdog.Task task = pending) {
+                if (task != null) {
+                    task.acquired();
+                }
                 if (MessageModel.BROADCASTING.equals(ConsumeMessageOrderlyService.this.defaultMQPushConsumerImpl.messageModel())
                     || this.processQueue.isLocked() && !this.processQueue.isLockExpired()) {
                     final long beginTime = System.currentTimeMillis();
@@ -459,7 +480,16 @@ public class ConsumeMessageOrderlyService extends AbstractConsumeMessageService 
                                     break;
                                 }
 
-                                status = messageListener.consumeMessage(Collections.unmodifiableList(msgs), context);
+                                if (task != null) {
+                                    task.enterListener();
+                                }
+                                try {
+                                    status = messageListener.consumeMessage(Collections.unmodifiableList(msgs), context);
+                                } finally {
+                                    if (task != null) {
+                                        task.exitListener();
+                                    }
+                                }
                             } catch (Throwable e) {
                                 log.warn("consumeMessage exception: {} Group: {} Msgs: {} MQ: {}",
                                     UtilAll.exceptionSimpleDesc(e),
