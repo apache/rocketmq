@@ -18,6 +18,9 @@ package org.apache.rocketmq.broker.processor;
 
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.metrics.LongCounter;
 import java.net.InetSocketAddress;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -38,6 +41,8 @@ import org.apache.rocketmq.broker.subscription.SubscriptionGroupManager;
 import org.apache.rocketmq.broker.topic.TopicConfigManager;
 import org.apache.rocketmq.broker.transaction.TransactionalMessageService;
 import org.apache.rocketmq.common.BrokerConfig;
+import org.apache.rocketmq.common.MQVersion;
+import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.message.Message;
 import org.apache.rocketmq.common.message.MessageAccessor;
@@ -58,6 +63,7 @@ import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.apache.rocketmq.remoting.protocol.header.ConsumerSendMsgBackRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.SendMessageRequestHeader;
 import org.apache.rocketmq.remoting.protocol.header.SendMessageResponseHeader;
+import org.apache.rocketmq.remoting.protocol.subscription.SubscriptionGroupConfig;
 import org.apache.rocketmq.store.AppendMessageResult;
 import org.apache.rocketmq.store.AppendMessageStatus;
 import org.apache.rocketmq.store.MessageStore;
@@ -68,15 +74,23 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.LABEL_CONSUMER_GROUP;
+import static org.apache.rocketmq.broker.metrics.BrokerMetricsConstant.LABEL_TOPIC;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
@@ -456,6 +470,63 @@ public class SendMessageProcessorTest {
         request.setBody(new byte[] {'a'});
         request.makeCustomHeaderToNet();
         return request;
+    }
+
+    @Test
+    public void testSendRetryMessageToDLQ_metricLabeledWithConsumerGroupAndOriginTopic() throws Exception {
+        Attributes attributes = sendRetryMessageExceedingMaxReconsumeTimes(topic);
+        assertThat(attributes.get(AttributeKey.stringKey(LABEL_CONSUMER_GROUP))).isEqualTo(group);
+        assertThat(attributes.get(AttributeKey.stringKey(LABEL_TOPIC))).isEqualTo(topic);
+    }
+
+    @Test
+    public void testSendRetryMessageToDLQ_metricFallsBackToRetryTopicWithoutOriginTopic() throws Exception {
+        Attributes attributes = sendRetryMessageExceedingMaxReconsumeTimes(null);
+        assertThat(attributes.get(AttributeKey.stringKey(LABEL_CONSUMER_GROUP))).isEqualTo(group);
+        assertThat(attributes.get(AttributeKey.stringKey(LABEL_TOPIC))).isEqualTo(MixAll.getRetryTopic(group));
+    }
+
+    /**
+     * Simulates a consumer's retry message sent through the client's inner producer (e.g. the orderly consumer
+     * reaching max reconsume times), which handleRetryAndDLQ routes to the DLQ, and returns the DLQ metric labels.
+     */
+    private Attributes sendRetryMessageExceedingMaxReconsumeTimes(String originTopic) throws Exception {
+        String retryTopic = MixAll.getRetryTopic(group);
+        String dlqTopic = MixAll.getDLQTopic(group);
+        brokerController.getTopicConfigManager().getTopicConfigTable().put(retryTopic, new TopicConfig(retryTopic, 1, 1, 6));
+        brokerController.getTopicConfigManager().getTopicConfigTable().put(dlqTopic, new TopicConfig(dlqTopic, 1, 1, 6));
+        SubscriptionGroupConfig subscriptionGroupConfig = new SubscriptionGroupConfig();
+        subscriptionGroupConfig.setGroupName(group);
+        brokerController.getSubscriptionGroupManager().getSubscriptionGroupTable().put(group, subscriptionGroupConfig);
+
+        BrokerMetricsManager metricsManager = spy(new BrokerMetricsManager(brokerController));
+        LongCounter sendToDlqCounter = mock(LongCounter.class);
+        doReturn(sendToDlqCounter).when(metricsManager).getSendToDlqMessages();
+        brokerController.setBrokerMetricsManager(metricsManager);
+        when(messageStore.asyncPutMessage(any(MessageExtBrokerInner.class))).thenReturn(
+            CompletableFuture.completedFuture(new PutMessageResult(PutMessageStatus.PUT_OK, new AppendMessageResult(AppendMessageStatus.PUT_OK))));
+
+        SendMessageRequestHeader requestHeader = createSendMsgRequestHeader();
+        requestHeader.setProducerGroup(MixAll.CLIENT_INNER_PRODUCER_GROUP);
+        requestHeader.setTopic(retryTopic);
+        requestHeader.setQueueId(0);
+        requestHeader.setReconsumeTimes(2);
+        requestHeader.setMaxReconsumeTimes(1);
+        if (originTopic != null) {
+            requestHeader.setProperties(MessageDecoder.messageProperties2String(
+                Collections.singletonMap(MessageConst.PROPERTY_RETRY_TOPIC, originTopic)));
+        }
+        RemotingCommand request = RemotingCommand.createRequestCommand(RequestCode.SEND_MESSAGE, requestHeader);
+        // maxReconsumeTimes in the header is only honored for clients >= V3_4_9
+        request.setVersion(MQVersion.CURRENT_VERSION);
+        request.setBody(new byte[] {'a'});
+        request.makeCustomHeaderToNet();
+
+        sendMessageProcessor.processRequest(handlerContext, request);
+
+        ArgumentCaptor<Attributes> captor = ArgumentCaptor.forClass(Attributes.class);
+        verify(sendToDlqCounter, timeout(5000)).add(eq(1L), captor.capture());
+        return captor.getValue();
     }
 
     private SendMessageRequestHeader createSendMsgRequestHeader() {

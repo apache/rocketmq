@@ -208,10 +208,14 @@ public class SendMessageProcessor extends AbstractSendMessageProcessor implement
             }
 
             if (reconsumeTimes > maxReconsumeTimes || sendRetryMessageToDeadLetterQueueDirectly) {
+                // Label with the consumer group and the original topic, consistent with
+                // AbstractSendMessageProcessor. The producer group here is the client's inner producer.
+                String originTopic = properties.get(MessageConst.PROPERTY_RETRY_TOPIC);
+                String metricTopic = StringUtils.isNotBlank(originTopic) ? originTopic : newTopic;
                 Attributes attributes = this.brokerController.getBrokerMetricsManager().newAttributesBuilder()
-                    .put(LABEL_CONSUMER_GROUP, requestHeader.getProducerGroup())
-                    .put(LABEL_TOPIC, requestHeader.getTopic())
-                    .put(LABEL_IS_SYSTEM, BrokerMetricsManager.isSystem(requestHeader.getTopic(), requestHeader.getProducerGroup()))
+                    .put(LABEL_CONSUMER_GROUP, groupName)
+                    .put(LABEL_TOPIC, metricTopic)
+                    .put(LABEL_IS_SYSTEM, BrokerMetricsManager.isSystem(metricTopic, groupName))
                     .build();
                 this.brokerController.getBrokerMetricsManager().getSendToDlqMessages().add(1, attributes);
 
