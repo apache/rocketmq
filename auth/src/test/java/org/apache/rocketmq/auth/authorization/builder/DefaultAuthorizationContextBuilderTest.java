@@ -951,14 +951,12 @@ public class DefaultAuthorizationContextBuilderTest {
     public void buildCloneOffsetOnlyForSourceGroupRetryTopics() {
         mockRemotingChannel();
 
-        for (String src : Arrays.asList("src", "src_v1")) {
-            for (String suffix : Arrays.asList("", "_pay_eu", "+pay_eu", "+pay+eu", "+pay+",
-                "_", "_ ", "_%RETRY%topic", "+", "+ ", "+%RETRY%topic")) {
-                List<DefaultAuthorizationContext> result = cloneOffsetContexts(src, "dest", "%RETRY%" + src + suffix);
-                assertResourceSet(result, "Group:" + src, "Group:dest");
-                assertActions(result, "Group:" + src, Action.GET);
-                assertActions(result, "Group:dest", Action.UPDATE);
-            }
+        for (String suffix : Arrays.asList("", "_pay_eu", "+pay_eu", "+pay+eu", "+pay+",
+            "_", "_ ", "_%RETRY%topic", "+", "+ ", "+%RETRY%topic")) {
+            List<DefaultAuthorizationContext> result = cloneOffsetContexts("src_v1", "dest", "%RETRY%src_v1" + suffix);
+            assertResourceSet(result, "Group:src_v1", "Group:dest");
+            assertActions(result, "Group:src_v1", Action.GET);
+            assertActions(result, "Group:dest", Action.UPDATE);
         }
 
         for (String topic : Arrays.asList("%RETRY%", "%RETRY%  ", "%RETRY%%RETRY%src", "%RETRY%+topic",

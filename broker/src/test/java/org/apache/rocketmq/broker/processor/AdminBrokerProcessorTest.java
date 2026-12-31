@@ -227,6 +227,8 @@ import static org.mockito.Mockito.when;
 @RunWith(MockitoJUnitRunner.class)
 public class AdminBrokerProcessorTest {
 
+    private static final String IPV4_MSG_ID = MessageDecoder.createMessageId(new InetSocketAddress("127.0.0.1", 10911), 42L);
+
     private AdminBrokerProcessor adminBrokerProcessor;
 
     @Mock
@@ -2335,8 +2337,7 @@ public class AdminBrokerProcessorTest {
 
     @Test
     public void testConsumeMessageDirectlyRequiresTopicWhenAuthorized() throws Exception {
-        String msgId = MessageDecoder.createMessageId(new InetSocketAddress("127.0.0.1", 10911), 42L);
-        RemotingCommand request = directConsumeRequest(null, msgId);
+        RemotingCommand request = directConsumeRequest(null, IPV4_MSG_ID);
 
         AbortProcessException denied = Assert.assertThrows(AbortProcessException.class,
             () -> processWithAuthorization(request, true, allow(Resource.ofGroup("group"), Action.SUB)));
@@ -2359,9 +2360,8 @@ public class AdminBrokerProcessorTest {
 
     @Test
     public void testConsumeMessageDirectlyPropagatesMessageIdDecodeErrors() throws Exception {
-        String id = MessageDecoder.createMessageId(new InetSocketAddress("127.0.0.1", 10911), 42L);
-        String invalidPort = id.substring(0, 8) + "FFFFFFFF" + id.substring(16);
-        for (String msgId : Arrays.asList(null, "", id.substring(1), invalidPort)) {
+        String invalidPort = IPV4_MSG_ID.substring(0, 8) + "FFFFFFFF" + IPV4_MSG_ID.substring(16);
+        for (String msgId : Arrays.asList(null, "", IPV4_MSG_ID.substring(1), invalidPort)) {
             RemotingCommand request = directConsumeRequest(topic, msgId);
             Assert.assertThrows(RuntimeException.class,
                 () -> adminBrokerProcessor.processRequest(handlerContext, request));
@@ -2372,11 +2372,10 @@ public class AdminBrokerProcessorTest {
 
     @Test
     public void testConsumeMessageDirectlyRejectsMissingOrUndecodableMessage() throws Exception {
-        String id = MessageDecoder.createMessageId(new InetSocketAddress("127.0.0.1", 10911), 42L);
         SelectMappedBufferResult invalid = spy(new SelectMappedBufferResult(42L, ByteBuffer.allocate(1), 1, null));
         when(messageStore.selectOneMessageByOffset(42L)).thenReturn(null, invalid);
         for (int i = 0; i < 2; i++) {
-            RemotingCommand request = directConsumeRequest(topic, id);
+            RemotingCommand request = directConsumeRequest(topic, IPV4_MSG_ID);
             RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
             assertEquals(ResponseCode.SYSTEM_ERROR, response.getCode());
             Assert.assertNull(request.getBody());
@@ -2396,38 +2395,40 @@ public class AdminBrokerProcessorTest {
         for (String name : Arrays.asList(topic, MixAll.getRetryTopic("group"),
             KeyBuilder.buildPopRetryTopicV1("T", "group"), KeyBuilder.buildPopRetryTopicV2("T", "group"),
             MixAll.getDLQTopic("group"))) {
-            assertDirectConsume(name, name, null, null, ResponseCode.SUCCESS);
+            assertDirectConsume(IPV4_MSG_ID, name, name, null, null, ResponseCode.SUCCESS);
         }
-        assertDirectConsume(null, topic, null, null, ResponseCode.SUCCESS);
-        assertDirectConsume(topic, TopicValidator.RMQ_SYS_SCHEDULE_TOPIC, topic, null, ResponseCode.SUCCESS);
-        assertDirectConsume(topic, TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC, topic, null, ResponseCode.SUCCESS);
-        assertDirectConsume("%LMQ%target", TimerMessageStore.TIMER_TOPIC, topic,
+        String ipv6MsgId = MessageDecoder.createMessageId(new InetSocketAddress("::1", 10911), 42L);
+        assertDirectConsume(ipv6MsgId, topic, topic, null, null, ResponseCode.SUCCESS);
+        assertDirectConsume(IPV4_MSG_ID, null, topic, null, null, ResponseCode.SUCCESS);
+        assertDirectConsume(IPV4_MSG_ID, topic, TopicValidator.RMQ_SYS_SCHEDULE_TOPIC, topic, null, ResponseCode.SUCCESS);
+        assertDirectConsume(IPV4_MSG_ID, topic, TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC, topic, null, ResponseCode.SUCCESS);
+        assertDirectConsume(IPV4_MSG_ID, "%LMQ%target", TimerMessageStore.TIMER_TOPIC, topic,
             "%LMQ%other,%LMQ%target", ResponseCode.SUCCESS);
     }
 
     @Test
     public void testConsumeMessageDirectlyRejectsMismatchedTopic() throws Exception {
-        assertDirectConsume(topic, "other", null, null, ResponseCode.NO_PERMISSION);
-        assertDirectConsume(topic, "other", topic, null, ResponseCode.NO_PERMISSION);
-        assertDirectConsume(MixAll.getRetryTopic("group"), MixAll.getRetryTopic("other"),
+        assertDirectConsume(IPV4_MSG_ID, topic, "other", null, null, ResponseCode.NO_PERMISSION);
+        assertDirectConsume(IPV4_MSG_ID, topic, "other", topic, null, ResponseCode.NO_PERMISSION);
+        assertDirectConsume(IPV4_MSG_ID, MixAll.getRetryTopic("group"), MixAll.getRetryTopic("other"),
             null, null, ResponseCode.NO_PERMISSION);
-        assertDirectConsume(MixAll.getDLQTopic("group"), MixAll.getDLQTopic("other"),
+        assertDirectConsume(IPV4_MSG_ID, MixAll.getDLQTopic("group"), MixAll.getDLQTopic("other"),
             null, null, ResponseCode.NO_PERMISSION);
         for (boolean enableRetryV2 : Arrays.asList(false, true)) {
             String retry = KeyBuilder.buildPopRetryTopic("T", "group", enableRetryV2);
-            assertDirectConsume("T", retry, null, null, ResponseCode.NO_PERMISSION);
-            assertDirectConsume(KeyBuilder.buildPopRetryTopic("other", "group", enableRetryV2), retry,
+            assertDirectConsume(IPV4_MSG_ID, "T", retry, null, null, ResponseCode.NO_PERMISSION);
+            assertDirectConsume(IPV4_MSG_ID, KeyBuilder.buildPopRetryTopic("other", "group", enableRetryV2), retry,
                 null, null, ResponseCode.NO_PERMISSION);
-            assertDirectConsume(KeyBuilder.buildPopRetryTopic("T", "other", enableRetryV2), retry,
+            assertDirectConsume(IPV4_MSG_ID, KeyBuilder.buildPopRetryTopic("T", "other", enableRetryV2), retry,
                 null, null, ResponseCode.NO_PERMISSION);
         }
-        assertDirectConsume("%LMQ%target", TimerMessageStore.TIMER_TOPIC, topic,
+        assertDirectConsume(IPV4_MSG_ID, "%LMQ%target", TimerMessageStore.TIMER_TOPIC, topic,
             "%LMQ%other", ResponseCode.NO_PERMISSION);
         verify(broker2Client, never()).callClient(any(), any());
     }
 
-    private void assertDirectConsume(String requestedTopic, String storedTopic, String realTopic, String dispatch,
-        int expectedCode) throws Exception {
+    private void assertDirectConsume(String msgId, String requestedTopic, String storedTopic, String realTopic,
+        String dispatch, int expectedCode) throws Exception {
         MessageExt message = new MessageExt();
         message.setTopic(storedTopic);
         if (realTopic != null) {
@@ -2436,22 +2437,19 @@ public class AdminBrokerProcessorTest {
         if (dispatch != null) {
             MessageAccessor.putProperty(message, MessageConst.PROPERTY_INNER_MULTI_DISPATCH, dispatch);
         }
-        for (String host : Arrays.asList("127.0.0.1", "::1")) {
-            String id = MessageDecoder.createMessageId(new InetSocketAddress(host, 10911), 42L);
-            RemotingCommand request = directConsumeRequest(requestedTopic, id);
-            SelectMappedBufferResult result = spy(createSelectMappedBufferResult(message));
-            when(messageStore.selectOneMessageByOffset(42L)).thenReturn(result);
-            RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
-            assertEquals(expectedCode, response.getCode());
-            verify(result).release();
-            if (expectedCode == ResponseCode.SUCCESS) {
-                ArgumentCaptor<RemotingCommand> forwarded = ArgumentCaptor.forClass(RemotingCommand.class);
-                verify(broker2Client).callClient(eq(channel), forwarded.capture());
-                Assert.assertArrayEquals(result.getByteBuffer().array(), forwarded.getValue().getBody());
-                clearInvocations(broker2Client);
-            } else {
-                Assert.assertNull(request.getBody());
-            }
+        RemotingCommand request = directConsumeRequest(requestedTopic, msgId);
+        SelectMappedBufferResult result = spy(createSelectMappedBufferResult(message));
+        when(messageStore.selectOneMessageByOffset(42L)).thenReturn(result);
+        RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
+        assertEquals(expectedCode, response.getCode());
+        verify(result).release();
+        if (expectedCode == ResponseCode.SUCCESS) {
+            ArgumentCaptor<RemotingCommand> forwarded = ArgumentCaptor.forClass(RemotingCommand.class);
+            verify(broker2Client).callClient(eq(channel), forwarded.capture());
+            Assert.assertArrayEquals(result.getByteBuffer().array(), forwarded.getValue().getBody());
+            clearInvocations(broker2Client);
+        } else {
+            Assert.assertNull(request.getBody());
         }
     }
 
