@@ -642,35 +642,35 @@ public class DefaultMQProducerImpl implements MQProducerInner {
         int msgLen = msg.getBody() == null ? 1 : msg.getBody().length;
         sendCallback.msgLen = msgLen;
 
-        try {
-            if (isEnableBackpressureForAsyncMode) {
-                defaultMQProducer.acquireBackPressureForAsyncSendNumLock();
-                long costTime = System.currentTimeMillis() - beginStartTime;
+        if (isEnableBackpressureForAsyncMode) {
+            defaultMQProducer.acquireBackPressureForAsyncSendNumLock();
+            long costTime = System.currentTimeMillis() - beginStartTime;
 
-                isSemaphoreAsyncNumAcquired = timeout - costTime > 0
-                    && semaphoreAsyncSendNum.tryAcquire(timeout - costTime, TimeUnit.MILLISECONDS);
-                sendCallback.isSemaphoreAsyncNumAcquired = isSemaphoreAsyncNumAcquired;
-                defaultMQProducer.releaseBackPressureForAsyncSendNumLock();
-                if (!isSemaphoreAsyncNumAcquired) {
-                    sendCallback.onException(
-                        new RemotingTooMuchRequestException("send message tryAcquire semaphoreAsyncNum timeout"));
-                    return;
-                }
-
-                defaultMQProducer.acquireBackPressureForAsyncSendSizeLock();
-                costTime = System.currentTimeMillis() - beginStartTime;
-
-                isSemaphoreAsyncSizeAcquired = timeout - costTime > 0
-                    && semaphoreAsyncSendSize.tryAcquire(msgLen, timeout - costTime, TimeUnit.MILLISECONDS);
-                sendCallback.isSemaphoreAsyncSizeAcquired = isSemaphoreAsyncSizeAcquired;
-                defaultMQProducer.releaseBackPressureForAsyncSendSizeLock();
-                if (!isSemaphoreAsyncSizeAcquired) {
-                    sendCallback.onException(
-                        new RemotingTooMuchRequestException("send message tryAcquire semaphoreAsyncSize timeout"));
-                    return;
-                }
+            isSemaphoreAsyncNumAcquired = timeout - costTime > 0
+                && semaphoreAsyncSendNum.tryAcquire(timeout - costTime, TimeUnit.MILLISECONDS);
+            sendCallback.isSemaphoreAsyncNumAcquired = isSemaphoreAsyncNumAcquired;
+            defaultMQProducer.releaseBackPressureForAsyncSendNumLock();
+            if (!isSemaphoreAsyncNumAcquired) {
+                sendCallback.onException(
+                    new RemotingTooMuchRequestException("send message tryAcquire semaphoreAsyncNum timeout"));
+                return;
             }
 
+            defaultMQProducer.acquireBackPressureForAsyncSendSizeLock();
+            costTime = System.currentTimeMillis() - beginStartTime;
+
+            isSemaphoreAsyncSizeAcquired = timeout - costTime > 0
+                && semaphoreAsyncSendSize.tryAcquire(msgLen, timeout - costTime, TimeUnit.MILLISECONDS);
+            sendCallback.isSemaphoreAsyncSizeAcquired = isSemaphoreAsyncSizeAcquired;
+            defaultMQProducer.releaseBackPressureForAsyncSendSizeLock();
+            if (!isSemaphoreAsyncSizeAcquired) {
+                sendCallback.onException(
+                    new RemotingTooMuchRequestException("send message tryAcquire semaphoreAsyncSize timeout"));
+                return;
+            }
+        }
+
+        try {
             executor.submit(runnable);
         } catch (RejectedExecutionException e) {
             if (isEnableBackpressureForAsyncMode) {
