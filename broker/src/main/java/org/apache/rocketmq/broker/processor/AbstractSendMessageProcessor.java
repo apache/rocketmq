@@ -52,6 +52,7 @@ import org.apache.rocketmq.common.message.MessageType;
 import org.apache.rocketmq.common.sysflag.MessageSysFlag;
 import org.apache.rocketmq.common.sysflag.TopicSysFlag;
 import org.apache.rocketmq.common.topic.TopicValidator;
+import org.apache.rocketmq.common.utils.MessageUtils;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.remoting.common.RemotingHelper;
@@ -349,67 +350,38 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
         return response;
     }
 
-    private static boolean isForbiddenSystemTopic(String topic) {
-        return StringUtils.isBlank(topic) || TopicValidator.isNotAllowedSendTopic(topic)
-            || topic.startsWith(TopicValidator.SYSTEM_TOPIC_PREFIX);
-    }
-
     private static boolean isValidOriginTopic(String group, String originTopic) {
-        if (isForbiddenSystemTopic(originTopic)) {
+        if (TopicValidator.isNotAllowedSendBackTopic(originTopic)) {
             return false;
         }
-        if (!NamespaceUtil.isRetryTopic(originTopic)) {
-            return true;
-        }
-        if (MixAll.getRetryTopic(group).equals(originTopic)) {
+        if (!NamespaceUtil.isRetryTopic(originTopic) || MixAll.getRetryTopic(group).equals(originTopic)) {
             return true;
         }
         String topic = KeyBuilder.parsePopRetryTopicForGroup(originTopic, group);
-        return !isForbiddenSystemTopic(topic) && !NamespaceUtil.isRetryTopic(topic);
+        return !TopicValidator.isNotAllowedSendBackTopic(topic) && !NamespaceUtil.isRetryTopic(topic);
     }
 
     private static boolean matchesSendBackMessage(String group, String originTopic, MessageExt msgExt) {
         String topic = msgExt.getTopic();
-        if (isForbiddenSystemTopic(topic)) {
+        if (TopicValidator.isNotAllowedSendBackTopic(topic)) {
             return false;
         }
-        if (!NamespaceUtil.isRetryTopic(topic)) {
-            return originTopic.equals(topic) || matchesLmqDispatch(originTopic, topic, msgExt);
-        }
-
-        // Pop V1 and Push retry topic names can coincide.
-        String originGroup = msgExt.getProperty(MessageConst.PROPERTY_ORIGIN_GROUP);
-        if (StringUtils.isNotEmpty(originGroup) && !group.equals(originGroup)) {
-            return false;
-        }
-        if (MixAll.getRetryTopic(group).equals(topic)) {
+        if (NamespaceUtil.isRetryTopic(topic)) {
+            // Pop V1 and Push retry topic names can coincide.
+            String originGroup = msgExt.getProperty(MessageConst.PROPERTY_ORIGIN_GROUP);
+            if (StringUtils.isNotEmpty(originGroup) && !group.equals(originGroup)) {
+                return false;
+            }
             if (NamespaceUtil.isRetryTopic(originTopic)) {
                 return originTopic.equals(topic);
             }
-            String retryTopic = msgExt.getProperty(MessageConst.PROPERTY_RETRY_TOPIC);
-            return originTopic.equals(retryTopic) || matchesLmqDispatch(originTopic, retryTopic, msgExt);
-        }
-
-        if (NamespaceUtil.isRetryTopic(originTopic)) {
-            return originTopic.equals(topic);
-        }
-        return topic.equals(KeyBuilder.buildPopRetryTopicV1(originTopic, group))
-            || topic.equals(KeyBuilder.buildPopRetryTopicV2(originTopic, group));
-    }
-
-    private static boolean matchesLmqDispatch(String originTopic, String parentTopic, MessageExt msgExt) {
-        if (!MixAll.isLmq(originTopic) || StringUtils.isBlank(parentTopic) || !MixAll.topicAllowsLMQ(parentTopic)) {
-            return false;
-        }
-        String dispatch = msgExt.getProperty(MessageConst.PROPERTY_INNER_MULTI_DISPATCH);
-        if (StringUtils.isNotBlank(dispatch)) {
-            for (String queue : StringUtils.split(dispatch, MixAll.LMQ_DISPATCH_SEPARATOR)) {
-                if (originTopic.equals(queue)) {
-                    return true;
-                }
+            if (!MixAll.getRetryTopic(group).equals(topic)) {
+                return topic.equals(KeyBuilder.buildPopRetryTopicV1(originTopic, group))
+                    || topic.equals(KeyBuilder.buildPopRetryTopicV2(originTopic, group));
             }
+            topic = msgExt.getProperty(MessageConst.PROPERTY_RETRY_TOPIC);
         }
-        return false;
+        return originTopic.equals(topic) || MessageUtils.matchesLmqDispatch(originTopic, topic, msgExt);
     }
 
     public boolean hasConsumeMessageHook() {

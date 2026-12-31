@@ -22,6 +22,9 @@ import java.util.HashSet;
 import java.util.Set;
 
 import com.google.common.hash.Hashing;
+import org.apache.commons.lang3.ArrayUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageExt;
 
@@ -49,6 +52,14 @@ public class MessageUtils {
             indexSet.add(getShardingKeyIndexByMsg(msg, indexSize));
         }
         return indexSet;
+    }
+
+    public static boolean matchesLmqDispatch(String requestTopic, String parentTopic, MessageExt message) {
+        if (!MixAll.isLmq(requestTopic) || StringUtils.isBlank(parentTopic) || !MixAll.topicAllowsLMQ(parentTopic)) {
+            return false;
+        }
+        String dispatch = message.getProperty(MessageConst.PROPERTY_INNER_MULTI_DISPATCH);
+        return ArrayUtils.contains(StringUtils.split(dispatch, MixAll.LMQ_DISPATCH_SEPARATOR), requestTopic);
     }
 
     public static String deleteProperty(String propertiesString, String name) {

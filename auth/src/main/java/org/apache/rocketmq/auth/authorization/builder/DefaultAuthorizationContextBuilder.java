@@ -268,21 +268,20 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     String sendBackGroup = requireResource(fields.get(GROUP), "consumer group");
                     group = Resource.ofGroup(sendBackGroup);
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
-                    String originTopic = requireResource(fields.get(ORIGIN_TOPIC), "origin topic");
+                    String originTopic = fields.get(ORIGIN_TOPIC);
                     if (NamespaceUtil.isRetryTopic(originTopic)) {
                         if (originTopic.equals(MixAll.getRetryTopic(sendBackGroup))) {
                             break;
                         }
-                        String normalTopic = KeyBuilder.parsePopRetryTopicForGroup(originTopic, sendBackGroup);
-                        if (normalTopic == null) {
+                        originTopic = KeyBuilder.parsePopRetryTopicForGroup(originTopic, sendBackGroup);
+                        if (originTopic == null) {
                             throw new AuthorizationException("retry topic does not match consumer group.");
                         }
-                        originTopic = requireResource(normalTopic, "origin topic");
                         if (NamespaceUtil.isRetryTopic(originTopic)) {
                             throw new AuthorizationException("nested retry topic is not allowed.");
                         }
                     }
-                    topic = Resource.ofTopic(originTopic);
+                    topic = Resource.ofTopic(requireResource(originTopic, "origin topic"));
                     result.add(DefaultAuthorizationContext.of(subject, topic, Action.SUB, sourceIp));
                     break;
                 case RequestCode.PULL_MESSAGE:

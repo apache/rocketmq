@@ -78,6 +78,19 @@ public class MessageUtilsTest {
     }
 
     @Test
+    public void testMatchesLmqDispatch() {
+        MessageExt message = new MessageExt();
+        String child = "%LMQ%child";
+        assertThat(MessageUtils.matchesLmqDispatch(child, "parent", message)).isFalse();
+
+        MessageAccessor.putProperty(message, MessageConst.PROPERTY_INNER_MULTI_DISPATCH, "%LMQ%first," + child);
+        assertThat(MessageUtils.matchesLmqDispatch(child, "parent", message)).isTrue();
+        assertThat(MessageUtils.matchesLmqDispatch("%LMQ%chi", "parent", message)).isFalse();
+        assertThat(MessageUtils.matchesLmqDispatch(child, null, message)).isFalse();
+        assertThat(MessageUtils.matchesLmqDispatch(child, "%RETRY%group", message)).isFalse();
+    }
+
+    @Test
     public void testDeletePropertyWithNullProperties() {
         assertThat(MessageUtils.deleteProperty(null, "KeyA")).isNull();
     }
