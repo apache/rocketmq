@@ -16,17 +16,26 @@
  */
 package org.apache.rocketmq.tools.command.offset;
 
+import java.util.Arrays;
+import java.util.Collections;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.DefaultParser;
 import org.apache.commons.cli.Options;
+import org.apache.rocketmq.common.message.MessageQueue;
+import org.apache.rocketmq.remoting.RPCHook;
 import org.apache.rocketmq.remoting.protocol.body.ResetOffsetBody;
 import org.apache.rocketmq.srvutil.ServerUtil;
+import org.apache.rocketmq.tools.admin.DefaultMQAdminExt;
 import org.apache.rocketmq.tools.command.SubCommandException;
 import org.apache.rocketmq.tools.command.server.NameServerMocker;
 import org.apache.rocketmq.tools.command.server.ServerResponseMocker;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 public class ResetOffsetByTimeCommandTest {
 
@@ -57,6 +66,47 @@ public class ResetOffsetByTimeCommandTest {
             ServerUtil.parseCmdLine("mqadmin " + cmd.commandName(), subargs,
                 cmd.buildCommandlineOptions(options), new DefaultParser());
         cmd.execute(commandLine, options, null);
+    }
+
+    @Test
+    public void testClusterOptionDoesNotSelectCppClient() throws Exception {
+        verifyReset("LmqParentTopic", false, "-c", "LmqParentTopic");
+    }
+
+    @Test
+    public void testCplusOptionSelectsCppClient() throws Exception {
+        verifyReset(null, true, "--cplus");
+    }
+
+    @Test
+    public void testCplusOptionWithClusterOption() throws Exception {
+        verifyReset("LmqParentTopic", true, "--cplus", "-c", "LmqParentTopic");
+    }
+
+    private void verifyReset(String clusterName, boolean isC, String... extraArgs) throws Exception {
+        String topic = "%LMQ%topic-test";
+        String group = "group-test";
+        long timestamp = 1412131213231L;
+        DefaultMQAdminExt adminExt = mock(DefaultMQAdminExt.class);
+        when(adminExt.resetOffsetByTimestamp(clusterName, topic, group, timestamp, true, isC))
+            .thenReturn(Collections.singletonMap(new MessageQueue(topic, "broker-a", 0), 100L));
+        ResetOffsetByTimeCommand cmd = new ResetOffsetByTimeCommand() {
+            @Override
+            DefaultMQAdminExt createDefaultMQAdminExt(RPCHook rpcHook) {
+                return adminExt;
+            }
+        };
+        String[] baseArgs = new String[] {"-g", group, "-t", topic, "-s", String.valueOf(timestamp)};
+        String[] subargs = Arrays.copyOf(baseArgs, baseArgs.length + extraArgs.length);
+        System.arraycopy(extraArgs, 0, subargs, baseArgs.length, extraArgs.length);
+        Options options = ServerUtil.buildCommandlineOptions(new Options());
+        CommandLine commandLine = ServerUtil.parseCmdLine("mqadmin " + cmd.commandName(), subargs,
+            cmd.buildCommandlineOptions(options), new DefaultParser());
+
+        cmd.execute(commandLine, options, null);
+
+        verify(adminExt).resetOffsetByTimestamp(clusterName, topic, group, timestamp, true, isC);
+        verify(adminExt).shutdown();
     }
 
     private ServerResponseMocker startOneBroker() {

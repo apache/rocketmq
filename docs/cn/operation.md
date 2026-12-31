@@ -1035,7 +1035,7 @@ RocketMQ 5.0 开始支持自动主从切换的模式，可参考以下文档
   <td class=xl68 width=87 style='width:65pt'>是否强制重置，如果false，只支持回溯offset，如果true，不管时间戳对应offset与consumeOffset关系</td>
  </tr>
  <tr height=39 style='height:29.0pt'>
-  <td height=39 class=xl67 width=87 style='height:29.0pt;width:65pt'>-c</td>
+  <td height=39 class=xl67 width=87 style='height:29.0pt;width:65pt'>--cplus</td>
   <td class=xl68 width=87 style='width:65pt'>是否重置c++客户端offset</td>
  </tr>
 </table>
