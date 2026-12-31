@@ -126,6 +126,11 @@ public class ProcessQueue {
         }
     }
 
+    private static int bodySize(MessageExt msg) {
+        byte[] body = msg.getBody();
+        return body == null ? 0 : body.length;
+    }
+
     public boolean putMessage(final List<MessageExt> msgs) {
         boolean dispatchToConsume = false;
         try {
@@ -137,8 +142,8 @@ public class ProcessQueue {
                     if (null == old) {
                         validMsgCnt++;
                         this.queueOffsetMax = msg.getQueueOffset();
-                        msgSize.addAndGet(null == msg.getBody() ? 0 : msg.getBody().length);
                     }
+                    msgSize.addAndGet(bodySize(msg) - (old == null ? 0 : bodySize(old)));
                 }
                 msgCount.addAndGet(validMsgCnt);
 
@@ -198,10 +203,7 @@ public class ProcessQueue {
                         MessageExt prev = msgTreeMap.remove(msg.getQueueOffset());
                         if (prev != null) {
                             removedCnt--;
-                            long bodySize = null == msg.getBody() ? 0 : msg.getBody().length;
-                            if (bodySize > 0) {
-                                msgSize.addAndGet(-bodySize);
-                            }
+                            msgSize.addAndGet(-bodySize(prev));
                         }
                     }
                     if (msgCount.addAndGet(removedCnt) == 0) {
