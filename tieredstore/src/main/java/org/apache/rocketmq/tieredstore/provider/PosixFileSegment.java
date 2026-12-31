@@ -83,7 +83,7 @@ public class PosixFileSegment extends FileSegment {
     protected AttributesBuilder newAttributesBuilder() {
         return TieredStoreMetricsManager.newAttributesBuilder()
             .put(LABEL_PATH, filePath)
-            .put(LABEL_FILE_TYPE, fileType.name().toLowerCase());
+            .put(LABEL_FILE_TYPE, fileType.getLowerCaseName());
     }
 
     @Override

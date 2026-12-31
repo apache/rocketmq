@@ -190,13 +190,13 @@ public class TieredStoreMetricsManager {
                         Attributes commitLogAttributes = newAttributesBuilder()
                             .put(LABEL_TOPIC, mq.getTopic())
                             .put(LABEL_QUEUE_ID, mq.getQueueId())
-                            .put(LABEL_FILE_TYPE, FileSegmentType.COMMIT_LOG.name().toLowerCase())
+                            .put(LABEL_FILE_TYPE, FileSegmentType.COMMIT_LOG.getLowerCaseName())
                             .build();
 
                         Attributes consumeQueueAttributes = newAttributesBuilder()
                             .put(LABEL_TOPIC, mq.getTopic())
                             .put(LABEL_QUEUE_ID, mq.getQueueId())
-                            .put(LABEL_FILE_TYPE, FileSegmentType.CONSUME_QUEUE.name().toLowerCase())
+                            .put(LABEL_FILE_TYPE, FileSegmentType.CONSUME_QUEUE.getLowerCaseName())
                             .build();
                         measurement.record(Math.max(maxOffset - flatFile.getConsumeQueueMaxOffset(), 0), consumeQueueAttributes);
                     } catch (ConsumeQueueException e) {
@@ -223,13 +223,13 @@ public class TieredStoreMetricsManager {
                         Attributes commitLogAttributes = newAttributesBuilder()
                             .put(LABEL_TOPIC, mq.getTopic())
                             .put(LABEL_QUEUE_ID, mq.getQueueId())
-                            .put(LABEL_FILE_TYPE, FileSegmentType.COMMIT_LOG.name().toLowerCase())
+                            .put(LABEL_FILE_TYPE, FileSegmentType.COMMIT_LOG.getLowerCaseName())
                             .build();
 
                         Attributes consumeQueueAttributes = newAttributesBuilder()
                             .put(LABEL_TOPIC, mq.getTopic())
                             .put(LABEL_QUEUE_ID, mq.getQueueId())
-                            .put(LABEL_FILE_TYPE, FileSegmentType.CONSUME_QUEUE.name().toLowerCase())
+                            .put(LABEL_FILE_TYPE, FileSegmentType.CONSUME_QUEUE.getLowerCaseName())
                             .build();
                         long consumeQueueDispatchOffset = flatFile.getConsumeQueueMaxOffset();
                         long consumeQueueDispatchLatency = next.getMessageStoreTimeStamp(mq.getTopic(), mq.getQueueId(), consumeQueueDispatchOffset);
@@ -310,7 +310,7 @@ public class TieredStoreMetricsManager {
                     subMap.forEach((fileSegmentType, size) -> {
                         Attributes attributes = newAttributesBuilder()
                             .put(LABEL_TOPIC, topic)
-                            .put(LABEL_FILE_TYPE, fileSegmentType.name().toLowerCase())
+                            .put(LABEL_FILE_TYPE, fileSegmentType.getLowerCaseName())
                             .build();
                         measurement.record(size, attributes);
                     });

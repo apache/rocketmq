@@ -16,6 +16,7 @@
  */
 package org.apache.rocketmq.tieredstore.common;
 
+import java.util.Locale;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
@@ -34,5 +35,21 @@ public class FileSegmentTypeTest {
         assertEquals(FileSegmentType.COMMIT_LOG, FileSegmentType.valueOf(0));
         assertEquals(FileSegmentType.CONSUME_QUEUE, FileSegmentType.valueOf(1));
         assertEquals(FileSegmentType.INDEX, FileSegmentType.valueOf(2));
+    }
+
+    @Test
+    public void getLowerCaseNameIsLocaleIndependent() {
+        // Metric labels must not change with the JVM default locale. Under a
+        // Turkish locale, String.toLowerCase() maps 'I' to dotless 'i', which
+        // would corrupt labels such as COMMIT_LOG.
+        Locale original = Locale.getDefault();
+        try {
+            Locale.setDefault(new Locale("tr", "TR"));
+            assertEquals("commit_log", FileSegmentType.COMMIT_LOG.getLowerCaseName());
+            assertEquals("consume_queue", FileSegmentType.CONSUME_QUEUE.getLowerCaseName());
+            assertEquals("index", FileSegmentType.INDEX.getLowerCaseName());
+        } finally {
+            Locale.setDefault(original);
+        }
     }
 }
