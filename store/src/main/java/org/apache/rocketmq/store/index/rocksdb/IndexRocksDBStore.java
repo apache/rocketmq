@@ -105,15 +105,21 @@ public class IndexRocksDBStore implements CommitLogDispatchStore {
     }
 
     public QueryOffsetResult queryOffset(String topic, String key, int maxNum, long beginTime, long endTime, String indexType, String lastKey) {
+        boolean openEnd = endTime == Long.MAX_VALUE;
+        if (openEnd) {
+            endTime = System.currentTimeMillis();
+        }
         if (StringUtils.isEmpty(topic) || StringUtils.isEmpty(key) || maxNum <= 0 || beginTime < 0L || endTime <= 0L || beginTime > endTime || !StringUtils.isEmpty(indexType) && !INDEX_TYPE_SET.contains(indexType)) {
             logError.error("IndexRocksDBStore queryOffset param error, topic: {}, key: {}, maxNum: {}, beginTime: {}, endTime: {}, indexType: {}, lastKey: {}", topic, key, maxNum, beginTime, endTime, indexType, lastKey);
             return null;
         }
-        if (beginTime == 0L || Long.MAX_VALUE == endTime) {
-            endTime = System.currentTimeMillis();
-            beginTime = endTime - TimeUnit.DAYS.toMillis(storeConfig.getMaxRocksDBIndexQueryDays());
+        long maxRange = TimeUnit.DAYS.toMillis(storeConfig.getMaxRocksDBIndexQueryDays());
+        if (beginTime == 0L || openEnd) {
+            // Keep a narrower client window, but cap open-ended lookups at the broker limit.
+            long earliest = Math.max(1L, endTime - maxRange);
+            beginTime = Math.max(beginTime, earliest);
         }
-        if ((endTime - beginTime) > (TimeUnit.DAYS.toMillis(storeConfig.getMaxRocksDBIndexQueryDays()))) {
+        if (endTime - beginTime > maxRange) {
             logError.error("IndexRocksDBStore queryOffset index in rocksdb, can not query more than: {} days", storeConfig.getMaxRocksDBIndexQueryDays());
             return null;
         }
