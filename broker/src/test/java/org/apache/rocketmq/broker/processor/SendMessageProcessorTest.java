@@ -327,7 +327,7 @@ public class SendMessageProcessorTest {
     public void testSendBackRejectsInvalidOriginBeforeLookup() throws Exception {
         String retry = MixAll.getRetryTopic(group);
         for (String origin : new String[] {null, " ", TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC, "rmq_sys_test",
-            "%RETRY%other", retry + "_", retry + "+ ", retry + "_%RETRY%other"}) {
+            "%RETRY%other", retry + "_", retry + "+ ", retry + "_%RETRY%other", retry + "_a+topic"}) {
             assertThat(sendBack(origin, 0)).as("origin %s", origin).isEqualTo(ResponseCode.NO_PERMISSION);
         }
         verify(messageStore, never()).lookMessageByOffset(anyLong());

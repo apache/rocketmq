@@ -56,6 +56,7 @@ import org.apache.rocketmq.auth.authorization.context.DefaultAuthorizationContex
 import org.apache.rocketmq.auth.authorization.exception.AuthorizationException;
 import org.apache.rocketmq.auth.authorization.model.Resource;
 import org.apache.rocketmq.auth.config.AuthConfig;
+import org.apache.rocketmq.common.KeyBuilder;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.action.Action;
@@ -269,14 +270,14 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
                     String originTopic = requireResource(fields.get(ORIGIN_TOPIC), "origin topic");
                     if (NamespaceUtil.isRetryTopic(originTopic)) {
-                        String retryTopic = MixAll.getRetryTopic(sendBackGroup);
-                        if (originTopic.equals(retryTopic)) {
+                        if (originTopic.equals(MixAll.getRetryTopic(sendBackGroup))) {
                             break;
                         }
-                        if (!originTopic.startsWith(retryTopic + "_") && !originTopic.startsWith(retryTopic + "+")) {
+                        String normalTopic = KeyBuilder.parsePopRetryTopicForGroup(originTopic, sendBackGroup);
+                        if (normalTopic == null) {
                             throw new AuthorizationException("retry topic does not match consumer group.");
                         }
-                        originTopic = requireResource(originTopic.substring(retryTopic.length() + 1), "origin topic");
+                        originTopic = requireResource(normalTopic, "origin topic");
                         if (NamespaceUtil.isRetryTopic(originTopic)) {
                             throw new AuthorizationException("nested retry topic is not allowed.");
                         }

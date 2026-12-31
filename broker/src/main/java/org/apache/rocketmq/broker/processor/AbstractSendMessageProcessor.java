@@ -360,14 +360,10 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
         if (!NamespaceUtil.isRetryTopic(originTopic)) {
             return true;
         }
-        String retryTopic = MixAll.getRetryTopic(group);
-        if (retryTopic.equals(originTopic)) {
+        if (MixAll.getRetryTopic(group).equals(originTopic)) {
             return true;
         }
-        if (!originTopic.startsWith(retryTopic + "_") && !originTopic.startsWith(retryTopic + "+")) {
-            return false;
-        }
-        String topic = originTopic.substring(retryTopic.length() + 1);
+        String topic = KeyBuilder.parsePopRetryTopicForGroup(originTopic, group);
         return !isForbiddenSystemTopic(topic) && !NamespaceUtil.isRetryTopic(topic);
     }
 

@@ -598,7 +598,7 @@ public class DefaultAuthorizationContextBuilderTest {
         ConsumerSendMsgBackRequestHeader header = new ConsumerSendMsgBackRequestHeader();
         header.setGroup("group");
         for (String originTopic : Arrays.asList(null, "", " ", "%RETRY%otherGroup", "%RETRY%otherGroup_topic",
-            "%RETRY%otherGroup+topic", "%RETRY%group2_topic", "%RETRY%group_", "%RETRY%group+",
+            "%RETRY%otherGroup+topic", "%RETRY%group2_topic", "%RETRY%group_a+topic", "%RETRY%group_", "%RETRY%group+",
             "%RETRY%group_ ", "%RETRY%group+ ", "%RETRY%group_%RETRY%group", "%RETRY%group+%RETRY%group")) {
             header.setOriginTopic(originTopic);
             RemotingCommand request = remotingRequest(RequestCode.CONSUMER_SEND_MSG_BACK, header, null);
