@@ -710,7 +710,7 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
     }
 
     private static void validateRetryPart(String value) {
-        if (StringUtils.isBlank(value) || NamespaceUtil.isRetryTopic(value) || value.indexOf('+') >= 0) {
+        if (StringUtils.isBlank(value) || NamespaceUtil.isRetryTopic(value)) {
             throw new AuthorizationException("invalid retry topic.");
         }
     }

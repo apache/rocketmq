@@ -949,7 +949,7 @@ public class DefaultAuthorizationContextBuilderTest {
         mockRemotingChannel();
 
         for (String src : Arrays.asList("src", "src_v1")) {
-            for (String suffix : Arrays.asList("", "_pay_eu", "+pay_eu")) {
+            for (String suffix : Arrays.asList("", "_pay_eu", "+pay_eu", "+pay+eu", "+pay+")) {
                 List<DefaultAuthorizationContext> result = cloneOffsetContexts(src, "dest", "%RETRY%" + src + suffix);
                 assertResourceSet(result, "Group:" + src, "Group:dest");
                 assertActions(result, "Group:" + src, Action.GET);
@@ -958,7 +958,7 @@ public class DefaultAuthorizationContextBuilderTest {
         }
 
         for (String topic : Arrays.asList("%RETRY%src2", "%RETRY%dest", "%RETRY%other_topic",
-            "%RETRY%src_other+topic")) {
+            "%RETRY%src_other+topic", "%RETRY%dest+pay+eu", "%RETRY%src_other+pay+eu")) {
             Assert.assertThrows(topic, AuthorizationException.class, () -> cloneOffsetContexts("src", "dest", topic));
         }
     }
@@ -970,9 +970,13 @@ public class DefaultAuthorizationContextBuilderTest {
         for (String topic : Arrays.asList("%RETRY%", "%RETRY%  ", "%RETRY%%RETRY%group",
             "%RETRY%group_", "%RETRY%group_ ", "%RETRY%group_%RETRY%topic",
             "%RETRY%+topic", "%RETRY% +topic", "%RETRY%group+", "%RETRY%group+ ",
-            "%RETRY%group+%RETRY%topic", "%RETRY%group+topic+extra", "%RETRY%group+topic+")) {
+            "%RETRY%group+%RETRY%topic")) {
             Assert.assertThrows(topic, AuthorizationException.class, () -> directConsumeContexts("group", topic));
             Assert.assertThrows(topic, AuthorizationException.class, () -> cloneOffsetContexts("group", "dest", topic));
+        }
+
+        for (String topic : Arrays.asList("%RETRY%group+topic+extra", "%RETRY%group+topic+")) {
+            Assert.assertThrows(topic, AuthorizationException.class, () -> directConsumeContexts("group", topic));
         }
     }
 

@@ -2452,6 +2452,8 @@ public class AdminBrokerProcessorTest {
             assertCloneGroupOffset(name, "D", true,
                 topic.equals(name) ? ResponseCode.NO_PERMISSION : ResponseCode.SUCCESS, readSource, updateDest);
         }
+        assertCloneGroupOffset("%RETRY%S+T+X", "D", true, ResponseCode.SUCCESS, readSource, updateDest);
+        assertCloneGroupOffset("%RETRY%D+T+X", "D", true, ResponseCode.NO_PERMISSION, readSource, updateDest);
         assertCloneGroupOffset("%RETRY%D", "D", true, ResponseCode.NO_PERMISSION, readSource, updateDest);
     }
 
