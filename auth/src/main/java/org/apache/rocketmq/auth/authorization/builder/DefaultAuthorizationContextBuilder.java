@@ -407,7 +407,8 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, group, Arrays.asList(Action.SUB, Action.UPDATE), sourceIp));
                     break;
                 case RequestCode.LOCK_BATCH_MQ:
-                    LockBatchRequestBody lockBatchRequestBody = LockBatchRequestBody.decode(command.getBody(), LockBatchRequestBody.class);
+                    LockBatchRequestBody lockBatchRequestBody = decodeRequiredBody(
+                        command, LockBatchRequestBody.class, "lock batch request");
                     group = Resource.ofGroup(requireResource(
                         lockBatchRequestBody.getConsumerGroup(), "consumer group"));
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
@@ -423,8 +424,8 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     }
                     break;
                 case RequestCode.UNLOCK_BATCH_MQ:
-                    UnlockBatchRequestBody unlockBatchRequestBody = UnlockBatchRequestBody.decode(
-                        command.getBody(), UnlockBatchRequestBody.class);
+                    UnlockBatchRequestBody unlockBatchRequestBody = decodeRequiredBody(
+                        command, UnlockBatchRequestBody.class, "unlock batch request");
                     group = Resource.ofGroup(requireResource(
                         unlockBatchRequestBody.getConsumerGroup(), "consumer group"));
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
@@ -498,10 +499,9 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.UPDATE, sourceIp));
                     break;
                 case RequestCode.UPDATE_AND_CREATE_SUBSCRIPTIONGROUP:
-                    SubscriptionGroupConfig subscriptionGroupConfig =
-                        RemotingSerializable.decode(command.getBody(), SubscriptionGroupConfig.class);
-                    if (subscriptionGroupConfig == null
-                        || StringUtils.isBlank(subscriptionGroupConfig.getGroupName())) {
+                    SubscriptionGroupConfig subscriptionGroupConfig = decodeRequiredBody(
+                        command, SubscriptionGroupConfig.class, "subscription group");
+                    if (StringUtils.isBlank(subscriptionGroupConfig.getGroupName())) {
                         throw new AuthorizationException("subscription group is null.");
                     }
                     result.add(DefaultAuthorizationContext.of(subject,
@@ -620,11 +620,12 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
         return result;
     }
 
-    private static <T> T decodeRequiredBody(RemotingCommand command, Class<T> bodyClass, String bodyName) {
+    private <T> T decodeRequiredBody(RemotingCommand command, Class<T> bodyClass, String bodyName) {
         if (command.getBody() == null || command.getBody().length == 0) {
             throw new AuthorizationException(bodyName + " is null.");
         }
-        T body = RemotingSerializable.decode(command.getBody(), bodyClass);
+        T body = RemotingSerializable.decode(command.getBody(), bodyClass,
+            authConfig == null ? null : authConfig.getRemotingJsonConfig());
         if (body == null) {
             throw new AuthorizationException(bodyName + " is null.");
         }

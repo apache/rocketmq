@@ -56,7 +56,8 @@ public class MultiProtocolRemotingServer extends NettyRemotingServer {
             this::getEncoder,
             this::getDistributionHandler,
             this::getConnectionManageHandler,
-            this::getServerHandler);
+            this::getServerHandler,
+            nettyServerConfig);
         this.http2ProtocolProxyHandler = new Http2ProtocolProxyHandler();
     }
 

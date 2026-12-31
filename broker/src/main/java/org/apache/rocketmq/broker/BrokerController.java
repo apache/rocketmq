@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -163,6 +164,7 @@ import org.apache.rocketmq.remoting.pipeline.RequestPipeline;
 import org.apache.rocketmq.remoting.protocol.BrokerSyncInfo;
 import org.apache.rocketmq.remoting.protocol.DataVersion;
 import org.apache.rocketmq.remoting.protocol.NamespaceUtil;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 import org.apache.rocketmq.remoting.protocol.RequestCode;
 import org.apache.rocketmq.remoting.protocol.RequestHeaderRegistry;
 import org.apache.rocketmq.remoting.protocol.body.BrokerMemberGroup;
@@ -204,6 +206,7 @@ public class BrokerController {
     private final NettyClientConfig nettyClientConfig;
     protected final MessageStoreConfig messageStoreConfig;
     private final AuthConfig authConfig;
+    private final RemotingJsonConfig remotingJsonConfig = new RemotingJsonConfig();
     protected ConsumerOffsetManager consumerOffsetManager;
     protected final BroadcastOffsetManager broadcastOffsetManager;
     protected final ConsumerManager consumerManager;
@@ -374,6 +377,13 @@ public class BrokerController {
         this.nettyClientConfig = nettyClientConfig;
         this.messageStoreConfig = messageStoreConfig;
         this.authConfig = authConfig;
+        refreshRemotingJsonConfig();
+        if (nettyServerConfig != null) {
+            nettyServerConfig.setRemotingJsonConfig(remotingJsonConfig);
+        }
+        if (authConfig != null) {
+            authConfig.setRemotingJsonConfig(remotingJsonConfig);
+        }
         this.setStoreHost(new InetSocketAddress(this.getBrokerConfig().getBrokerIP1(), getListenPort()));
         this.brokerStatsManager = messageStoreConfig.isEnableLmq() ? new LmqBrokerStatsManager(this.brokerConfig) : new BrokerStatsManager(this.brokerConfig.getBrokerClusterName(), this.brokerConfig.isEnableDetailStat());
         this.broadcastOffsetManager = new BroadcastOffsetManager(this);
@@ -464,7 +474,13 @@ public class BrokerController {
             LOG,
             brokerConfigPath,
             this.brokerConfig, this.nettyServerConfig, this.nettyClientConfig, this.messageStoreConfig
-        );
+        ) {
+            @Override
+            public synchronized void update(Properties properties) {
+                super.update(properties);
+                refreshRemotingJsonConfig();
+            }
+        };
 
         this.brokerStatsManager.setProducerStateGetter(new BrokerStatsManager.StateGetter() {
             @Override
@@ -500,6 +516,15 @@ public class BrokerController {
         if (this.authConfig != null && this.authConfig.isMigrateAuthFromV1Enabled()) {
             new AuthMigrator(this.authConfig).migrate();
         }
+    }
+
+    private void refreshRemotingJsonConfig() {
+        remotingJsonConfig.update(brokerConfig.isRemotingJsonSupportSmartMatch(),
+            brokerConfig.isRemotingJsonAllowUnQuotedFieldNames(), brokerConfig.isRemotingJsonBase64StringAsByteArray());
+    }
+
+    public RemotingJsonConfig getRemotingJsonConfig() {
+        return remotingJsonConfig;
     }
 
     public AuthConfig getAuthConfig() {

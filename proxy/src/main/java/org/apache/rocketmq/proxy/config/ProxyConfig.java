@@ -292,6 +292,9 @@ public class ProxyConfig implements ConfigFile {
 
     // remoting
     private boolean enableRemotingLocalProxyGrpc = true;
+    private boolean remotingJsonSupportSmartMatch = false;
+    private boolean remotingJsonAllowUnQuotedFieldNames = false;
+    private boolean remotingJsonBase64StringAsByteArray = false;
     private int localProxyConnectTimeoutMs = 3000;
     private String remotingAccessAddr = "";
     private int remotingListenPort = 8080;
@@ -1437,6 +1440,30 @@ public class ProxyConfig implements ConfigFile {
 
     public long getChannelExpiredTimeout() {
         return channelExpiredTimeout;
+    }
+
+    public boolean isRemotingJsonSupportSmartMatch() {
+        return remotingJsonSupportSmartMatch;
+    }
+
+    public void setRemotingJsonSupportSmartMatch(boolean remotingJsonSupportSmartMatch) {
+        this.remotingJsonSupportSmartMatch = remotingJsonSupportSmartMatch;
+    }
+
+    public boolean isRemotingJsonAllowUnQuotedFieldNames() {
+        return remotingJsonAllowUnQuotedFieldNames;
+    }
+
+    public void setRemotingJsonAllowUnQuotedFieldNames(boolean remotingJsonAllowUnQuotedFieldNames) {
+        this.remotingJsonAllowUnQuotedFieldNames = remotingJsonAllowUnQuotedFieldNames;
+    }
+
+    public boolean isRemotingJsonBase64StringAsByteArray() {
+        return remotingJsonBase64StringAsByteArray;
+    }
+
+    public void setRemotingJsonBase64StringAsByteArray(boolean remotingJsonBase64StringAsByteArray) {
+        this.remotingJsonBase64StringAsByteArray = remotingJsonBase64StringAsByteArray;
     }
 
     public boolean isEnableRemotingLocalProxyGrpc() {

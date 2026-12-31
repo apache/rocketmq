@@ -76,6 +76,7 @@ import org.apache.rocketmq.remoting.exception.RemotingSendRequestException;
 import org.apache.rocketmq.remoting.exception.RemotingTimeoutException;
 import org.apache.rocketmq.remoting.exception.RemotingTooMuchRequestException;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -298,13 +299,20 @@ public class NettyRemotingServer extends NettyRemotingAbstract implements Remoti
                 HANDSHAKE_HANDLER_NAME, new HandshakeHandler())
             .addLast(getDefaultEventExecutorGroup(),
                 encoder,
-                new NettyDecoder(),
+                new NettyDecoder(getRemotingJsonConfig(RemotingHelper.parseSocketAddressPort(ch.localAddress()))),
                 distributionHandler,
                 new IdleStateHandler(0, 0,
                     nettyServerConfig.getServerChannelMaxIdleTimeSeconds()),
                 connectionManageHandler,
                 serverHandler
             );
+    }
+
+    // A broker container shares the bootstrap across brokers, but each listener belongs to one broker.
+    RemotingJsonConfig getRemotingJsonConfig(int port) {
+        NettyRemotingAbstract server = remotingServerTable.get(port);
+        return server instanceof SubRemotingServer
+            ? ((SubRemotingServer) server).jsonConfig : nettyServerConfig.getRemotingJsonConfig();
     }
 
     private void addCustomConfig(ServerBootstrap childHandler) {
@@ -393,9 +401,14 @@ public class NettyRemotingServer extends NettyRemotingAbstract implements Remoti
 
     @Override
     public RemotingServer newRemotingServer(final int port) {
+        return newRemotingServer(port, this.nettyServerConfig.getRemotingJsonConfig());
+    }
+
+    @Override
+    public RemotingServer newRemotingServer(final int port, RemotingJsonConfig jsonConfig) {
         SubRemotingServer remotingServer = new SubRemotingServer(port,
             this.nettyServerConfig.getServerOnewaySemaphoreValue(),
-            this.nettyServerConfig.getServerAsyncSemaphoreValue());
+            this.nettyServerConfig.getServerAsyncSemaphoreValue(), jsonConfig);
         NettyRemotingAbstract existingServer = this.remotingServerTable.putIfAbsent(port, remotingServer);
         if (existingServer != null) {
             throw new RuntimeException("The port " + port + " already in use by another RemotingServer");
@@ -674,10 +687,12 @@ public class NettyRemotingServer extends NettyRemotingAbstract implements Remoti
     class SubRemotingServer extends NettyRemotingAbstract implements RemotingServer {
         private volatile int listenPort;
         private volatile Channel serverChannel;
+        private final RemotingJsonConfig jsonConfig;
 
-        SubRemotingServer(final int port, final int permitsOnway, final int permitsAsync) {
+        SubRemotingServer(final int port, final int permitsOnway, final int permitsAsync, RemotingJsonConfig jsonConfig) {
             super(permitsOnway, permitsAsync);
             listenPort = port;
+            this.jsonConfig = jsonConfig;
         }
 
         @Override

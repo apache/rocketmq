@@ -46,7 +46,8 @@ public class InnerBrokerController extends BrokerController {
 
     @Override
     protected void initializeRemotingServer() {
-        RemotingServer remotingServer = this.brokerContainer.getRemotingServer().newRemotingServer(brokerConfig.getListenPort());
+        RemotingServer remotingServer = this.brokerContainer.getRemotingServer()
+            .newRemotingServer(brokerConfig.getListenPort(), getRemotingJsonConfig());
 
         if (this.brokerMetricsManager != null && remotingServer instanceof NettyRemotingServer) {
             ((NettyRemotingServer) remotingServer).setRemotingMetricsManager(this.brokerMetricsManager.getRemotingMetricsManager());
@@ -54,7 +55,8 @@ public class InnerBrokerController extends BrokerController {
 
         setRemotingServer(remotingServer);
         if (this.brokerConfig.isEnableFastRemotingServer()) {
-            RemotingServer fastRemotingServer = this.brokerContainer.getRemotingServer().newRemotingServer(brokerConfig.getListenPort() - 2);
+            RemotingServer fastRemotingServer = this.brokerContainer.getRemotingServer()
+                .newRemotingServer(brokerConfig.getListenPort() - 2, getRemotingJsonConfig());
             if (this.brokerMetricsManager != null && fastRemotingServer instanceof NettyRemotingServer) {
                 ((NettyRemotingServer) fastRemotingServer).setRemotingMetricsManager(this.brokerMetricsManager.getRemotingMetricsManager());
             }

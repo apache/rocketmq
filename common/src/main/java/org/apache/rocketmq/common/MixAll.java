@@ -374,7 +374,7 @@ public class MixAll {
         while (true) {
             Field[] fields = objectClass.getDeclaredFields();
             for (Field field : fields) {
-                if (!Modifier.isStatic(field.getModifiers())) {
+                if (!Modifier.isStatic(field.getModifiers()) && !Modifier.isTransient(field.getModifiers())) {
                     String name = field.getName();
                     if (!name.startsWith("this")) {
                         Object value = null;

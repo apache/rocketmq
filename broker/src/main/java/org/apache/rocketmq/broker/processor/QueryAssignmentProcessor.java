@@ -94,7 +94,8 @@ public class QueryAssignmentProcessor implements NettyRequestProcessor {
      */
     private RemotingCommand queryAssignment(ChannelHandlerContext ctx, RemotingCommand request)
         throws RemotingCommandException {
-        final QueryAssignmentRequestBody requestBody = QueryAssignmentRequestBody.decode(request.getBody(), QueryAssignmentRequestBody.class);
+        final QueryAssignmentRequestBody requestBody = QueryAssignmentRequestBody.decode(
+            request.getBody(), QueryAssignmentRequestBody.class, brokerController.getRemotingJsonConfig());
         final String topic = requestBody.getTopic();
         final String consumerGroup = requestBody.getConsumerGroup();
         final String clientId = requestBody.getClientId();
@@ -303,7 +304,8 @@ public class QueryAssignmentProcessor implements NettyRequestProcessor {
     private RemotingCommand setMessageRequestMode(ChannelHandlerContext ctx,
         RemotingCommand request) throws RemotingCommandException {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
-        final SetMessageRequestModeRequestBody requestBody = SetMessageRequestModeRequestBody.decode(request.getBody(), SetMessageRequestModeRequestBody.class);
+        final SetMessageRequestModeRequestBody requestBody = SetMessageRequestModeRequestBody.decode(
+            request.getBody(), SetMessageRequestModeRequestBody.class, brokerController.getRemotingJsonConfig());
 
         final String topic = requestBody.getTopic();
         if (topic.startsWith(MixAll.RETRY_GROUP_TOPIC_PREFIX)) {

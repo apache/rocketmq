@@ -56,7 +56,7 @@ public class LiteSubscriptionCtlProcessor implements NettyRequestProcessor {
         }
 
         final LiteSubscriptionCtlRequestBody requestBody = LiteSubscriptionCtlRequestBody
-            .decode(request.getBody(), LiteSubscriptionCtlRequestBody.class);
+            .decode(request.getBody(), LiteSubscriptionCtlRequestBody.class, brokerController.getRemotingJsonConfig());
 
         Set<LiteSubscriptionDTO> entrySet = requestBody.getSubscriptionSet();
         if (CollectionUtils.isEmpty(entrySet)) {

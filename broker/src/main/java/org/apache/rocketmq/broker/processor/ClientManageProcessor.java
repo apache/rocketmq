@@ -72,7 +72,8 @@ public class ClientManageProcessor implements NettyRequestProcessor {
 
     public RemotingCommand heartBeat(ChannelHandlerContext ctx, RemotingCommand request) {
         RemotingCommand response = RemotingCommand.createResponseCommand(null);
-        HeartbeatData heartbeatData = HeartbeatData.decode(request.getBody(), HeartbeatData.class);
+        HeartbeatData heartbeatData = HeartbeatData.decode(
+            request.getBody(), HeartbeatData.class, brokerController.getRemotingJsonConfig());
         int heartbeatFingerprint = heartbeatData.getHeartbeatFingerprint();
         if (heartbeatFingerprint != 0) {
             ClientChannelInfo clientChannelInfo = new ClientChannelInfo(
@@ -253,7 +254,7 @@ public class ClientManageProcessor implements NettyRequestProcessor {
         final RemotingCommand response = RemotingCommand.createResponseCommand(null);
 
         CheckClientRequestBody requestBody = CheckClientRequestBody.decode(request.getBody(),
-            CheckClientRequestBody.class);
+            CheckClientRequestBody.class, brokerController.getRemotingJsonConfig());
 
         if (requestBody != null && requestBody.getSubscriptionData() != null) {
             SubscriptionData subscriptionData = requestBody.getSubscriptionData();

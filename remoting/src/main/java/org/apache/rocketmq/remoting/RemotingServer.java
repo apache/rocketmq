@@ -24,6 +24,7 @@ import org.apache.rocketmq.remoting.exception.RemotingTimeoutException;
 import org.apache.rocketmq.remoting.exception.RemotingTooMuchRequestException;
 import org.apache.rocketmq.remoting.netty.NettyRequestProcessor;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 
 public interface RemotingServer extends RemotingService {
 
@@ -39,6 +40,10 @@ public interface RemotingServer extends RemotingService {
     Pair<NettyRequestProcessor, ExecutorService> getDefaultProcessorPair();
 
     RemotingServer newRemotingServer(int port);
+
+    default RemotingServer newRemotingServer(int port, RemotingJsonConfig jsonConfig) {
+        return newRemotingServer(port);
+    }
 
     void removeRemotingServer(int port);
 

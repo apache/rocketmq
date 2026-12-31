@@ -44,6 +44,10 @@ public class BrokerConfig extends BrokerIdentity {
      */
     private boolean enableFastRemotingServer = true;
 
+    private boolean remotingJsonSupportSmartMatch = false;
+    private boolean remotingJsonAllowUnQuotedFieldNames = false;
+    private boolean remotingJsonBase64StringAsByteArray = false;
+
     /**
      * Whether to create the HA service, including its listener, replication client and background threads.
      * Disable only for ASYNC_MASTER without controller or slave-acting-master mode. Requires a broker restart.
@@ -1101,6 +1105,30 @@ public class BrokerConfig extends BrokerIdentity {
 
     public void setListenPort(int listenPort) {
         this.listenPort = listenPort;
+    }
+
+    public boolean isRemotingJsonSupportSmartMatch() {
+        return remotingJsonSupportSmartMatch;
+    }
+
+    public void setRemotingJsonSupportSmartMatch(boolean remotingJsonSupportSmartMatch) {
+        this.remotingJsonSupportSmartMatch = remotingJsonSupportSmartMatch;
+    }
+
+    public boolean isRemotingJsonAllowUnQuotedFieldNames() {
+        return remotingJsonAllowUnQuotedFieldNames;
+    }
+
+    public void setRemotingJsonAllowUnQuotedFieldNames(boolean remotingJsonAllowUnQuotedFieldNames) {
+        this.remotingJsonAllowUnQuotedFieldNames = remotingJsonAllowUnQuotedFieldNames;
+    }
+
+    public boolean isRemotingJsonBase64StringAsByteArray() {
+        return remotingJsonBase64StringAsByteArray;
+    }
+
+    public void setRemotingJsonBase64StringAsByteArray(boolean remotingJsonBase64StringAsByteArray) {
+        this.remotingJsonBase64StringAsByteArray = remotingJsonBase64StringAsByteArray;
     }
 
     public boolean isEnableFastRemotingServer() {

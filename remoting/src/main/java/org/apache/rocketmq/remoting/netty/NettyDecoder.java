@@ -25,6 +25,7 @@ import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
 import org.apache.rocketmq.remoting.common.RemotingHelper;
 import org.apache.rocketmq.remoting.protocol.RemotingCommand;
+import org.apache.rocketmq.remoting.protocol.RemotingJsonConfig;
 
 public class NettyDecoder extends LengthFieldBasedFrameDecoder {
     private static final Logger log = LoggerFactory.getLogger(LoggerName.ROCKETMQ_REMOTING_NAME);
@@ -32,8 +33,15 @@ public class NettyDecoder extends LengthFieldBasedFrameDecoder {
     private static final int FRAME_MAX_LENGTH =
         Integer.parseInt(System.getProperty("com.rocketmq.remoting.frameMaxLength", "16777216"));
 
+    private final RemotingJsonConfig jsonConfig;
+
     public NettyDecoder() {
+        this(null);
+    }
+
+    public NettyDecoder(RemotingJsonConfig jsonConfig) {
         super(FRAME_MAX_LENGTH, 0, 4, 0, 4);
+        this.jsonConfig = jsonConfig;
     }
 
     @Override
@@ -45,7 +53,7 @@ public class NettyDecoder extends LengthFieldBasedFrameDecoder {
             if (null == frame) {
                 return null;
             }
-            RemotingCommand cmd = RemotingCommand.decode(frame);
+            RemotingCommand cmd = RemotingCommand.decode(frame, jsonConfig);
             cmd.setProcessTimer(timer);
             return cmd;
         } catch (Exception e) {
