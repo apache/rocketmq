@@ -481,12 +481,13 @@ public class DefaultMessageStore implements MessageStore {
          * 4. Make sure the fall-behind messages to be dispatched before starting the commitlog, especially when the broker role are automatically changed.
          */
         long maxPhysicalPosInLogicQueue = commitLog.getMinOffset();
-        for (ConcurrentMap<Integer, ConsumeQueueInterface> maps : this.getConsumeQueueTable().values()) {
-            for (ConsumeQueueInterface logic : maps.values()) {
-                if (logic.getMaxPhysicOffset() > maxPhysicalPosInLogicQueue) {
-                    maxPhysicalPosInLogicQueue = logic.getMaxPhysicOffset();
-                }
-            }
+        try {
+            // the live max phyOffset of the consume queues, not the dispatch offset of the recovery, which would
+            // rewind the reput to a store that only receives a subset of the topics
+            maxPhysicalPosInLogicQueue = Math.max(maxPhysicalPosInLogicQueue,
+                this.consumeQueueStore.getMaxPhyOffsetInConsumeQueue());
+        } catch (RocksDBException e) {
+            LOGGER.warn("Failed to get the max phyOffset of the consume queue, fall back to the commitLog min offset", e);
         }
         // If maxPhyPos(CQs) < minPhyPos(CommitLog), some newly deleted topics may be re-dispatched into cqs mistakenly.
         if (maxPhysicalPosInLogicQueue < 0) {
@@ -1612,14 +1613,22 @@ public class DefaultMessageStore implements MessageStore {
 
     @Override
     public int cleanUnusedTopic(final Set<String> retainTopics) {
-        Set<String> consumeQueueTopicSet = this.getConsumeQueueTable().keySet();
+        Set<String> consumeQueueTopicSet = new HashSet<>();
+        try {
+            this.consumeQueueStore.forEachQueueKey((topic, queueId) -> {
+                // only the deletion candidates are collected, a full enumeration would grow with every LMQ
+                if (!retainTopics.contains(topic) && !TopicValidator.isSystemTopic(topic) && !MixAll.isLmq(topic)) {
+                    consumeQueueTopicSet.add(topic);
+                }
+                return true;
+            });
+        } catch (RocksDBException e) {
+            // an incomplete enumeration must not delete anything
+            LOGGER.error("Failed to enumerate the consume queues, cleanUnusedTopic is skipped", e);
+            return 0;
+        }
         int deleteCount = 0;
-        for (String topicName : Sets.difference(consumeQueueTopicSet, retainTopics)) {
-            if (retainTopics.contains(topicName) ||
-                TopicValidator.isSystemTopic(topicName) ||
-                MixAll.isLmq(topicName)) {
-                continue;
-            }
+        for (String topicName : consumeQueueTopicSet) {
             deleteCount += this.deleteTopics(Sets.newHashSet(topicName));
         }
         return deleteCount;
@@ -2053,6 +2062,10 @@ public class DefaultMessageStore implements MessageStore {
         return runningFlags;
     }
 
+    /**
+     * @deprecated use {@link ConsumeQueueStoreInterface#forEachQueueKey} to enumerate the queues.
+     */
+    @Deprecated
     public ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> getConsumeQueueTable() {
         return consumeQueueStore.getConsumeQueueTable();
     }

@@ -37,6 +37,7 @@ import org.apache.rocketmq.store.config.MessageStoreConfig;
 import org.apache.rocketmq.store.plugin.AbstractPluginMessageStore;
 import org.apache.rocketmq.store.plugin.MessageStorePluginContext;
 import org.apache.rocketmq.store.queue.AbstractConsumeQueueStore;
+import org.apache.rocketmq.store.queue.RocksDBConsumeQueueStore;
 import org.apache.rocketmq.tieredstore.TieredMessageStore;
 import org.junit.AfterClass;
 import org.junit.Assert;
@@ -48,6 +49,7 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -261,6 +263,26 @@ public class RocksDBLiteLifecycleManagerTest {
             Assert.assertEquals(0, (long) messageStore.getQueueStore().getMaxOffset(lmqName, 0));
             Assert.assertEquals(0, liteLifecycleManager.getMaxOffsetInQueue(lmqName));
         }
+    }
+
+    @Test
+    public void testForEachLiteTopicDropsReadMiss() throws Exception {
+        String parentTopic = UUID.randomUUID().toString();
+        String lmqName = LiteUtil.toLmqName(parentTopic, UUID.randomUUID().toString());
+        RocksDBConsumeQueueStore queueStore = (RocksDBConsumeQueueStore) messageStore.getQueueStore();
+
+        // reading the max offset of a never-dispatched lite topic leaves nothing behind in the heap cache
+        Assert.assertEquals(0, messageStore.getMaxOffsetInQueue(lmqName, 0));
+        Assert.assertNull(queueStore.getHeapMaxCqOffsetTable().get(lmqName + "-0"));
+        Assert.assertFalse(queueStore.isLmqExist(lmqName));
+
+        // the enumeration must not report an empty queue that the TTL check would repeatedly try to delete
+        List<String> visited = new ArrayList<>();
+        liteLifecycleManager.forEachLiteTopic(triple -> {
+            visited.add(triple.getLeft());
+            return true;
+        });
+        Assert.assertFalse(visited.contains(lmqName));
     }
 
     @Test

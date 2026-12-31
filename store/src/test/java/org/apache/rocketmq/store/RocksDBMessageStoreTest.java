@@ -36,6 +36,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -57,8 +58,6 @@ import org.apache.rocketmq.store.config.StorePathConfigHelper;
 import org.apache.rocketmq.store.exception.ConsumeQueueException;
 import org.apache.rocketmq.store.queue.ConsumeQueueInterface;
 import org.apache.rocketmq.store.queue.CqUnit;
-import org.apache.rocketmq.store.queue.RocksDBConsumeQueue;
-import org.apache.rocketmq.store.queue.RocksDBConsumeQueueStore;
 import org.apache.rocketmq.store.stats.BrokerStatsManager;
 import org.assertj.core.util.Strings;
 import org.awaitility.Awaitility;
@@ -67,6 +66,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.rocksdb.RocksDBException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
@@ -1028,53 +1028,56 @@ public class RocksDBMessageStoreTest {
     }
 
     @Test
-    public void testDeleteTopics() {
+    public void testDeleteTopics() throws Exception {
         if (notExecuted()) {
             return;
         }
-        MessageStoreConfig messageStoreConfig = messageStore.getMessageStoreConfig();
-        ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> consumeQueueTable =
-            ((RocksDBMessageStore) messageStore).getConsumeQueueTable();
-        for (int i = 0; i < 10; i++) {
-            ConcurrentMap<Integer, ConsumeQueueInterface> cqTable = new ConcurrentHashMap<>();
-            String topicName = "topic-" + i;
-            for (int j = 0; j < 4; j++) {
-                RocksDBConsumeQueue consumeQueue = new RocksDBConsumeQueue(messageStoreConfig,
-                    (RocksDBConsumeQueueStore) messageStore.getQueueStore(), topicName, i);
-                cqTable.put(j, consumeQueue);
-            }
-            consumeQueueTable.put(topicName, cqTable);
-        }
-        assertEquals(consumeQueueTable.size(), 10);
-        HashSet<String> resultSet = Sets.newHashSet("topic-3", "topic-5");
-        messageStore.deleteTopics(Sets.difference(consumeQueueTable.keySet(), resultSet));
-        assertEquals(consumeQueueTable.size(), 2);
-        assertEquals(resultSet, consumeQueueTable.keySet());
+        Set<String> allTopics = putMessagesForTopics(10);
+        // the RocksDB store never keeps consumeQueue objects in memory
+        assertTrue(((RocksDBMessageStore) messageStore).getConsumeQueueTable().isEmpty());
+
+        HashSet<String> retainTopics = Sets.newHashSet("topic-3", "topic-5");
+        messageStore.deleteTopics(Sets.difference(allTopics, retainTopics));
+        assertEquals(retainTopics, collectQueueTopics());
     }
 
     @Test
-    public void testCleanUnusedTopic() {
+    public void testCleanUnusedTopic() throws Exception {
         if (notExecuted()) {
             return;
         }
-        MessageStoreConfig messageStoreConfig = messageStore.getMessageStoreConfig();
-        ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> consumeQueueTable =
-            ((RocksDBMessageStore) messageStore).getConsumeQueueTable();
-        for (int i = 0; i < 10; i++) {
-            ConcurrentMap<Integer, ConsumeQueueInterface> cqTable = new ConcurrentHashMap<>();
+        putMessagesForTopics(10);
+
+        HashSet<String> retainTopics = Sets.newHashSet("topic-3", "topic-5");
+        messageStore.cleanUnusedTopic(retainTopics);
+        assertEquals(retainTopics, collectQueueTopics());
+    }
+
+    private Set<String> putMessagesForTopics(int topicNum) {
+        messageBody = storeMessage.getBytes();
+        Set<String> topics = new HashSet<>();
+        for (int i = 0; i < topicNum; i++) {
             String topicName = "topic-" + i;
-            for (int j = 0; j < 4; j++) {
-                RocksDBConsumeQueue consumeQueue = new RocksDBConsumeQueue(messageStoreConfig,
-                    (RocksDBConsumeQueueStore) messageStore.getQueueStore(), topicName, i);
-                cqTable.put(j, consumeQueue);
-            }
-            consumeQueueTable.put(topicName, cqTable);
+            topics.add(topicName);
+            MessageExtBrokerInner msg = buildMessage();
+            msg.setTopic(topicName);
+            msg.setQueueId(0);
+            assertSame(messageStore.putMessage(msg).getPutMessageStatus(), PutMessageStatus.PUT_OK);
         }
-        assertEquals(consumeQueueTable.size(), 10);
-        HashSet<String> resultSet = Sets.newHashSet("topic-3", "topic-5");
-        messageStore.cleanUnusedTopic(resultSet);
-        assertEquals(consumeQueueTable.size(), 2);
-        assertEquals(resultSet, consumeQueueTable.keySet());
+        StoreTestUtil.waitCommitLogReput((RocksDBMessageStore) messageStore);
+        // the offset column family is written by the RocksDB group commit thread, the enumeration reads it
+        Awaitility.await().atMost(10, TimeUnit.SECONDS)
+            .untilAsserted(() -> assertEquals(topicNum, collectQueueTopics().size()));
+        return topics;
+    }
+
+    private Set<String> collectQueueTopics() throws RocksDBException {
+        Set<String> topics = new HashSet<>();
+        messageStore.getQueueStore().forEachQueueKey((topic, queueId) -> {
+            topics.add(topic);
+            return true;
+        });
+        return topics;
     }
 
     private static class MyMessageArrivingListener implements MessageArrivingListener {

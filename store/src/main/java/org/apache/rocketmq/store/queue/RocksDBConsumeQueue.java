@@ -209,6 +209,12 @@ public class RocksDBConsumeQueue implements ConsumeQueueInterface {
 
     }
 
+    /**
+     * The store assigns the queue offset on the offset operator directly, this method is kept to fulfil the
+     * consume queue interface.
+     *
+     * @see RocksDBConsumeQueueStore#assignQueueOffset(MessageExtBrokerInner)
+     */
     @Override
     public void assignQueueOffset(QueueOffsetOperator queueOffsetOperator, MessageExtBrokerInner msg) throws RocksDBException {
         String topicQueueKey = getTopic() + "-" + getQueueId();
@@ -221,6 +227,12 @@ public class RocksDBConsumeQueue implements ConsumeQueueInterface {
         msg.setQueueOffset(queueOffset);
     }
 
+    /**
+     * The store increases the queue offset on the offset operator directly, this method is kept to fulfil the
+     * consume queue interface.
+     *
+     * @see RocksDBConsumeQueueStore#increaseQueueOffset(MessageExtBrokerInner, short)
+     */
     @Override
     public void increaseQueueOffset(QueueOffsetOperator queueOffsetOperator, MessageExtBrokerInner msg, short messageNum) {
         String topicQueueKey = getTopic() + "-" + getQueueId();

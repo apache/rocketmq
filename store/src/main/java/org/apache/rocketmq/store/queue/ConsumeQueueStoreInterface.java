@@ -27,6 +27,11 @@ import org.rocksdb.RocksDBException;
 
 public interface ConsumeQueueStoreInterface extends CommitLogDispatchStore {
 
+    /** Visitor of the queue keys of a store, return false to break the iteration. */
+    interface QueueKeyVisitor {
+        boolean visit(String topic, int queueId);
+    }
+
     /**
      * Load from file.
      *
@@ -96,10 +101,38 @@ public interface ConsumeQueueStoreInterface extends CommitLogDispatchStore {
     void putMessagePositionInfoWrapper(DispatchRequest request) throws RocksDBException;
 
     /**
-     * get consumeQueue table
+     * The consumeQueue objects kept resident in memory, the RocksDB store keeps none.
+     *
      * @return the consumeQueue table
+     * @deprecated use {@link #forEachQueueKey(QueueKeyVisitor)} to enumerate the queues.
      */
+    @Deprecated
     ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> getConsumeQueueTable();
+
+    /**
+     * Enumerate the keys of all queues held by this store, including LMQ, without building any consumeQueue object.
+     * <p>
+     * Which queues are held depends on the store:
+     * <ul>
+     *     <li>RocksDB store: the max offset entries of its persistent state, so a queue with a min entry only is not
+     *     enumerated.</li>
+     *     <li>File based store: its resident table, which also holds a queue that was created but never
+     *     written.</li>
+     * </ul>
+     * Each (topic, queueId) is visited at most once, the enumeration is not a consistent snapshot.
+     *
+     * @param visitor invoked once per queue, return false to break the iteration
+     * @throws RocksDBException only in rocksdb mode, the enumeration failed and the visited queues are incomplete
+     */
+    void forEachQueueKey(QueueKeyVisitor visitor) throws RocksDBException;
+
+    /**
+     * The live max physic offset the consume queues have been dispatched to.
+     *
+     * @return the max physic offset in consumeQueue
+     * @throws RocksDBException only in rocksdb mode
+     */
+    long getMaxPhyOffsetInConsumeQueue() throws RocksDBException;
 
     /**
      * Assign queue offset.

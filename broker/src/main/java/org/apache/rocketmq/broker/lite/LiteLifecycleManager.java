@@ -23,11 +23,9 @@ import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.common.lite.LiteUtil;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
-import org.apache.rocketmq.store.queue.ConsumeQueueInterface;
+import org.apache.rocketmq.store.exception.ConsumeQueueException;
+import org.rocksdb.RocksDBException;
 
-import java.util.Iterator;
-import java.util.Map;
-import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 
 public class LiteLifecycleManager extends AbstractLiteLifecycleManager {
@@ -39,32 +37,38 @@ public class LiteLifecycleManager extends AbstractLiteLifecycleManager {
 
     @Override
     public long getMaxOffsetInQueue(String lmqName) {
-        ConsumeQueueInterface consumeQueue = messageStore.getConsumeQueue(lmqName, 0);
-        return consumeQueue != null ? consumeQueue.getMaxOffsetInQueue() : 0L;
+        try {
+            return messageStore.getMaxOffsetInQueue(lmqName, 0);
+        } catch (ConsumeQueueException e) {
+            LOGGER.error("getMaxOffsetInQueue error. {}", lmqName, e);
+            return 0L;
+        }
     }
 
     @Override
     public void forEachLiteTopic(Function<Triple<String, Long, Long>, Boolean> function) {
-        Iterator<Map.Entry<String, ConcurrentMap<Integer, ConsumeQueueInterface>>> iterator =
-            messageStore.getQueueStore().getConsumeQueueTable().entrySet().iterator();
-        while (iterator.hasNext()) {
-            Map.Entry<String, ConcurrentMap<Integer, ConsumeQueueInterface>> entry = iterator.next();
-            if (!LiteUtil.isLiteTopicQueue(entry.getKey())) {
-                continue;
-            }
-            ConsumeQueueInterface consumeQueueInterface = entry.getValue().get(0);
-            if (null == consumeQueueInterface) {
-                continue;
-            }
-            Triple<String, Long, Long> triple = Triple.of(entry.getKey(), consumeQueueInterface.getMaxOffsetInQueue(), null);
-            try {
-                if (!function.apply(triple)) {
-                    break;
+        try {
+            messageStore.getQueueStore().forEachQueueKey((topic, queueId) -> {
+                if (queueId != 0 || !LiteUtil.isLiteTopicQueue(topic)) {
+                    return true;
                 }
-            } catch (Throwable e) {
-                LOGGER.error("forEachLiteTopic error. {}", entry.getKey(), e);
-                break;
-            }
+                long maxOffset;
+                try {
+                    maxOffset = messageStore.getMaxOffsetInQueue(topic, 0);
+                } catch (ConsumeQueueException e) {
+                    throw new IllegalStateException("forEachLiteTopic failed to read the max offset of " + topic, e);
+                }
+                Triple<String, Long, Long> triple = Triple.of(topic, maxOffset, null);
+                try {
+                    return function.apply(triple);
+                } catch (Throwable e) {
+                    LOGGER.error("forEachLiteTopic error. {}", topic, e);
+                    return false;
+                }
+            });
+        } catch (RocksDBException e) {
+            // an incomplete enumeration must not be mistaken for an empty one
+            throw new IllegalStateException("forEachLiteTopic failed to enumerate the queues", e);
         }
     }
 }

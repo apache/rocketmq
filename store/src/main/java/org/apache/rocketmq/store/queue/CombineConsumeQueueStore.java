@@ -19,11 +19,16 @@ package org.apache.rocketmq.store.queue;
 
 import com.alibaba.fastjson2.JSON;
 import com.google.common.annotations.VisibleForTesting;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.lang3.StringUtils;
@@ -205,17 +210,33 @@ public class CombineConsumeQueueStore implements ConsumeQueueStoreInterface {
 
     @Override
     public Long getDispatchFromPhyOffset(boolean recoverNormally) throws RocksDBException {
+        // the assign store is authoritative and is never skipped: without a watermark it has to be rebuilt by a
+        // full replay, otherwise a lagging assign store would be left empty while the startup still succeeds
         Long dispatchFromPhyOffset = assignOffsetStore.getDispatchFromPhyOffset(recoverNormally);
         for (AbstractConsumeQueueStore store : innerConsumeQueueStoreList) {
             if (store == assignOffsetStore) {
                 continue;
             }
             Long storeOffset = store.getDispatchFromPhyOffset(recoverNormally);
-            if (storeOffset != null && dispatchFromPhyOffset != null && storeOffset < dispatchFromPhyOffset) {
+            // a normal recovery skips an optional store without a watermark, an abnormal one trusts its flush
+            // checkpoint, whose 0 is a real watermark
+            if (recoverNormally && storeOffset != null && storeOffset <= 0) {
+                continue;
+            }
+            if (storeOffset != null && storeOffset < dispatchFromPhyOffset) {
                 dispatchFromPhyOffset = storeOffset;
             }
         }
         return dispatchFromPhyOffset;
+    }
+
+    @Override
+    public long getMaxPhyOffsetInConsumeQueue() throws RocksDBException {
+        long maxPhyOffset = -1L;
+        for (AbstractConsumeQueueStore store : innerConsumeQueueStoreList) {
+            maxPhyOffset = Math.max(maxPhyOffset, store.getMaxPhyOffsetInConsumeQueue());
+        }
+        return maxPhyOffset;
     }
 
     @Override
@@ -247,7 +268,7 @@ public class CombineConsumeQueueStore implements ConsumeQueueStoreInterface {
         boolean result = true;
         long minPhyOffset = this.messageStore.getCommitLog().getMinOffset();
         // for each topic and queueId in assignOffsetStore
-        for (Map.Entry<String, ConcurrentMap<Integer, ConsumeQueueInterface>> entry : assignOffsetStore.getConsumeQueueTable().entrySet()) {
+        for (Map.Entry<String, ConcurrentMap<Integer, ConsumeQueueInterface>> entry : buildQueueTable(assignOffsetStore).entrySet()) {
             for (Map.Entry<Integer, ConsumeQueueInterface> entry0 : entry.getValue().entrySet()) {
                 String topic = entry.getKey();
                 int queueId = entry0.getKey();
@@ -290,6 +311,65 @@ public class CombineConsumeQueueStore implements ConsumeQueueStoreInterface {
             }
         }
         return result;
+    }
+
+    /**
+     * Build the queue table of a store from its persistent state, the resident table is not authoritative.
+     * The file store keeps every queue resident, so its own table is returned as is.
+     */
+    private ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> buildQueueTable(
+        AbstractConsumeQueueStore store) throws RocksDBException {
+        if (!(store instanceof RocksDBConsumeQueueStore)) {
+            return store.consumeQueueTable;
+        }
+        ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> table = new ConcurrentHashMap<>();
+        store.forEachQueueKey((topic, queueId) -> {
+            table.computeIfAbsent(topic, key -> new ConcurrentHashMap<>())
+                .put(queueId, store.findOrCreateConsumeQueue(topic, queueId));
+            return true;
+        });
+        return table;
+    }
+
+    /** Enumerate the queues of all inner stores, currentReadStore first, each key visited once. */
+    @Override
+    public void forEachQueueKey(QueueKeyVisitor visitor) throws RocksDBException {
+        List<AbstractConsumeQueueStore> ordered = new ArrayList<>();
+        ordered.add(currentReadStore);
+        for (AbstractConsumeQueueStore store : innerConsumeQueueStoreList) {
+            if (store != currentReadStore) {
+                ordered.add(store);
+            }
+        }
+        if (ordered.size() == 1) {
+            // a single store already yields each key once
+            ordered.get(0).forEachQueueKey(visitor::visit);
+            return;
+        }
+        // each inner store yields unique keys, so only the preceding stores have to be remembered
+        Map<String, Set<Integer>> visited = new HashMap<>();
+        boolean[] stopped = {false};
+        for (int i = 0; i < ordered.size(); i++) {
+            if (stopped[0]) {
+                break;
+            }
+            boolean last = i == ordered.size() - 1;
+            ordered.get(i).forEachQueueKey((topic, queueId) -> {
+                Set<Integer> queueIds = visited.get(topic);
+                if (queueIds != null && queueIds.contains(queueId)) {
+                    return true;
+                }
+                if (!last) {
+                    visited.computeIfAbsent(topic, key -> new HashSet<>()).add(queueId);
+                }
+                boolean keepGoing = visitor.visit(topic, queueId);
+                if (!keepGoing) {
+                    // the visitor stopped, do not traverse the remaining stores
+                    stopped[0] = true;
+                }
+                return keepGoing;
+            });
+        }
     }
 
     @Override
@@ -370,6 +450,7 @@ public class CombineConsumeQueueStore implements ConsumeQueueStoreInterface {
         }
     }
 
+    @Deprecated
     @Override
     public ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> getConsumeQueueTable() {
         return currentReadStore.getConsumeQueueTable();
@@ -484,11 +565,18 @@ public class CombineConsumeQueueStore implements ConsumeQueueStoreInterface {
             return result;
         }
 
-        ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> cqTable = baseStore.getConsumeQueueTable();
         StringBuilder diffResult = new StringBuilder();
         try {
+            ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> cqTable = buildQueueTable(baseStore);
             if (StringUtils.isNotBlank(requestTopic)) {
-                boolean checkResult = processConsumeQueuesForTopic(cqTable.get(requestTopic), requestTopic, compareStore, diffResult, true, checkStoreTime);
+                ConcurrentMap<Integer, ConsumeQueueInterface> topicQueues = cqTable.get(requestTopic);
+                if (topicQueues == null) {
+                    // an unknown topic must not be reported as ready
+                    result.setCheckResult("topic not found in the base store: " + requestTopic);
+                    result.setCheckStatus(CheckRocksdbCqWriteResult.CheckStatus.CHECK_ERROR.getValue());
+                    return result;
+                }
+                boolean checkResult = processConsumeQueuesForTopic(topicQueues, requestTopic, compareStore, diffResult, true, checkStoreTime);
                 result.setCheckResult(diffResult.toString());
                 result.setCheckStatus(checkResult ? CheckRocksdbCqWriteResult.CheckStatus.CHECK_OK.getValue() : CheckRocksdbCqWriteResult.CheckStatus.CHECK_NOT_OK.getValue());
                 return result;

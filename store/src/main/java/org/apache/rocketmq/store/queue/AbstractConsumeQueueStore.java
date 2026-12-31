@@ -86,6 +86,7 @@ public abstract class AbstractConsumeQueueStore implements ConsumeQueueStoreInte
         this.queueOffsetOperator.remove(topic, queueId);
     }
 
+    @Deprecated
     @Override
     public ConcurrentMap<String, ConcurrentMap<Integer, ConsumeQueueInterface>> getConsumeQueueTable() {
         return this.consumeQueueTable;
@@ -103,14 +104,6 @@ public abstract class AbstractConsumeQueueStore implements ConsumeQueueStoreInte
         }
         return -1;
     }
-
-    /**
-     * get max physic offset in consumeQueue
-     *
-     * @return the max physic offset in consumeQueue
-     * @throws RocksDBException only in rocksdb mode
-     */
-    public abstract long getMaxPhyOffsetInConsumeQueue() throws RocksDBException;
 
     /**
      * destroy the specific consumeQueue
