@@ -685,7 +685,7 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
             }
             retryGroup = KeyBuilder.parseGroup(topic);
             normalTopic = KeyBuilder.parseNormalTopic(topic);
-        } else if (topic.startsWith(MixAll.getRetryTopic(group) + "_")) {
+        } else if (topic.startsWith(KeyBuilder.buildPopRetryTopicV1("", group))) {
             // Both group and topic can contain underscores. Only split V1 at the full request group.
             retryGroup = group;
             normalTopic = KeyBuilder.parseNormalTopic(topic, group);
@@ -702,11 +702,10 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
 
     private static void validateCloneRetryTopic(String topic, String srcGroup) {
         validateRetryPart(srcGroup);
-        String retryTopic = MixAll.getRetryTopic(srcGroup);
-        if (topic.equals(retryTopic)) {
+        if (topic.equals(MixAll.getRetryTopic(srcGroup))) {
             return;
         }
-        String prefix = retryTopic + (KeyBuilder.isPopRetryTopicV2(topic) ? "+" : "_");
+        String prefix = KeyBuilder.buildPopRetryTopic("", srcGroup, KeyBuilder.isPopRetryTopicV2(topic));
         if (!topic.startsWith(prefix)) {
             throw new AuthorizationException("retry topic does not match source group.");
         }
