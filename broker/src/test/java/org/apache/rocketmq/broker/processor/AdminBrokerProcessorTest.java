@@ -2389,7 +2389,9 @@ public class AdminBrokerProcessorTest {
         when(clientChannelInfo.getChannel()).thenReturn(channel);
         when(broker2Client.callClient(eq(channel), any()))
             .thenReturn(RemotingCommand.createResponseCommand(ResponseCode.SUCCESS, null));
-        for (String name : Arrays.asList(topic, "%RETRY%group", "%RETRY%group_T", "%RETRY%group+T", "%DLQ%group")) {
+        for (String name : Arrays.asList(topic, MixAll.getRetryTopic("group"),
+            KeyBuilder.buildPopRetryTopicV1("T", "group"), KeyBuilder.buildPopRetryTopicV2("T", "group"),
+            MixAll.getDLQTopic("group"))) {
             assertDirectConsume(name, name, null, null, ResponseCode.SUCCESS);
         }
         assertDirectConsume(null, topic, null, null, ResponseCode.SUCCESS);
@@ -2403,13 +2405,17 @@ public class AdminBrokerProcessorTest {
     public void testConsumeMessageDirectlyRejectsMismatchedTopic() throws Exception {
         assertDirectConsume(topic, "other", null, null, ResponseCode.NO_PERMISSION);
         assertDirectConsume(topic, "other", topic, null, ResponseCode.NO_PERMISSION);
-        assertDirectConsume("%RETRY%group", "%RETRY%other", null, null, ResponseCode.NO_PERMISSION);
-        assertDirectConsume("%DLQ%group", "%DLQ%other", null, null, ResponseCode.NO_PERMISSION);
-        for (String separator : Arrays.asList("_", "+")) {
-            String retry = "%RETRY%group" + separator + "T";
+        assertDirectConsume(MixAll.getRetryTopic("group"), MixAll.getRetryTopic("other"),
+            null, null, ResponseCode.NO_PERMISSION);
+        assertDirectConsume(MixAll.getDLQTopic("group"), MixAll.getDLQTopic("other"),
+            null, null, ResponseCode.NO_PERMISSION);
+        for (boolean enableRetryV2 : Arrays.asList(false, true)) {
+            String retry = KeyBuilder.buildPopRetryTopic("T", "group", enableRetryV2);
             assertDirectConsume("T", retry, null, null, ResponseCode.NO_PERMISSION);
-            assertDirectConsume("%RETRY%group" + separator + "other", retry, null, null, ResponseCode.NO_PERMISSION);
-            assertDirectConsume("%RETRY%other" + separator + "T", retry, null, null, ResponseCode.NO_PERMISSION);
+            assertDirectConsume(KeyBuilder.buildPopRetryTopic("other", "group", enableRetryV2), retry,
+                null, null, ResponseCode.NO_PERMISSION);
+            assertDirectConsume(KeyBuilder.buildPopRetryTopic("T", "other", enableRetryV2), retry,
+                null, null, ResponseCode.NO_PERMISSION);
         }
         assertDirectConsume("%LMQ%target", TimerMessageStore.TIMER_TOPIC, topic,
             "%LMQ%other", ResponseCode.NO_PERMISSION);
@@ -2444,7 +2450,8 @@ public class AdminBrokerProcessorTest {
         PolicyEntry updateSource = allow(Resource.ofGroup("S"), Action.UPDATE);
         PolicyEntry updateDest = allow(Resource.ofGroup("D"), Action.UPDATE);
         PolicyEntry updateTopic = allow(Resource.ofTopic(topic), Action.UPDATE);
-        for (String name : Arrays.asList(topic, "%RETRY%S", "%RETRY%S_" + topic, "%RETRY%S+" + topic)) {
+        for (String name : Arrays.asList(topic, MixAll.getRetryTopic("S"),
+            KeyBuilder.buildPopRetryTopicV1(topic, "S"), KeyBuilder.buildPopRetryTopicV2(topic, "S"))) {
             assertCloneGroupOffset(name, "D", true, ResponseCode.SUCCESS, readSource, updateDest, updateTopic);
             assertCloneGroupOffset(name, "D", true, ResponseCode.NO_PERMISSION, updateDest, updateTopic);
             assertCloneGroupOffset(name, "D", true, ResponseCode.NO_PERMISSION, updateSource, updateDest, updateTopic);
@@ -2454,7 +2461,8 @@ public class AdminBrokerProcessorTest {
         }
         assertCloneGroupOffset("%RETRY%S+T+X", "D", true, ResponseCode.SUCCESS, readSource, updateDest);
         assertCloneGroupOffset("%RETRY%D+T+X", "D", true, ResponseCode.NO_PERMISSION, readSource, updateDest);
-        assertCloneGroupOffset("%RETRY%D", "D", true, ResponseCode.NO_PERMISSION, readSource, updateDest);
+        assertCloneGroupOffset(MixAll.getRetryTopic("D"), "D", true,
+            ResponseCode.NO_PERMISSION, readSource, updateDest);
     }
 
     @Test
