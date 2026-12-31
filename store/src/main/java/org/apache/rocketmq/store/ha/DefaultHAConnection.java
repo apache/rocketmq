@@ -55,11 +55,12 @@ public class DefaultHAConnection implements HAConnection {
     private ReadSocketService readSocketService;
     private volatile HAConnectionState currentState = HAConnectionState.TRANSFER;
     private volatile long slaveRequestOffset = -1;
-    private volatile long slaveAckOffset = -1;
+    private final HAReplicationProgress progress;
     private FlowMonitor flowMonitor;
 
     public DefaultHAConnection(final DefaultHAService haService, final SocketChannel socketChannel) throws IOException {
         this.haService = haService;
+        this.progress = new HAReplicationProgress(haService.getDefaultMessageStore().getMaxPhyOffset());
         this.socketChannel = socketChannel;
         this.clientAddress = this.socketChannel.socket().getRemoteSocketAddress().toString();
         this.socketChannel.configureBlocking(false);
@@ -123,7 +124,7 @@ public class DefaultHAConnection implements HAConnection {
 
     @Override
     public long getSlaveAckOffset() {
-        return slaveAckOffset;
+        return progress.getAckOffset();
     }
 
     public long getTransferredByteInSecond() {
@@ -223,17 +224,23 @@ public class DefaultHAConnection implements HAConnection {
                         readSizeZeroTimes = 0;
                         this.lastReadTimestamp = DefaultHAConnection.this.haService.getDefaultMessageStore().getSystemClock().now();
                         if ((this.byteBufferRead.position() - this.processPosition) >= DefaultHAClient.REPORT_HEADER_SIZE) {
-                            int pos = this.byteBufferRead.position() - (this.byteBufferRead.position() % DefaultHAClient.REPORT_HEADER_SIZE);
-                            long readOffset = this.byteBufferRead.getLong(pos - 8);
-                            this.processPosition = pos;
+                            // Validate every complete report, but notify the service only once per read.
+                            long readOffset;
+                            do {
+                                readOffset = this.byteBufferRead.getLong(this.processPosition);
+                                this.processPosition += DefaultHAClient.REPORT_HEADER_SIZE;
+                                if (!progress.acknowledge(readOffset, haService.getDefaultMessageStore())) {
+                                    log.warn("Invalid HA offset {} from {}, previous ACK {}", readOffset, clientAddress, getSlaveAckOffset());
+                                    return false;
+                                }
+                            } while (this.byteBufferRead.position() - this.processPosition >= DefaultHAClient.REPORT_HEADER_SIZE);
 
-                            DefaultHAConnection.this.slaveAckOffset = readOffset;
                             if (DefaultHAConnection.this.slaveRequestOffset < 0) {
                                 DefaultHAConnection.this.slaveRequestOffset = readOffset;
                                 log.info("slave[" + DefaultHAConnection.this.clientAddress + "] request offset " + readOffset);
                             }
 
-                            DefaultHAConnection.this.haService.notifyTransferSome(DefaultHAConnection.this.slaveAckOffset);
+                            DefaultHAConnection.this.haService.notifyTransferSome(progress.getAckOffset());
                         }
                     } else if (readSize == 0) {
                         if (++readSizeZeroTimes >= 3) {
@@ -301,6 +308,7 @@ public class DefaultHAConnection implements HAConnection {
                             this.nextTransferFromWhere = DefaultHAConnection.this.slaveRequestOffset;
                         }
 
+                        progress.startTransfer(this.nextTransferFromWhere);
                         log.info("master transfer data from " + this.nextTransferFromWhere + " to slave[" + DefaultHAConnection.this.clientAddress
                             + "], and slave request " + DefaultHAConnection.this.slaveRequestOffset);
                     }
@@ -406,6 +414,10 @@ public class DefaultHAConnection implements HAConnection {
         }
 
         private boolean transferData() throws Exception {
+            return progress.writeFrame(nextTransferFromWhere, this::writeFrame);
+        }
+
+        private boolean writeFrame() throws Exception {
             int writeSizeZeroTimes = 0;
             // Write Header
             while (this.byteBufferHeader.hasRemaining()) {
