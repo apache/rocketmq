@@ -16,25 +16,96 @@
  */
 package org.apache.rocketmq.store.ha.autoswitch;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
+import java.net.Socket;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import org.apache.rocketmq.common.BrokerConfig;
+import org.apache.rocketmq.common.MixAll;
+import org.apache.rocketmq.common.SystemClock;
 import org.apache.rocketmq.remoting.protocol.EpochEntry;
+import org.apache.rocketmq.store.CommitLog;
 import org.apache.rocketmq.store.DefaultMessageStore;
+import org.apache.rocketmq.store.PutMessageStatus;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
+import org.apache.rocketmq.store.ha.HAConnectionState;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class AutoSwitchHAServiceTest {
 
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
+
+    @Test
+    public void testInvalidAckDoesNotShrinkSyncStateSet() throws Exception {
+        DefaultMessageStore store = mockMessageStore(epochFilePath(), 0L);
+        when(store.getSystemClock()).thenReturn(new SystemClock());
+        store.getMessageStoreConfig().setHaListenPort(0);
+        AutoSwitchHAService service = new AutoSwitchHAService();
+        service.init(store);
+        try {
+            service.setLocalBrokerId(1L);
+            assertTrue(service.changeToMaster(1));
+            when(store.getMinPhyOffset()).thenReturn(80L);
+            when(store.getMaxPhyOffset()).thenReturn(100L);
+            Set<Long> replicas = new HashSet<>(Arrays.asList(1L, 2L));
+            service.setSyncStateSet(replicas);
+            service.start();
+
+            try (Socket slave = new Socket("127.0.0.1", store.getMessageStoreConfig().getHaListenPort())) {
+                slave.setSoTimeout(5000);
+                DataOutputStream out = new DataOutputStream(slave.getOutputStream());
+                out.writeInt(HAConnectionState.HANDSHAKE.ordinal());
+                out.writeInt(0);
+                out.writeLong(2L);
+                DataInputStream in = new DataInputStream(slave.getInputStream());
+                in.readFully(new byte[AutoSwitchHAConnection.HANDSHAKE_HEADER_SIZE + AutoSwitchHAConnection.EPOCH_ENTRY_SIZE]);
+
+                // A replica can already be in the SyncStateSet when its first report is below the retained log.
+                CommitLog.GroupCommitRequest firstRequest = new CommitLog.GroupCommitRequest(100, 1000, MixAll.ALL_ACK_IN_SYNC_STATE_SET);
+                service.putRequest(firstRequest);
+                out.writeInt(HAConnectionState.TRANSFER.ordinal());
+                out.writeLong(70L);
+                assertEquals(PutMessageStatus.FLUSH_SLAVE_TIMEOUT, firstRequest.future().get(5, TimeUnit.SECONDS));
+                assertEquals(0L, service.getPush2SlaveMaxOffset().get());
+                assertEquals(replicas, service.getSyncStateSet());
+
+                out.writeInt(HAConnectionState.TRANSFER.ordinal());
+                out.writeLong(80L);
+                await().atMost(5, TimeUnit.SECONDS).until(() -> service.getPush2SlaveMaxOffset().get() == 80L);
+                CommitLog.GroupCommitRequest request = new CommitLog.GroupCommitRequest(100, 1000, MixAll.ALL_ACK_IN_SYNC_STATE_SET);
+                service.putRequest(request);
+
+                // No data was sent after 80. The next valid heartbeat must still be processed.
+                out.writeInt(HAConnectionState.TRANSFER.ordinal());
+                out.writeLong(90L);
+                out.writeInt(HAConnectionState.TRANSFER.ordinal());
+                out.writeLong(80L);
+                assertEquals(PutMessageStatus.FLUSH_SLAVE_TIMEOUT, request.future().get(5, TimeUnit.SECONDS));
+                verify(store, timeout(5000).times(2)).setConfirmOffset(80L);
+                assertEquals(80L, service.getPush2SlaveMaxOffset().get());
+                assertEquals(replicas, service.getSyncStateSet());
+            }
+            await().atMost(5, TimeUnit.SECONDS).until(() -> service.getConnectionCount().get() == 0);
+        } finally {
+            service.shutdown();
+        }
+    }
 
     @Test
     public void testChangeToMasterWithSameEpochKeepsOriginalStartOffset() throws Exception {

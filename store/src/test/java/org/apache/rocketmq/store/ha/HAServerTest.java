@@ -18,18 +18,22 @@
 package org.apache.rocketmq.store.ha;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.SystemClock;
 import org.apache.rocketmq.store.CommitLog;
 import org.apache.rocketmq.store.DefaultMessageStore;
 import org.apache.rocketmq.store.PutMessageStatus;
+import org.apache.rocketmq.store.SelectMappedBufferResult;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
 import org.junit.After;
 import org.junit.Before;
@@ -39,6 +43,8 @@ import org.mockito.junit.MockitoJUnitRunner;
 import org.rocksdb.RocksDBException;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -59,6 +65,7 @@ public class HAServerTest {
         this.storeConfig.setHaSendHeartbeatInterval(10);
 
         this.defaultMessageStore = mockMessageStore();
+        doReturn(128L).when(this.defaultMessageStore).getMaxPhyOffset();
         this.haService = new DefaultHAService();
         this.haService.init(defaultMessageStore);
         this.haService.start();
@@ -242,6 +249,58 @@ public class HAServerTest {
                 return HAServerTest.this.haService.getPush2SlaveMaxOffset().get() == 125L;
             }
         });
+    }
+
+    @Test
+    public void testBootstrapHeartbeatCannotAcknowledgeSkippedData() throws Exception {
+        storeConfig.setMappedFileSizeCommitLog(128);
+        AtomicLong masterOffset = new AtomicLong(128);
+        CommitLog log = mock(CommitLog.class);
+        doAnswer(invocation -> masterOffset.get()).when(log).getMaxOffset();
+        doReturn(log).when(defaultMessageStore).getCommitLog();
+        doAnswer(invocation -> masterOffset.get()).when(defaultMessageStore).getMaxPhyOffset();
+        doAnswer(invocation -> masterOffset.get() == 128L ? null :
+            new SelectMappedBufferResult(128L, ByteBuffer.allocate(4), 4, null))
+            .when(defaultMessageStore).getCommitLogData(128L);
+
+        DefaultMessageStore slave = mockMessageStore();
+        AtomicLong slaveOffset = new AtomicLong();
+        doAnswer(invocation -> slaveOffset.get()).when(slave).getMaxPhyOffset();
+        // Appending an empty heartbeat creates the slave's first mapped file at the advertised offset.
+        doAnswer(invocation -> {
+            slaveOffset.set((long) invocation.getArgument(0) + (int) invocation.getArgument(3));
+            return true;
+        }).when(slave).appendToCommitLog(anyLong(), any(byte[].class), anyInt(), anyInt());
+        setUpOneHAClient(slave);
+        await().atMost(Duration.ofSeconds(5)).until(() -> slaveOffset.get() == 128L);
+        CommitLog.GroupCommitRequest request = new CommitLog.GroupCommitRequest(120, 1000, 2);
+        haService.putRequest(request);
+        assertThat(request.future().get(5, TimeUnit.SECONDS)).isEqualTo(PutMessageStatus.FLUSH_SLAVE_TIMEOUT);
+        assertThat(haService.getPush2SlaveMaxOffset().get()).isZero();
+        assertThat(haService.getConnectionCount().get()).isEqualTo(1);
+
+        masterOffset.set(132L);
+        await().atMost(Duration.ofSeconds(5)).until(() -> haService.getPush2SlaveMaxOffset().get() == 132L);
+    }
+
+    @Test
+    public void testClientCannotAdvanceWithoutTransferredData() throws Exception {
+        // A master heartbeat at 120 would make the client close before reporting 128.
+        storeConfig.setHaSendHeartbeatInterval(60000);
+        DefaultMessageStore slave = mockMessageStore();
+        MessageStoreConfig slaveConfig = new MessageStoreConfig();
+        slaveConfig.setHaSendHeartbeatInterval(10);
+        doReturn(slaveConfig).when(slave).getMessageStoreConfig();
+        AtomicLong slaveOffset = new AtomicLong(120);
+        doAnswer(invocation -> slaveOffset.get()).when(slave).getMaxPhyOffset();
+        setUpOneHAClient(slave);
+        await().atMost(Duration.ofSeconds(5)).until(() -> haService.getPush2SlaveMaxOffset().get() == 120);
+
+        // The mock master has no commit log data to send after the initial report.
+        slaveOffset.set(128);
+        await().atMost(Duration.ofSeconds(5)).until(() -> haService.getConnectionCount().get() == 0);
+        assertThat(haService.getPush2SlaveMaxOffset().get()).isEqualTo(120);
+        assertThat(haService.inSyncReplicasNums(128)).isEqualTo(1);
     }
 
     private void setUpOneHAClient(DefaultMessageStore defaultMessageStore) throws IOException {

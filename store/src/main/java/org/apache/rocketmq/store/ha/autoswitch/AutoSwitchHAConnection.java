@@ -35,6 +35,7 @@ import org.apache.rocketmq.store.config.MessageStoreConfig;
 import org.apache.rocketmq.store.ha.FlowMonitor;
 import org.apache.rocketmq.store.ha.HAConnection;
 import org.apache.rocketmq.store.ha.HAConnectionState;
+import org.apache.rocketmq.store.ha.HAReplicationProgress;
 import org.apache.rocketmq.store.ha.io.AbstractHAReader;
 import org.apache.rocketmq.store.ha.io.HAWriter;
 
@@ -81,7 +82,7 @@ public class AutoSwitchHAConnection implements HAConnection {
 
     private volatile HAConnectionState currentState = HAConnectionState.HANDSHAKE;
     private volatile long slaveRequestOffset = -1;
-    private volatile long slaveAckOffset = -1;
+    private final HAReplicationProgress progress = new HAReplicationProgress(-1);
     /**
      * Whether the slave have already sent a handshake message
      */
@@ -176,7 +177,7 @@ public class AutoSwitchHAConnection implements HAConnection {
 
     @Override
     public long getSlaveAckOffset() {
-        return slaveAckOffset;
+        return progress.getAckOffset();
     }
 
     @Override
@@ -343,14 +344,25 @@ public class AutoSwitchHAConnection implements HAConnection {
                                 long slaveMaxOffset = byteBufferRead.getLong(readPosition + 4);
                                 ReadSocketService.this.processPosition += AutoSwitchHAClient.TRANSFER_HEADER_SIZE;
 
-                                AutoSwitchHAConnection.this.slaveAckOffset = slaveMaxOffset;
+                                if (!progress.acknowledge(slaveMaxOffset, haService.getDefaultMessageStore())) {
+                                    LOGGER.warn("Invalid HA offset {} from {}, previous ACK {}", slaveMaxOffset, clientAddress, getSlaveAckOffset());
+                                    if (slaveId == -1) {
+                                        return false;
+                                    }
+                                    // After the handshake, disconnecting can shrink the SyncStateSet even before the first valid ACK.
+                                    continue;
+                                }
+                                if (slaveMaxOffset != progress.getAckOffset()) {
+                                    // A bootstrap heartbeat only establishes the file position.
+                                    continue;
+                                }
                                 if (slaveRequestOffset < 0) {
                                     slaveRequestOffset = slaveMaxOffset;
                                 }
                                 byteBufferRead.position(readSocketPos);
                                 maybeExpandInSyncStateSet(slaveMaxOffset);
                                 AutoSwitchHAConnection.this.haService.updateConfirmOffsetWhenSlaveAck(AutoSwitchHAConnection.this.slaveId);
-                                AutoSwitchHAConnection.this.haService.notifyTransferSome(AutoSwitchHAConnection.this.slaveAckOffset);
+                                AutoSwitchHAConnection.this.haService.notifyTransferSome(slaveMaxOffset);
                                 break;
                             default:
                                 LOGGER.error("Current state illegal {}", currentState);
@@ -404,7 +416,10 @@ public class AutoSwitchHAConnection implements HAConnection {
 
         @Override
         protected boolean transferData(int maxTransferSize) throws Exception {
+            return progress.writeFrame(nextTransferFromWhere, () -> writeFrame(maxTransferSize));
+        }
 
+        private boolean writeFrame(int maxTransferSize) throws Exception {
             if (null != this.selectMappedBufferResult && maxTransferSize >= 0) {
                 this.selectMappedBufferResult.getByteBuffer().limit(maxTransferSize);
             }
@@ -453,6 +468,7 @@ public class AutoSwitchHAConnection implements HAConnection {
         protected final ByteBuffer byteBufferHeader = ByteBuffer.allocate(TRANSFER_HEADER_SIZE);
         // Store master epochFileCache: (Epoch + startOffset) * 1000
         private final ByteBuffer handShakeBuffer = ByteBuffer.allocate(EPOCH_ENTRY_SIZE * 1000);
+        private long handshakeMaxOffset;
         protected long nextTransferFromWhere = -1;
         protected boolean lastWriteOver = true;
         protected long lastWriteTimestamp = System.currentTimeMillis();
@@ -482,6 +498,7 @@ public class AutoSwitchHAConnection implements HAConnection {
             final List<EpochEntry> epochEntries = AutoSwitchHAConnection.this.epochCache.getAllEntries();
             final int lastEpoch = AutoSwitchHAConnection.this.epochCache.lastEpoch();
             final long maxPhyOffset = AutoSwitchHAConnection.this.haService.getDefaultMessageStore().getMaxPhyOffset();
+            handshakeMaxOffset = maxPhyOffset;
             this.byteBufferHeader.position(0);
             this.byteBufferHeader.limit(HANDSHAKE_HEADER_SIZE);
             // State
@@ -665,7 +682,8 @@ public class AutoSwitchHAConnection implements HAConnection {
                                 }
                             }
 
-                            this.lastWriteOver = handshakeWithSlave();
+                            // The first report is bounded by the log end advertised for epoch reconciliation.
+                            this.lastWriteOver = progress.writeHandshake(handshakeMaxOffset, this::handshakeWithSlave);
                             if (this.lastWriteOver) {
                                 // change flag to {false} to wait for slave notification
                                 isSlaveSendHandshake = false;
@@ -702,6 +720,7 @@ public class AutoSwitchHAConnection implements HAConnection {
                                     waitForRunning(500);
                                     break;
                                 }
+                                progress.startTransfer(this.nextTransferFromWhere);
                                 // Setup initial transferEpoch
                                 EpochEntry epochEntry = AutoSwitchHAConnection.this.epochCache.findEpochEntryByOffset(this.nextTransferFromWhere);
                                 if (epochEntry == null) {

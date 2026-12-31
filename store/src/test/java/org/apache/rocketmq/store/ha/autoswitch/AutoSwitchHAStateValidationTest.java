@@ -45,6 +45,11 @@ public class AutoSwitchHAStateValidationTest {
         assertTrue(processSlaveState(HAConnectionState.HANDSHAKE.ordinal()));
     }
 
+    @Test
+    public void testServerRequiresHandshakeBeforeFirstReport() throws Exception {
+        assertFalse(processSlaveState(HAConnectionState.TRANSFER.ordinal()));
+    }
+
     private boolean processSlaveState(int stateOrdinal) throws Exception {
         AutoSwitchHAService haService = mock(AutoSwitchHAService.class);
         DefaultMessageStore messageStore = mock(DefaultMessageStore.class);
@@ -66,9 +71,13 @@ public class AutoSwitchHAStateValidationTest {
                     AutoSwitchHAConnection.ReadSocketService.HAServerReader reader = readSocketService.new HAServerReader();
                     ByteBuffer frame = ByteBuffer.allocate(AutoSwitchHAClient.HANDSHAKE_HEADER_SIZE);
                     frame.putInt(stateOrdinal);
-                    frame.putShort((short) 0);
-                    frame.putShort((short) 0);
-                    frame.putLong(1L);
+                    if (stateOrdinal == HAConnectionState.TRANSFER.ordinal()) {
+                        frame.putLong(0L);
+                    } else {
+                        frame.putShort((short) 0);
+                        frame.putShort((short) 0);
+                        frame.putLong(1L);
+                    }
 
                     return reader.processReadResult(frame);
                 } finally {
