@@ -597,7 +597,10 @@ public class ReplicasInfoManager {
         final SyncStateInfo syncStateInfo = this.syncStateSetInfoTable.get(brokerName);
         for (Long brokerId : brokerIdSetToClean) {
             brokerReplicaInfo.removeBrokerId(brokerId);
-            syncStateInfo.removeFromSyncState(brokerId);
+        }
+        final Set<Long> newSyncStateSet = syncStateInfo.getSyncStateSet();
+        if (newSyncStateSet.removeAll(brokerIdSetToClean)) {
+            syncStateInfo.updateSyncStateSetInfo(newSyncStateSet);
         }
         // A removed broker must not stay as master; bump the master epoch so that it is fenced.
         if (syncStateInfo.isMasterExist() && brokerIdSetToClean.contains(syncStateInfo.getMasterBrokerId())) {

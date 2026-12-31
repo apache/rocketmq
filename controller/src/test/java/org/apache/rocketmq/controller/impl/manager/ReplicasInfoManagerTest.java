@@ -470,11 +470,104 @@ public class ReplicasInfoManagerTest {
 
     }
 
+    private SyncStateSet getCurrentSyncStateSet() {
+        final ControllerResult<GetReplicaInfoResponseHeader> result = this.replicasInfoManager.getReplicaInfo(
+            new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME));
+        assertEquals(ResponseCode.SUCCESS, result.getResponseCode());
+        return RemotingSerializable.decode(result.getBody(), SyncStateSet.class);
+    }
+
+    private void cleanBrokerIds(String brokerIds) {
+        CleanControllerBrokerDataRequestHeader header = new CleanControllerBrokerDataRequestHeader(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, brokerIds);
+        ControllerResult<Void> result = this.replicasInfoManager.cleanBrokerData(header, (cluster, brokerName, brokerId) -> false);
+        assertEquals(ResponseCode.SUCCESS, result.getResponseCode());
+        apply(result.getEvents());
+    }
+
+    @Test
+    public void testCleanInSyncReplicaAdvancesSyncStateSetEpoch() {
+        mockMetaData();
+        final SyncStateSet before = getCurrentSyncStateSet();
+        final int masterEpoch = getMasterEpoch();
+
+        cleanBrokerIds("2");
+
+        final SyncStateSet after = getCurrentSyncStateSet();
+        assertEquals(new HashSet<>(Arrays.asList(1L, 3L)), after.getSyncStateSet());
+        assertEquals(before.getSyncStateSetEpoch() + 1, after.getSyncStateSetEpoch());
+        assertEquals(masterEpoch, getMasterEpoch());
+        assertEquals(1L, getReplicasInfo(DEFAULT_BROKER_NAME).getMasterBrokerId().longValue());
+
+        cleanBrokerIds("2;999");
+        assertEquals(after.getSyncStateSet(), getCurrentSyncStateSet().getSyncStateSet());
+        assertEquals(after.getSyncStateSetEpoch(), getCurrentSyncStateSet().getSyncStateSetEpoch());
+    }
+
+    @Test
+    public void testCleanMultipleInSyncReplicasAdvancesEpochOnce() {
+        mockMetaData();
+        final SyncStateSet before = getCurrentSyncStateSet();
+        final int masterEpoch = getMasterEpoch();
+
+        cleanBrokerIds("2;3;999");
+
+        final SyncStateSet after = getCurrentSyncStateSet();
+        assertEquals(new HashSet<>(Arrays.asList(1L)), after.getSyncStateSet());
+        assertEquals(before.getSyncStateSetEpoch() + 1, after.getSyncStateSetEpoch());
+        assertEquals(masterEpoch, getMasterEpoch());
+        assertEquals(1, getReplicasInfo(DEFAULT_BROKER_NAME).getInSyncReplicas().size());
+        assertTrue(getReplicasInfo(DEFAULT_BROKER_NAME).getNotInSyncReplicas().isEmpty());
+    }
+
+    @Test
+    public void testCleanOutOfSyncReplicaDoesNotAdvanceEpoch() {
+        registerNewBroker(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, DEFAULT_IP[0], 1L, null);
+        registerNewBroker(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, DEFAULT_IP[1], 2L, null);
+        brokerElectMaster(DEFAULT_CLUSTER_NAME, 1L, DEFAULT_BROKER_NAME, DEFAULT_IP[0], true, true);
+        final SyncStateSet before = getCurrentSyncStateSet();
+        final int masterEpoch = getMasterEpoch();
+        assertEquals(1, getReplicasInfo(DEFAULT_BROKER_NAME).getNotInSyncReplicas().size());
+
+        cleanBrokerIds("2;999");
+
+        final SyncStateSet after = getCurrentSyncStateSet();
+        assertEquals(before.getSyncStateSet(), after.getSyncStateSet());
+        assertEquals(before.getSyncStateSetEpoch(), after.getSyncStateSetEpoch());
+        assertEquals(masterEpoch, getMasterEpoch());
+        assertTrue(getReplicasInfo(DEFAULT_BROKER_NAME).getNotInSyncReplicas().isEmpty());
+    }
+
+    @Test
+    public void testCleanAllReplicasByIdPreservesAdvancedSyncStateSetEpoch() throws Throwable {
+        mockMetaData();
+        final SyncStateSet before = getCurrentSyncStateSet();
+        final int masterEpoch = getMasterEpoch();
+
+        cleanBrokerIds("1;2;3");
+        assertEquals(ResponseCode.CONTROLLER_BROKER_METADATA_NOT_EXIST, this.replicasInfoManager.getReplicaInfo(
+            new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME)).getResponseCode());
+
+        final ReplicasInfoManager restored = new ReplicasInfoManager(config);
+        restored.deserializeFrom(this.replicasInfoManager.serialize());
+        this.replicasInfoManager = restored;
+        registerNewBroker(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, DEFAULT_IP[0], 4L, null);
+        final ControllerResult<ElectMasterResponseHeader> elected = this.replicasInfoManager.electMaster(
+            ElectMasterRequestHeader.ofBrokerTrigger(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, 4L),
+            new DefaultElectPolicy((cluster, brokerName, brokerId) -> true, null));
+        assertEquals(ResponseCode.SUCCESS, elected.getResponseCode());
+        apply(elected.getEvents());
+        assertEquals(masterEpoch + 2, elected.getResponse().getMasterEpoch().intValue());
+        assertEquals(before.getSyncStateSetEpoch() + 2, elected.getResponse().getSyncStateSetEpoch().intValue());
+        assertEquals(new HashSet<>(Arrays.asList(4L)), getCurrentSyncStateSet().getSyncStateSet());
+        assertEquals(elected.getResponse().getSyncStateSetEpoch().intValue(), getCurrentSyncStateSet().getSyncStateSetEpoch());
+    }
+
     @Test
     public void testCleanMasterBrokerIdShouldClearMaster() {
         mockMetaData();
         final GetReplicaInfoResponseHeader before = this.replicasInfoManager.getReplicaInfo(new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME)).getResponse();
         assertEquals(1L, before.getMasterBrokerId().longValue());
+        final int syncStateSetEpoch = getCurrentSyncStateSet().getSyncStateSetEpoch();
 
         // the master (brokerId 1) is not alive any more, the operator removes it from the broker-set
         CleanControllerBrokerDataRequestHeader header = new CleanControllerBrokerDataRequestHeader(DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, "1");
@@ -485,6 +578,7 @@ public class ReplicasInfoManagerTest {
         final ControllerResult<GetReplicaInfoResponseHeader> after = this.replicasInfoManager.getReplicaInfo(new GetReplicaInfoRequestHeader(DEFAULT_BROKER_NAME));
         final SyncStateSet syncStateSet = RemotingSerializable.decode(after.getBody(), SyncStateSet.class);
         assertFalse(syncStateSet.getSyncStateSet().contains(1L));
+        assertEquals(syncStateSetEpoch + 1, syncStateSet.getSyncStateSetEpoch());
         // the removed broker must not stay as master, and the master epoch must move forward to fence it
         assertNull(after.getResponse().getMasterBrokerId());
         assertNull(after.getResponse().getMasterAddress());
@@ -505,6 +599,7 @@ public class ReplicasInfoManagerTest {
         apply(this.replicasInfoManager.electMaster(ElectMasterRequestHeader.ofControllerTrigger(DEFAULT_BROKER_NAME),
             new DefaultElectPolicy((cluster, brokerName, brokerId) -> false, null)).getEvents());
         assertEquals(2, getMasterEpoch());
+        final int syncStateSetEpoch = getCurrentSyncStateSet().getSyncStateSetEpoch();
 
         // the operator cleans the whole broker-set
         ControllerResult<Void> clean = this.replicasInfoManager.cleanBrokerData(
@@ -527,6 +622,7 @@ public class ReplicasInfoManagerTest {
         assertEquals(2L, elected.getResponse().getMasterBrokerId().longValue());
         assertEquals(3, elected.getResponse().getMasterEpoch().intValue());
         assertEquals(3, getMasterEpoch());
+        assertEquals(syncStateSetEpoch + 1, elected.getResponse().getSyncStateSetEpoch().intValue());
 
         // X comes back and can neither take over brokerId 1 nor stay master: epoch 3 fences its epoch 1
         ControllerResult<RegisterBrokerToControllerResponseHeader> registerX = this.replicasInfoManager.registerBroker(
