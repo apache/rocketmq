@@ -22,9 +22,11 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.store.MessageStore;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
 import org.junit.Assert;
@@ -32,12 +34,14 @@ import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.rocksdb.BlockBasedTableConfig;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.ColumnFamilyOptions;
 import org.rocksdb.CompactionOptionsUniversal;
 import org.rocksdb.CompressionType;
 import org.rocksdb.DBOptions;
+import org.rocksdb.IndexType;
 import org.rocksdb.ReadOptions;
 import org.rocksdb.RocksDB;
 import org.rocksdb.WriteBatch;
@@ -62,6 +66,59 @@ public class RocksDBOptionsFactoryTest {
         Assert.assertEquals(CompressionType.ZSTD_COMPRESSION,
             CompressionType.getCompressionType(config.getBottomMostCompressionTypeForConsumeQueueStore()));
         Assert.assertEquals(CompressionType.LZ4_COMPRESSION, CompressionType.getCompressionType("lz4"));
+    }
+
+    @Test
+    public void testConsumeQueueSubcompactionsLeaveSharedDefaultsUnchanged() {
+        MessageStoreConfig config = new MessageStoreConfig();
+        try (DBOptions defaults = RocksDBOptionsFactory.createCQDBOptions(config)) {
+            Assert.assertEquals(8, defaults.maxSubcompactions());
+        }
+        config.setRocksdbCQMaxSubcompactions(4);
+        config.setRocksdbCQMaxSubcompactions(0);
+        config.setRocksdbCQMaxSubcompactions(9);
+        try (DBOptions cq = RocksDBOptionsFactory.createCQDBOptions(config);
+            DBOptions shared = RocksDBOptionsFactory.createDBOptions()) {
+            Assert.assertEquals(4, cq.maxSubcompactions());
+            Assert.assertEquals(8, shared.maxSubcompactions());
+            Assert.assertEquals(shared.maxBackgroundJobs(), cq.maxBackgroundJobs());
+        }
+    }
+
+    @Test
+    public void testConsumeQueueCompactionTriggerAndPartitionFilters() {
+        MessageStoreConfig config = new MessageStoreConfig();
+        MessageStore store = mock(MessageStore.class);
+        when(store.getMessageStoreConfig()).thenReturn(config);
+        assertCQOptions(store, 2, false);
+
+        Properties props = new Properties();
+        props.setProperty("rocksdbCQLevel0FileNumCompactionTrigger", "3");
+        MixAll.properties2Object(props, config);
+        assertCQOptions(store, 3, false);
+
+        props.setProperty("rocksdbCQPartitionFilters", "true");
+        MixAll.properties2Object(props, config);
+        assertCQOptions(store, 3, true);
+
+        for (int invalid : new int[] {-1, 0, 1, 8, 10}) {
+            props.setProperty("rocksdbCQLevel0FileNumCompactionTrigger", String.valueOf(invalid));
+            MixAll.properties2Object(props, config);
+            assertCQOptions(store, 3, true);
+        }
+    }
+
+    private void assertCQOptions(MessageStore store, int trigger, boolean partitioned) {
+        try (ColumnFamilyOptions options = RocksDBOptionsFactory.createCQCFOptions(store);
+            CompactionOptionsUniversal universal = options.compactionOptionsUniversal()) {
+            Assert.assertEquals(trigger, options.level0FileNumCompactionTrigger());
+            Assert.assertEquals(8, options.level0SlowdownWritesTrigger());
+            Assert.assertEquals(10, options.level0StopWritesTrigger());
+            Assert.assertEquals(25, universal.maxSizeAmplificationPercent());
+            BlockBasedTableConfig table = (BlockBasedTableConfig) options.tableFormatConfig();
+            Assert.assertEquals(partitioned, table.partitionFilters());
+            Assert.assertEquals(partitioned ? IndexType.kTwoLevelIndexSearch : IndexType.kBinarySearch, table.indexType());
+        }
     }
 
     @Test

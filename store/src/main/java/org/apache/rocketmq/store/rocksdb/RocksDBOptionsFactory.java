@@ -42,10 +42,17 @@ import org.rocksdb.util.SizeUnit;
 
 public class RocksDBOptionsFactory {
 
+    static DBOptions createCQDBOptions(MessageStoreConfig config) {
+        return createDBOptions().setMaxSubcompactions(config.getRocksdbCQMaxSubcompactions());
+    }
+
     public static ColumnFamilyOptions createCQCFOptions(final MessageStore messageStore) {
+        MessageStoreConfig messageStoreConfig = messageStore.getMessageStoreConfig();
+        boolean partitionFilters = messageStoreConfig.isRocksdbCQPartitionFilters();
         BlockBasedTableConfig blockBasedTableConfig = new BlockBasedTableConfig().
                 setFormatVersion(5).
-                setIndexType(IndexType.kBinarySearch).
+                setIndexType(partitionFilters ? IndexType.kTwoLevelIndexSearch : IndexType.kBinarySearch).
+                setPartitionFilters(partitionFilters).
                 setDataBlockIndexType(DataBlockIndexType.kDataBlockBinaryAndHash).
                 setDataBlockHashTableUtilRatio(0.75).
                 setBlockSize(32 * SizeUnit.KB).
@@ -58,7 +65,6 @@ public class RocksDBOptionsFactory {
                 setBlockCache(new LRUCache(1024 * SizeUnit.MB, 8, false)).
                 setWholeKeyFiltering(true);
 
-        MessageStoreConfig messageStoreConfig = messageStore.getMessageStoreConfig();
         ColumnFamilyOptions columnFamilyOptions = new ColumnFamilyOptions();
         CompactionOptionsUniversal compactionOption = new CompactionOptionsUniversal().
                 setSizeRatio(100).
@@ -86,7 +92,7 @@ public class RocksDBOptionsFactory {
                 setMaxCompactionBytes(100 * SizeUnit.GB).
                 setSoftPendingCompactionBytesLimit(100 * SizeUnit.GB).
                 setHardPendingCompactionBytesLimit(256 * SizeUnit.GB).
-                setLevel0FileNumCompactionTrigger(2).
+                setLevel0FileNumCompactionTrigger(messageStoreConfig.getRocksdbCQLevel0FileNumCompactionTrigger()).
                 setLevel0SlowdownWritesTrigger(8).
                 setLevel0StopWritesTrigger(10).
                 setTargetFileSizeBase(256 * SizeUnit.MB).

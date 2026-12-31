@@ -51,7 +51,7 @@ public class ConsumeQueueRocksDBStorage extends AbstractRocksDBStorage {
     }
 
     protected void initOptions() {
-        this.options = RocksDBOptionsFactory.createDBOptions();
+        this.options = RocksDBOptionsFactory.createCQDBOptions(messageStore.getMessageStoreConfig());
         super.initOptions();
     }
 
