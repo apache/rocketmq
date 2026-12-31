@@ -146,7 +146,8 @@ public abstract class AbstractSendMessageProcessor implements NettyRequestProces
             response.setRemark("look message by offset failed, " + requestHeader.getOffset());
             return response;
         }
-        if (!matchesSendBackMessage(group, originTopic, msgExt)) {
+        if (currentBroker.getBrokerConfig().isEnableSendBackMessageOwnershipCheck()
+            && !matchesSendBackMessage(group, originTopic, msgExt)) {
             response.setCode(ResponseCode.NO_PERMISSION);
             response.setRemark("message does not match the origin topic and consumer group");
             return response;

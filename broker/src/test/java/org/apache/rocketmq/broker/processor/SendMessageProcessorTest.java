@@ -324,6 +324,24 @@ public class SendMessageProcessorTest {
     }
 
     @Test
+    public void testSendBackMessageOwnershipCheckCanBeEnabledAtRuntime() throws Exception {
+        String retry = MixAll.getRetryTopic(group);
+        assertThat(brokerConfig.isEnableSendBackMessageOwnershipCheck()).isTrue();
+        assertThat(sendBack(retry, -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+
+        brokerConfig.setEnableSendBackMessageOwnershipCheck(false);
+        assertThat(sendBack(null, -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+        verifyNoSendBackWrite();
+        allowSendBackWrite();
+        assertThat(sendBack(retry, -1)).isEqualTo(ResponseCode.SUCCESS);
+
+        brokerConfig.setEnableSendBackMessageOwnershipCheck(true);
+        assertThat(sendBack(retry, -1)).isEqualTo(ResponseCode.NO_PERMISSION);
+        assertThat(sendBack(topic, -1)).isEqualTo(ResponseCode.SUCCESS);
+        verify(messageStore, times(2)).putMessage(any(MessageExtBrokerInner.class));
+    }
+
+    @Test
     public void testSendBackRejectsInvalidOriginBeforeLookup() throws Exception {
         String retry = MixAll.getRetryTopic(group);
         for (String origin : new String[] {null, " ", TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC, "rmq_sys_test",
