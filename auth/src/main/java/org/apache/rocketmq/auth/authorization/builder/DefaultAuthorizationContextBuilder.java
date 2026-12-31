@@ -266,9 +266,35 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     result.add(DefaultAuthorizationContext.of(subject, viewResource, Action.GET, sourceIp));
                     break;
                 case RequestCode.CONSUME_MESSAGE_DIRECTLY:
-                    addDirectConsumeContexts(result, subject, sourceIp,
-                        requireResource(fields.get(CONSUMER_GROUP), "consumer group"),
-                        requireResource(fields.get(TOPIC), "topic"));
+                    String directGroup = requireResource(fields.get(CONSUMER_GROUP), "consumer group");
+                    String directTopic = requireResource(fields.get(TOPIC), "topic");
+                    group = Resource.ofGroup(directGroup);
+                    result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
+                    if (NamespaceUtil.isRetryTopic(directTopic)) {
+                        String retryGroup = KeyBuilder.parseGroup(directTopic);
+                        String normalTopic = null;
+                        if (KeyBuilder.isPopRetryTopicV2(directTopic)) {
+                            normalTopic = KeyBuilder.parseNormalTopic(directTopic);
+                            if (!directTopic.equals(KeyBuilder.buildPopRetryTopicV2(normalTopic, retryGroup))) {
+                                throw new AuthorizationException("invalid POP retry topic.");
+                            }
+                        } else if (directTopic.startsWith(KeyBuilder.buildPopRetryTopicV1("", directGroup))) {
+                            retryGroup = directGroup;
+                            normalTopic = KeyBuilder.parseNormalTopic(directTopic, directGroup);
+                        }
+                        validateRetryPart(retryGroup);
+                        Resource retryResource = Resource.ofGroup(retryGroup);
+                        if (!group.equals(retryResource)) {
+                            result.add(DefaultAuthorizationContext.of(subject, retryResource, Action.SUB, sourceIp));
+                        }
+                        if (normalTopic == null) {
+                            break;
+                        }
+                        validateRetryPart(normalTopic);
+                        directTopic = normalTopic;
+                    }
+                    topic = Resource.ofTopic(directTopic);
+                    result.add(DefaultAuthorizationContext.of(subject, topic, Action.SUB, sourceIp));
                     break;
                 case RequestCode.CLONE_GROUP_OFFSET:
                     String srcGroup = requireResource(fields.get(SRC_GROUP), "source group");
@@ -666,35 +692,6 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
             throw new AuthorizationException(resourceName + " is null.");
         }
         return resource;
-    }
-
-    private static void addDirectConsumeContexts(List<DefaultAuthorizationContext> contexts, Subject subject,
-        String sourceIp, String group, String topic) {
-        Set<String> resources = new LinkedHashSet<>();
-        addUniqueContext(contexts, resources, subject, Resource.ofGroup(group), Action.SUB, sourceIp);
-        if (!NamespaceUtil.isRetryTopic(topic)) {
-            addUniqueContext(contexts, resources, subject, Resource.ofTopic(topic), Action.SUB, sourceIp);
-            return;
-        }
-
-        String retryGroup = KeyBuilder.parseGroup(topic);
-        String normalTopic = null;
-        if (KeyBuilder.isPopRetryTopicV2(topic)) {
-            normalTopic = KeyBuilder.parseNormalTopic(topic);
-            if (!topic.equals(KeyBuilder.buildPopRetryTopicV2(normalTopic, retryGroup))) {
-                throw new AuthorizationException("invalid POP retry topic.");
-            }
-        } else if (topic.startsWith(KeyBuilder.buildPopRetryTopicV1("", group))) {
-            // Both group and topic can contain underscores. Only split V1 at the full request group.
-            retryGroup = group;
-            normalTopic = KeyBuilder.parseNormalTopic(topic, group);
-        }
-        validateRetryPart(retryGroup);
-        addUniqueContext(contexts, resources, subject, Resource.ofGroup(retryGroup), Action.SUB, sourceIp);
-        if (normalTopic != null) {
-            validateRetryPart(normalTopic);
-            addUniqueContext(contexts, resources, subject, Resource.ofTopic(normalTopic), Action.SUB, sourceIp);
-        }
     }
 
     private static void validateCloneRetryTopic(String topic, String srcGroup) {
