@@ -24,6 +24,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -60,6 +61,7 @@ public abstract class RebalanceImpl {
     protected AllocateMessageQueueStrategy allocateMessageQueueStrategy;
     protected MQClientInstance mQClientFactory;
     private static final int QUERY_ASSIGNMENT_TIMEOUT = 3000;
+    private static final long INITIAL_LOCK_RENEW_THRESHOLD_MILLIS = ProcessQueue.REBALANCE_LOCK_MAX_LIVE_TIME / 6;
 
     public RebalanceImpl(String consumerGroup, MessageModel messageModel,
         AllocateMessageQueueStrategy allocateMessageQueueStrategy,
@@ -153,35 +155,159 @@ public abstract class RebalanceImpl {
         return 1000;
     }
 
-    public boolean lock(final MessageQueue mq) {
-        FindBrokerResult findBrokerResult = this.mQClientFactory.findBrokerAddressInSubscribe(this.mQClientFactory.getBrokerNameFromMessageQueue(mq), MixAll.MASTER_ID, true);
-        if (findBrokerResult != null) {
-            LockBatchRequestBody requestBody = new LockBatchRequestBody();
-            requestBody.setConsumerGroup(this.consumerGroup);
-            requestBody.setClientId(this.mQClientFactory.getClientId());
-            requestBody.getMqSet().add(mq);
+    /**
+     * Visible for testing.
+     */
+    long now() {
+        return System.currentTimeMillis();
+    }
 
-            try {
-                Set<MessageQueue> lockedMq =
-                    this.mQClientFactory.getMQClientAPIImpl().lockBatchMQ(
-                        findBrokerResult.getBrokerAddr(), requestBody, getLockRpcTimeoutMillis());
-                for (MessageQueue mmqq : lockedMq) {
-                    ProcessQueue processQueue = this.processQueueTable.get(mmqq);
-                    if (processQueue != null) {
-                        processQueue.setLocked(true);
-                        processQueue.setLastLockTimestamp(System.currentTimeMillis());
-                    }
-                }
+    private String findMasterAddr(String brokerName) {
+        FindBrokerResult master = mQClientFactory.findBrokerAddressInSubscribe(brokerName, MixAll.MASTER_ID, true);
+        return master == null ? null : master.getBrokerAddr();
+    }
 
-                boolean lockOK = lockedMq.contains(mq);
-                log.info("message queue lock {}, {} {}", lockOK ? "OK" : "Failed", this.consumerGroup, mq);
-                return lockOK;
-            } catch (Exception e) {
-                log.error("lockBatchMQ exception, " + mq, e);
-            }
+    private Set<MessageQueue> lockBatch(String brokerName, String masterAddr, Set<MessageQueue> mqs) {
+        if (masterAddr == null) {
+            return Collections.emptySet();
         }
 
-        return false;
+        LockBatchRequestBody request = new LockBatchRequestBody();
+        request.setConsumerGroup(consumerGroup);
+        request.setClientId(mQClientFactory.getClientId());
+        request.setMqSet(mqs);
+        try {
+            Set<MessageQueue> locked = mQClientFactory.getMQClientAPIImpl().lockBatchMQ(
+                masterAddr, request, getLockRpcTimeoutMillis());
+            return locked == null ? Collections.emptySet() : locked;
+        } catch (Exception e) {
+            log.error("lockBatchMQ exception, group={}, broker={}, mqs={}", consumerGroup, brokerName, mqs, e);
+            return Collections.emptySet();
+        }
+    }
+
+    public boolean lock(final MessageQueue mq) {
+        String brokerName = mQClientFactory.getBrokerNameFromMessageQueue(mq);
+        boolean locked = lockBatch(brokerName, findMasterAddr(brokerName), Collections.singleton(mq)).contains(mq);
+        if (locked) {
+            ProcessQueue pq = processQueueTable.get(mq);
+            if (pq != null) {
+                pq.setLocked(true);
+                pq.setLastLockTimestamp(System.currentTimeMillis());
+            }
+        }
+        log.info("message queue lock {}, {} {}", locked ? "OK" : "Failed", consumerGroup, mq);
+        return locked;
+    }
+
+    /**
+     * Locks the new queues of one rebalance round, one batch per broker. A broker is only locked once its first queue
+     * is about to be initialized, so that slow or failing brokers do not age the locks granted by the others.
+     */
+    private class InitialQueueLocks {
+        private final List<MessageQueue> queues = new ArrayList<>();
+        private final Set<MessageQueue> remaining = new HashSet<>();
+        private final Map<MessageQueue, LockAttempt> attempts = new HashMap<>();
+
+        InitialQueueLocks(Set<MessageQueue> assigned) {
+            Map<String, List<MessageQueue>> queuesByBroker = new HashMap<>();
+            List<MessageQueue> registered = new ArrayList<>();
+            for (MessageQueue mq : assigned) {
+                if (processQueueTable.containsKey(mq)) {
+                    registered.add(mq);
+                } else {
+                    String brokerName = mQClientFactory.getBrokerNameFromMessageQueue(mq);
+                    queuesByBroker.computeIfAbsent(brokerName, key -> new ArrayList<>()).add(mq);
+                    remaining.add(mq);
+                }
+            }
+            queuesByBroker.values().forEach(queues::addAll);
+            queues.addAll(registered);
+        }
+
+        /**
+         * @return all assigned queues, with the new ones grouped by broker
+         */
+        List<MessageQueue> getQueues() {
+            return queues;
+        }
+
+        /**
+         * Make sure the master currently serving the queue has recently granted its lock. The master is identified by
+         * its address, because a failover keeps the broker name but not the locks.
+         *
+         * @return a process queue carrying the time of the grant, or null if the queue is not locked
+         */
+        ProcessQueue acquire(MessageQueue mq) {
+            String brokerName = mQClientFactory.getBrokerNameFromMessageQueue(mq);
+            String masterAddr = findMasterAddr(brokerName);
+            LockAttempt attempt = attempts.get(mq);
+            if (attempt == null || !Objects.equals(attempt.masterAddr, masterAddr) || needRenew(attempt)) {
+                attempt = lockRemaining(brokerName, masterAddr, mq);
+            }
+            remaining.remove(mq);
+            if (!attempt.granted) {
+                return null;
+            }
+            ProcessQueue pq = createProcessQueue();
+            pq.setLastLockTimestamp(attempt.timestamp);
+            pq.setInitTimestamp(now());
+            return pq;
+        }
+
+        /**
+         * Lock the queue again if its lock expired before the offset was read. That offset may be outdated by then, so
+         * drop it from the offset store before it can be persisted. It is read again before the first pull.
+         *
+         * @return whether the queue is locked
+         */
+        boolean renewIfExpired(MessageQueue mq, ProcessQueue pq) {
+            if (now() - pq.getLastLockTimestamp() <= ProcessQueue.REBALANCE_LOCK_MAX_LIVE_TIME) {
+                return true;
+            }
+            String brokerName = mQClientFactory.getBrokerNameFromMessageQueue(mq);
+            LockAttempt attempt = lockRemaining(brokerName, findMasterAddr(brokerName), mq);
+            pq.setLastLockTimestamp(attempt.timestamp);
+            removeDirtyOffset(mq);
+            return attempt.granted;
+        }
+
+        /**
+         * {@link #lockAll()} does not renew queues until they are registered, so renew a lock that has aged while other
+         * queues were initialized. A rejected queue is left to the next rebalance round.
+         */
+        private boolean needRenew(LockAttempt attempt) {
+            return attempt.granted && now() - attempt.timestamp > INITIAL_LOCK_RENEW_THRESHOLD_MILLIS;
+        }
+
+        private LockAttempt lockRemaining(String brokerName, String masterAddr, MessageQueue current) {
+            Set<MessageQueue> batch = new HashSet<>();
+            batch.add(current);
+            for (MessageQueue mq : remaining) {
+                if (Objects.equals(brokerName, mQClientFactory.getBrokerNameFromMessageQueue(mq))) {
+                    batch.add(mq);
+                }
+            }
+            // Taken before the request, so that the lifetime of the lock is never overestimated.
+            long timestamp = now();
+            Set<MessageQueue> granted = lockBatch(brokerName, masterAddr, batch);
+            for (MessageQueue mq : batch) {
+                attempts.put(mq, new LockAttempt(masterAddr, timestamp, granted.contains(mq)));
+            }
+            return attempts.get(current);
+        }
+    }
+
+    private static class LockAttempt {
+        private final String masterAddr;
+        private final long timestamp;
+        private final boolean granted;
+
+        LockAttempt(String masterAddr, long timestamp, boolean granted) {
+            this.masterAddr = masterAddr;
+            this.timestamp = timestamp;
+            this.granted = granted;
+        }
     }
 
     public void lockAll() {
@@ -467,20 +593,26 @@ public abstract class RebalanceImpl {
         }
 
         // add new message queue
+        InitialQueueLocks initialLocks = needLockMq ? new InitialQueueLocks(mqSet) : null;
         boolean allMQLocked = true;
         List<PullRequest> pullRequestList = new ArrayList<>();
-        for (MessageQueue mq : mqSet) {
+        for (MessageQueue mq : needLockMq ? initialLocks.getQueues() : mqSet) {
             if (!this.processQueueTable.containsKey(mq)) {
-                if (needLockMq && !this.lock(mq)) {
+                ProcessQueue pq = needLockMq ? initialLocks.acquire(mq) : createProcessQueue();
+                if (pq == null) {
                     log.warn("doRebalance, {}, add a new mq failed, {}, because lock failed", consumerGroup, mq);
                     allMQLocked = false;
                     continue;
                 }
 
                 this.removeDirtyOffset(mq);
-                ProcessQueue pq = createProcessQueue();
                 pq.setLocked(true);
                 long nextOffset = this.computePullFromWhere(mq);
+                if (needLockMq && nextOffset >= 0 && !initialLocks.renewIfExpired(mq, pq)) {
+                    log.warn("doRebalance, {}, add a new mq failed, {}, because lock expired", consumerGroup, mq);
+                    allMQLocked = false;
+                    continue;
+                }
                 if (nextOffset >= 0) {
                     ProcessQueue pre = this.processQueueTable.putIfAbsent(mq, pq);
                     if (pre != null) {
