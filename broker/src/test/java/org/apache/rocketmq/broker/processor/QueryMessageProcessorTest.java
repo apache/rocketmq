@@ -247,7 +247,7 @@ public class QueryMessageProcessorTest {
         return messageResult(topic, realTopic, null);
     }
 
-    static SelectMappedBufferResult messageResult(String topic, String realTopic, String multiDispatch)
+    private SelectMappedBufferResult messageResult(String topic, String realTopic, String multiDispatch)
         throws Exception {
         MessageExt message = new MessageExt();
         message.setBody("body".getBytes(StandardCharsets.UTF_8));

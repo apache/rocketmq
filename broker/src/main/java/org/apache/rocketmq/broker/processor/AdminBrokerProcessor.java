@@ -105,6 +105,7 @@ import org.apache.rocketmq.common.stats.StatsItem;
 import org.apache.rocketmq.common.stats.StatsSnapshot;
 import org.apache.rocketmq.common.topic.TopicValidator;
 import org.apache.rocketmq.common.utils.ExceptionUtils;
+import org.apache.rocketmq.common.utils.MessageUtils;
 import org.apache.rocketmq.filter.util.BitsArray;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
@@ -2651,7 +2652,7 @@ public class AdminBrokerProcessor implements NettyRequestProcessor {
                 if (message == null) {
                     return RemotingCommand.createResponseCommand(ResponseCode.SYSTEM_ERROR, "Failed to decode message");
                 }
-                if (!QueryMessageProcessor.matchesRequestTopic(requestHeader.getTopic(), message)) {
+                if (!MessageUtils.matchesRequestTopic(requestHeader.getTopic(), message)) {
                     return RemotingCommand.createResponseCommand(ResponseCode.NO_PERMISSION,
                         "The topic does not match the message");
                 }

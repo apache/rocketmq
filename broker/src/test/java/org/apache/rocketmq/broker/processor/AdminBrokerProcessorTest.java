@@ -2276,11 +2276,15 @@ public class AdminBrokerProcessorTest {
 
     private SelectMappedBufferResult createSelectMappedBufferResult(String realTopic) throws Exception {
         MessageExt message = createDefaultMessageExt();
-        message.setBody("body".getBytes(StandardCharsets.UTF_8));
         message.setTopic(TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC);
+        MessageAccessor.putProperty(message, MessageConst.PROPERTY_REAL_TOPIC, realTopic);
+        return createSelectMappedBufferResult(message);
+    }
+
+    private SelectMappedBufferResult createSelectMappedBufferResult(MessageExt message) throws Exception {
+        message.setBody("body".getBytes(StandardCharsets.UTF_8));
         message.setBornHost(new InetSocketAddress("127.0.0.1", 10911));
         message.setStoreHost(new InetSocketAddress("127.0.0.1", 10911));
-        MessageAccessor.putProperty(message, MessageConst.PROPERTY_REAL_TOPIC, realTopic);
         ByteBuffer buffer = ByteBuffer.wrap(MessageDecoder.encode(message, false));
         return new SelectMappedBufferResult(0, buffer, buffer.remaining(), null);
     }
@@ -2424,11 +2428,18 @@ public class AdminBrokerProcessorTest {
 
     private void assertDirectConsume(String requestedTopic, String storedTopic, String realTopic, String dispatch,
         int expectedCode) throws Exception {
+        MessageExt message = new MessageExt();
+        message.setTopic(storedTopic);
+        if (realTopic != null) {
+            MessageAccessor.putProperty(message, MessageConst.PROPERTY_REAL_TOPIC, realTopic);
+        }
+        if (dispatch != null) {
+            MessageAccessor.putProperty(message, MessageConst.PROPERTY_INNER_MULTI_DISPATCH, dispatch);
+        }
         for (String host : Arrays.asList("127.0.0.1", "::1")) {
             String id = MessageDecoder.createMessageId(new InetSocketAddress(host, 10911), 42L);
             RemotingCommand request = directConsumeRequest(requestedTopic, id);
-            SelectMappedBufferResult result = spy(
-                QueryMessageProcessorTest.messageResult(storedTopic, realTopic, dispatch));
+            SelectMappedBufferResult result = spy(createSelectMappedBufferResult(message));
             when(messageStore.selectOneMessageByOffset(42L)).thenReturn(result);
             RemotingCommand response = adminBrokerProcessor.processRequest(handlerContext, request);
             assertEquals(expectedCode, response.getCode());

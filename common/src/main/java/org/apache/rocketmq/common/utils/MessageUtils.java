@@ -17,18 +17,52 @@
 package org.apache.rocketmq.common.utils;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 
 import com.google.common.hash.Hashing;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.message.MessageConst;
 import org.apache.rocketmq.common.message.MessageExt;
+import org.apache.rocketmq.common.topic.TopicValidator;
 
 import static org.apache.rocketmq.common.message.MessageDecoder.NAME_VALUE_SEPARATOR;
 import static org.apache.rocketmq.common.message.MessageDecoder.PROPERTY_SEPARATOR;
 
 public class MessageUtils {
+    private static final Set<String> REAL_TOPIC_STORAGE_TOPICS = new HashSet<>(Arrays.asList(
+        TopicValidator.RMQ_SYS_SCHEDULE_TOPIC,
+        TopicValidator.RMQ_SYS_WHEEL_TIMER_TOPIC,
+        TopicValidator.RMQ_SYS_TRANS_HALF_TOPIC,
+        TopicValidator.RMQ_SYS_ROCKSDB_TRANS_HALF_TOPIC,
+        TopicValidator.RMQ_SYS_TRANS_CHECK_MAX_TIME_TOPIC));
+
+    public static boolean matchesRequestTopic(String requestTopic, MessageExt message) {
+        String logicalTopic = message.getTopic();
+        if (REAL_TOPIC_STORAGE_TOPICS.contains(logicalTopic)) {
+            logicalTopic = message.getProperty(MessageConst.PROPERTY_REAL_TOPIC);
+        }
+        if (Objects.equals(requestTopic, logicalTopic)) {
+            return true;
+        }
+        if (MixAll.isLmq(requestTopic)
+            && StringUtils.isNotBlank(logicalTopic)
+            && MixAll.topicAllowsLMQ(logicalTopic)) {
+            String multiDispatch = message.getProperty(MessageConst.PROPERTY_INNER_MULTI_DISPATCH);
+            if (StringUtils.isNotBlank(multiDispatch)) {
+                for (String dispatchTopic : StringUtils.split(multiDispatch, MixAll.LMQ_DISPATCH_SEPARATOR)) {
+                    if (Objects.equals(requestTopic, dispatchTopic)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
 
     public static int getShardingKeyIndex(String shardingKey, int indexSize) {
         return Math.abs(Hashing.murmur3_32().hashBytes(shardingKey.getBytes(StandardCharsets.UTF_8)).asInt() % indexSize);
