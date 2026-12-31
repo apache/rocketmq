@@ -76,6 +76,13 @@ public class ControllerConfig {
      * Unit: millisecond
      */
     private long scanInactiveMasterInterval = 5 * 1000;
+    /**
+     * Grace period after this controller becomes leader before the first inactive-master
+     * scan runs. A freshly elected leader starts with an empty in-memory broker heartbeat
+     * table; scanning immediately would judge the serving master offline (no heartbeat yet)
+     * and force a spurious broker master election before brokers re-register. Unit: millisecond
+     */
+    private long scanInactiveMasterGracePeriod = 30 * 1000;
 
     private MetricsExporterType metricsExporterType = MetricsExporterType.DISABLE;
 
@@ -221,6 +228,14 @@ public class ControllerConfig {
 
     public void setScanInactiveMasterInterval(long scanInactiveMasterInterval) {
         this.scanInactiveMasterInterval = scanInactiveMasterInterval;
+    }
+
+    public long getScanInactiveMasterGracePeriod() {
+        return scanInactiveMasterGracePeriod;
+    }
+
+    public void setScanInactiveMasterGracePeriod(long scanInactiveMasterGracePeriod) {
+        this.scanInactiveMasterGracePeriod = scanInactiveMasterGracePeriod;
     }
 
     public String getDLedgerAddress() {

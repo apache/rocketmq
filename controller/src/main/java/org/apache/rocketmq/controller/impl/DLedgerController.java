@@ -554,9 +554,14 @@ public class DLedgerController implements Controller {
                                     DLedgerController.this.startScheduling();
                                     if (DLedgerController.this.scanInactiveMasterFuture == null) {
                                         long scanInactiveMasterInterval = DLedgerController.this.controllerConfig.getScanInactiveMasterInterval();
+                                        // Delay the first scan after becoming leader so brokers can re-register
+                                        // their heartbeats; an empty heartbeat table must not force a spurious
+                                        // broker master election (see scanInactiveMasterGracePeriod).
+                                        long initialDelay = Math.max(scanInactiveMasterInterval,
+                                            DLedgerController.this.controllerConfig.getScanInactiveMasterGracePeriod());
                                         DLedgerController.this.scanInactiveMasterFuture =
                                             DLedgerController.this.scanInactiveMasterService.scheduleAtFixedRate(DLedgerController.this::scanInactiveMasterAndTriggerReelect,
-                                                scanInactiveMasterInterval, scanInactiveMasterInterval, TimeUnit.MILLISECONDS);
+                                                initialDelay, scanInactiveMasterInterval, TimeUnit.MILLISECONDS);
                                     }
                                     break;
                                 }

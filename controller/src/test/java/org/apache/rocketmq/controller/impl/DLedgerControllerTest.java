@@ -40,6 +40,7 @@ import org.junit.Test;
 import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -47,6 +48,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import static org.apache.rocketmq.controller.ControllerTestBase.DEFAULT_BROKER_NAME;
@@ -77,6 +79,9 @@ public class DLedgerControllerTest {
         config.setMappedFileSize(10 * 1024 * 1024);
         config.setEnableElectUncleanMaster(isEnableElectUncleanMaster);
         config.setScanInactiveMasterInterval(1000);
+        // These tests exercise the inactive-master scan mechanism itself; disable the
+        // post-leadership grace period (covered by testScanInactiveMasterGracePeriodDelaysSpuriousElection).
+        config.setScanInactiveMasterGracePeriod(0);
         final DLedgerController controller = new DLedgerController(config, (str1, str2, str3) -> true);
 
         controller.startup();
@@ -390,5 +395,45 @@ public class DLedgerControllerTest {
         syncStateSet.add(2L);
         syncStateSet.add(3L);
         assertEquals(syncStateSetResult.getSyncStateSet(), syncStateSet);
+    }
+
+    @Test
+    public void testScanInactiveMasterGracePeriodDelaysSpuriousElection() throws Exception {
+        // A freshly elected leader has an empty broker heartbeat table, so the serving
+        // master looks inactive until brokers re-register. The inactive-master scan must
+        // not force a spurious election during the grace period after becoming leader.
+        String group = UUID.randomUUID().toString();
+        String peers = "n0-localhost:30010";
+        String tmpdir = System.getProperty("java.io.tmpdir");
+        String path = (StringUtils.endsWith(tmpdir, File.separator) ? tmpdir : tmpdir + File.separator) + group + File.separator + "n0";
+        baseDirs.add(path);
+        final ControllerConfig config = new ControllerConfig();
+        config.setControllerDLegerGroup(group);
+        config.setControllerDLegerPeers(peers);
+        config.setControllerDLegerSelfId("n0");
+        config.setControllerStorePath(path);
+        config.setMappedFileSize(10 * 1024 * 1024);
+        config.setScanInactiveMasterInterval(500);
+        config.setScanInactiveMasterGracePeriod(5000);
+        // brokerId 1 (the master) appears inactive (no heartbeat yet); brokerId 2 is active.
+        final DLedgerController controller = new DLedgerController(config, (c, b, id) -> id != 1L);
+        controller.startup();
+        this.controllers.add(controller);
+        final AtomicInteger forcedElections = new AtomicInteger();
+        controller.registerBrokerLifecycleListener((cluster, broker, brokerId) -> {
+            if (brokerId == null) {
+                forcedElections.incrementAndGet();
+            }
+        });
+        DLedgerController leader = waitLeader(Collections.singletonList(controller));
+        assertNotNull(leader);
+        registerNewBroker(leader, DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, "127.0.0.1:30911", 1L);
+        registerNewBroker(leader, DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, "127.0.0.1:30921", 2L);
+        brokerTryElectMaster(leader, DEFAULT_CLUSTER_NAME, DEFAULT_BROKER_NAME, "127.0.0.1:30911", 1L, true);
+        // Within the grace period the scan must not force an election of the healthy master.
+        Thread.sleep(1500);
+        assertEquals(0, forcedElections.get());
+        // After the grace period the scan runs and triggers the inactive-master election.
+        await().atMost(Duration.ofSeconds(8)).until(() -> forcedElections.get() > 0);
     }
 }
