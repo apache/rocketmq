@@ -271,27 +271,20 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
                     group = Resource.ofGroup(directGroup);
                     result.add(DefaultAuthorizationContext.of(subject, group, Action.SUB, sourceIp));
                     if (NamespaceUtil.isRetryTopic(directTopic)) {
-                        String retryGroup = KeyBuilder.parseGroup(directTopic);
-                        String normalTopic = null;
-                        if (KeyBuilder.isPopRetryTopicV2(directTopic)) {
-                            normalTopic = KeyBuilder.parseNormalTopic(directTopic);
-                            if (!directTopic.equals(KeyBuilder.buildPopRetryTopicV2(normalTopic, retryGroup))) {
-                                throw new AuthorizationException("invalid POP retry topic.");
-                            }
-                        } else if (directTopic.startsWith(KeyBuilder.buildPopRetryTopicV1("", directGroup))) {
-                            retryGroup = directGroup;
-                            normalTopic = KeyBuilder.parseNormalTopic(directTopic, directGroup);
+                        String retryGroup = KeyBuilder.parseGroup(directTopic, directGroup);
+                        if (retryGroup == null) {
+                            throw new AuthorizationException("invalid POP retry topic.");
                         }
                         validateRetryPart(retryGroup);
                         Resource retryResource = Resource.ofGroup(retryGroup);
                         if (!group.equals(retryResource)) {
                             result.add(DefaultAuthorizationContext.of(subject, retryResource, Action.SUB, sourceIp));
                         }
-                        if (normalTopic == null) {
+                        if (directTopic.equals(MixAll.getRetryTopic(retryGroup))) {
                             break;
                         }
-                        validateRetryPart(normalTopic);
-                        directTopic = normalTopic;
+                        directTopic = KeyBuilder.parseNormalTopic(directTopic, retryGroup);
+                        validateRetryPart(directTopic);
                     }
                     topic = Resource.ofTopic(directTopic);
                     result.add(DefaultAuthorizationContext.of(subject, topic, Action.SUB, sourceIp));

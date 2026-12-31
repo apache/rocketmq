@@ -72,6 +72,18 @@ public class KeyBuilder {
         return retryTopic.substring(MixAll.RETRY_GROUP_TOPIC_PREFIX.length());
     }
 
+    public static String parseGroup(String retryTopic, String cid) {
+        String suffix = retryTopic.substring(MixAll.RETRY_GROUP_TOPIC_PREFIX.length());
+        int separator = suffix.indexOf(POP_RETRY_SEPARATOR_V2);
+        if (separator < 0) {
+            return suffix.startsWith(cid + POP_RETRY_SEPARATOR_V1) ? cid : suffix;
+        }
+        if (separator == suffix.length() - 1 || separator != suffix.lastIndexOf(POP_RETRY_SEPARATOR_V2)) {
+            return null;
+        }
+        return suffix.substring(0, separator);
+    }
+
     public static String buildPollingKey(String topic, String cid, int queueId) {
         return topic + PopAckConstants.SPLIT + cid + PopAckConstants.SPLIT + queueId;
     }

@@ -54,6 +54,19 @@ public class KeyBuilderTest {
     }
 
     @Test
+    public void testParseGroupWithConsumerGroup() {
+        String retry = MixAll.getRetryTopic("orders_eu");
+        assertThat(KeyBuilder.parseGroup(retry, "orders_eu")).isEqualTo("orders_eu");
+        assertThat(KeyBuilder.parseGroup(retry, "orders")).isEqualTo("orders");
+        assertThat(KeyBuilder.parseGroup(retry, "order")).isEqualTo("orders_eu");
+        assertThat(KeyBuilder.parseGroup(KeyBuilder.buildPopRetryTopicV2(topic, "orders_eu"), "orders"))
+            .isEqualTo("orders_eu");
+        assertThat(KeyBuilder.parseGroup("%RETRY%orders+", "orders")).isNull();
+        assertThat(KeyBuilder.parseGroup("%RETRY%orders+eu+", "orders")).isNull();
+        assertThat(KeyBuilder.parseGroup("%RETRY%orders+eu+extra", "orders")).isNull();
+    }
+
+    @Test
     public void testIsPopRetryTopicV2() {
         String popRetryTopic = KeyBuilder.buildPopRetryTopicV2(topic, group);
         assertThat(KeyBuilder.isPopRetryTopicV2(popRetryTopic)).isEqualTo(true);
