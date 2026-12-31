@@ -23,6 +23,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 public class ThreadLocalIndexTest {
     @Test
+    public void testBoundedIndexWrapsAndAdaptsToSmallerBound() {
+        ThreadLocalIndex index = new ThreadLocalIndex();
+        assertThat(index.incrementAndGet(1)).isZero();
+        assertThat(index.incrementAndGet(3)).isEqualTo(1);
+        assertThat(index.incrementAndGet(3)).isEqualTo(2);
+        assertThat(index.incrementAndGet(2)).isEqualTo(1);
+        assertThat(index.incrementAndGet(2)).isZero();
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void testBoundedIndexRejectsZero() {
+        new ThreadLocalIndex().incrementAndGet(0);
+    }
+
+    @Test
     public void testIncrementAndGet() throws Exception {
         ThreadLocalIndex localIndex = new ThreadLocalIndex();
         int initialVal = localIndex.incrementAndGet();

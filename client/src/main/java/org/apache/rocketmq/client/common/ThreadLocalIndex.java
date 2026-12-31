@@ -24,13 +24,34 @@ public class ThreadLocalIndex {
     private final Random random = new Random();
     private final static int POSITIVE_MASK = 0x7FFFFFFF;
 
-    public int incrementAndGet() {
+    private int currentIndex() {
         Integer index = this.threadLocalIndex.get();
-        if (null == index) {
-            index = random.nextInt();
-        }
+        return index == null ? random.nextInt() : index;
+    }
+
+    public int incrementAndGet() {
+        int index = currentIndex();
         this.threadLocalIndex.set(++index);
         return index & POSITIVE_MASK;
+    }
+
+    /**
+     * Advances the index modulo the given bound, even when the initial counter is near overflow.
+     *
+     * @param bound exclusive upper bound, must be positive
+     * @return the next index in the range [0, bound)
+     */
+    public int incrementAndGet(int bound) {
+        if (bound <= 0) {
+            throw new IllegalArgumentException("bound must be positive");
+        }
+        int index = currentIndex() & POSITIVE_MASK;
+        if (index >= bound) {
+            index %= bound;
+        }
+        int next = index == bound - 1 ? 0 : index + 1;
+        this.threadLocalIndex.set(next);
+        return next;
     }
 
     public void reset() {
