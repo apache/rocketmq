@@ -16,6 +16,8 @@
  */
 package org.apache.rocketmq.broker.transaction.queue;
 
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import org.apache.rocketmq.broker.BrokerController;
 import org.apache.rocketmq.common.ServiceThread;
 import org.apache.rocketmq.common.constant.LoggerName;
@@ -27,14 +29,22 @@ public class TransactionalOpBatchService extends ServiceThread {
 
     private BrokerController brokerController;
     private TransactionalMessageServiceImpl transactionalMessageService;
+    private final LongSupplier nanoClock;
 
-    private long wakeupTimestamp = 0;
+    private long wakeupTimestampNanos = 0;
 
 
     public TransactionalOpBatchService(BrokerController brokerController,
                                        TransactionalMessageServiceImpl transactionalMessageService) {
+        this(brokerController, transactionalMessageService, System::nanoTime);
+    }
+
+    TransactionalOpBatchService(BrokerController brokerController,
+                                TransactionalMessageServiceImpl transactionalMessageService,
+                                LongSupplier nanoClock) {
         this.brokerController = brokerController;
         this.transactionalMessageService = transactionalMessageService;
+        this.nanoClock = nanoClock;
     }
 
     @Override
@@ -45,21 +55,27 @@ public class TransactionalOpBatchService extends ServiceThread {
     @Override
     public void run() {
         LOGGER.info("Start transaction op batch thread!");
-        long checkInterval = brokerController.getBrokerConfig().getTransactionOpBatchInterval();
-        wakeupTimestamp = System.currentTimeMillis() + checkInterval;
+        long checkIntervalNanos = TimeUnit.MILLISECONDS.toNanos(
+            brokerController.getBrokerConfig().getTransactionOpBatchInterval());
+        wakeupTimestampNanos = nanoClock.getAsLong() + checkIntervalNanos;
         while (!this.isStopped()) {
-            long interval = wakeupTimestamp - System.currentTimeMillis();
-            if (interval <= 0) {
-                interval = 0;
+            long intervalNanos = wakeupTimestampNanos - nanoClock.getAsLong();
+            long waitMillis = 0L;
+            if (intervalNanos <= 0) {
                 wakeup();
+            } else {
+                waitMillis = TimeUnit.NANOSECONDS.toMillis(intervalNanos);
+                if (waitMillis == 0) {
+                    waitMillis = 1;
+                }
             }
-            this.waitForRunning(interval);
+            this.waitForRunning(waitMillis);
         }
         LOGGER.info("End transaction op batch thread!");
     }
 
     @Override
     protected void onWaitEnd() {
-        wakeupTimestamp = transactionalMessageService.batchSendOpMessage();
+        wakeupTimestampNanos = transactionalMessageService.batchSendOpMessage();
     }
 }

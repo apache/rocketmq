@@ -21,11 +21,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class MessageQueueOpContext {
     private AtomicInteger totalSize = new AtomicInteger(0);
-    private volatile long lastWriteTimestamp;
+    private volatile long lastWriteTimestampNanos;
     private LinkedBlockingQueue<String> contextQueue;
 
-    public MessageQueueOpContext(long timestamp, int queueLength) {
-        this.lastWriteTimestamp = timestamp;
+    public MessageQueueOpContext(long timestampNanos, int queueLength) {
+        this.lastWriteTimestampNanos = timestampNanos;
         contextQueue = new LinkedBlockingQueue<String>(queueLength);
     }
 
@@ -39,12 +39,12 @@ public class MessageQueueOpContext {
     }
 
 
-    public long getLastWriteTimestamp() {
-        return lastWriteTimestamp;
+    public long getLastWriteTimestampNanos() {
+        return lastWriteTimestampNanos;
     }
 
 
-    public void setLastWriteTimestamp(long lastWriteTimestamp) {
-        this.lastWriteTimestamp = lastWriteTimestamp;
+    public void setLastWriteTimestampNanos(long lastWriteTimestampNanos) {
+        this.lastWriteTimestampNanos = lastWriteTimestampNanos;
     }
 }

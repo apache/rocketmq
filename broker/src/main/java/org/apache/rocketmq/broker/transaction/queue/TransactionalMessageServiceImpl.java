@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 import org.apache.rocketmq.broker.BrokerPathConfigHelper;
 import org.apache.rocketmq.broker.transaction.AbstractTransactionalMessageCheckListener;
@@ -69,6 +70,8 @@ public class TransactionalMessageServiceImpl implements TransactionalMessageServ
 
     private final ConcurrentHashMap<Integer, MessageQueueOpContext> deleteContext = new ConcurrentHashMap<>();
 
+    private final LongSupplier nanoClock;
+
     private ServiceThread transactionalOpBatchService;
 
     private ConcurrentHashMap<MessageQueue, MessageQueue> opQueueMap = new ConcurrentHashMap<>();
@@ -76,8 +79,13 @@ public class TransactionalMessageServiceImpl implements TransactionalMessageServ
     private TransactionMetrics transactionMetrics;
 
     public TransactionalMessageServiceImpl(TransactionalMessageBridge transactionBridge) {
+        this(transactionBridge, System::nanoTime);
+    }
+
+    TransactionalMessageServiceImpl(TransactionalMessageBridge transactionBridge, LongSupplier nanoClock) {
         this.transactionalMessageBridge = transactionBridge;
-        transactionalOpBatchService = new TransactionalOpBatchService(transactionalMessageBridge.getBrokerController(), this);
+        this.nanoClock = nanoClock;
+        transactionalOpBatchService = new TransactionalOpBatchService(transactionalMessageBridge.getBrokerController(), this, nanoClock);
         transactionalOpBatchService.start();
         transactionMetrics = new TransactionMetrics(BrokerPathConfigHelper.getTransactionMetricsPath(
                 transactionalMessageBridge.getBrokerController().getMessageStoreConfig().getStorePathRootDir()));
@@ -598,7 +606,7 @@ public class TransactionalMessageServiceImpl implements TransactionalMessageServ
         Integer queueId = messageExt.getQueueId();
         MessageQueueOpContext mqContext = deleteContext.get(queueId);
         if (mqContext == null) {
-            mqContext = new MessageQueueOpContext(System.currentTimeMillis(), 20000);
+            mqContext = new MessageQueueOpContext(nanoClock.getAsLong(), 20000);
             MessageQueueOpContext old = deleteContext.putIfAbsent(queueId, mqContext);
             if (old != null) {
                 mqContext = old;
@@ -691,16 +699,17 @@ public class TransactionalMessageServiceImpl implements TransactionalMessageServ
 
         int l = sb.length() - moreDataLength;
         mqContext.getTotalSize().addAndGet(-l);
-        mqContext.setLastWriteTimestamp(System.currentTimeMillis());
+        mqContext.setLastWriteTimestampNanos(nanoClock.getAsLong());
         return new Message(opTopic, TransactionalMessageUtil.REMOVE_TAG,
                 sb.toString().getBytes(TransactionalMessageUtil.CHARSET));
     }
     public long batchSendOpMessage() {
-        long startTime = System.currentTimeMillis();
+        long startTimeNanos = nanoClock.getAsLong();
         try {
-            long firstTimestamp = startTime;
+            long firstTimestampNanos = startTimeNanos;
             Map<Integer, Message> sendMap = null;
             long interval = transactionalMessageBridge.getBrokerController().getBrokerConfig().getTransactionOpBatchInterval();
+            long intervalNanos = TimeUnit.MILLISECONDS.toNanos(interval);
             int maxSize = transactionalMessageBridge.getBrokerController().getBrokerConfig().getTransactionOpMsgMaxSize();
             boolean overSize = false;
             for (Map.Entry<Integer, MessageQueueOpContext> entry : deleteContext.entrySet()) {
@@ -712,8 +721,8 @@ public class TransactionalMessageServiceImpl implements TransactionalMessageServ
                 }
 
                 if (mqContext.getTotalSize().get() < maxSize &&
-                    startTime - mqContext.getLastWriteTimestamp() < interval) {
-                    firstTimestamp = Math.min(firstTimestamp, mqContext.getLastWriteTimestamp());
+                    startTimeNanos - mqContext.getLastWriteTimestampNanos() < intervalNanos) {
+                    firstTimestampNanos = Math.min(firstTimestampNanos, mqContext.getLastWriteTimestampNanos());
                     continue;
                 }
 
@@ -726,7 +735,7 @@ public class TransactionalMessageServiceImpl implements TransactionalMessageServ
                     continue;
                 }
                 sendMap.put(entry.getKey(), opMsg);
-                firstTimestamp = Math.min(firstTimestamp, mqContext.getLastWriteTimestamp());
+                firstTimestampNanos = Math.min(firstTimestampNanos, mqContext.getLastWriteTimestampNanos());
                 if (mqContext.getTotalSize().get() >= maxSize) {
                     overSize = true;
                 }
@@ -744,9 +753,9 @@ public class TransactionalMessageServiceImpl implements TransactionalMessageServ
             log.debug("Send op message queueIds={}", sendMap == null ? null : sendMap.keySet());
 
             //wait for next batch remove
-            long wakeupTimestamp = firstTimestamp + interval;
-            if (!overSize && wakeupTimestamp > startTime) {
-                return wakeupTimestamp;
+            long wakeupTimestampNanos = firstTimestampNanos + intervalNanos;
+            if (!overSize && wakeupTimestampNanos > startTimeNanos) {
+                return wakeupTimestampNanos;
             }
         } catch (Throwable t) {
             log.error("batchSendOp error.", t);
