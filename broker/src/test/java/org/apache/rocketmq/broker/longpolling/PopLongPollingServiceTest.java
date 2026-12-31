@@ -47,8 +47,13 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -250,5 +255,23 @@ public class PopLongPollingServiceTest {
         when(requestHeader.getQueueId()).thenReturn(0);
         PollingResult result = popLongPollingService.polling(ctx, remotingCommand, requestHeader, subscriptionData, messageFilter);
         assertEquals(PollingResult.POLLING_SUC, result);
+    }
+
+    @Test
+    public void testNotifyMessageArrivingFromRetryWithoutProperties() {
+        String retryTopic = MixAll.getRetryTopic("group");
+        // A retry-topic message stored without properties dispatches a null properties map,
+        // the same shape produced by the two-argument overload below.
+        popLongPollingService.notifyMessageArrivingWithRetryTopic(retryTopic, -1, 0L, null, 0L, null, null);
+        verify(popLongPollingService, never()).notifyMessageArriving(anyString(), anyInt(), anyString(),
+            anyBoolean(), any(), anyLong(), any(), any(), any());
+    }
+
+    @Test
+    public void testNotifyMessageArrivingWithRetryTopicWithoutProperties() {
+        String retryTopic = MixAll.getRetryTopic("group");
+        popLongPollingService.notifyMessageArrivingWithRetryTopic(retryTopic, 0);
+        verify(popLongPollingService, never()).notifyMessageArriving(anyString(), anyInt(), anyString(),
+            anyBoolean(), any(), anyLong(), any(), any(), any());
     }
 }
