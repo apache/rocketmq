@@ -100,7 +100,8 @@ public class PopConsumerService extends ServiceThread {
         this.popConsumerStore = new PopConsumerRocksdbStore(Paths.get(
             brokerController.getMessageStoreConfig().getStorePathRootDir(), ROCKSDB_DIRECTORY).toString(),
             brokerController.getMessageStoreConfig().getPopRocksdbBlockCacheSize(),
-            brokerController.getMessageStoreConfig().getPopRocksdbWriteBufferSize());
+            brokerController.getMessageStoreConfig().getPopRocksdbWriteBufferSize(),
+            brokerConfig.getPopKVCommitQueueCapacity(), brokerConfig.getPopKVCommitCallbackThreads());
         this.popConsumerCache = brokerConfig.isEnablePopBufferMerge() ? new PopConsumerCache(
             brokerController, this.popConsumerStore, this.consumerLockService, this::revive) : null;
 
@@ -515,14 +516,13 @@ public class PopConsumerService extends ServiceThread {
             }
         }
 
-        this.popConsumerStore.deleteRecords(Collections.singletonList(record));
-        return CompletableFuture.completedFuture(true);
+        return popConsumerStore.updateRecordsAsync(Collections.singletonList(record), Collections.emptyList())
+            .thenApply(ignored -> true);
     }
 
     // refer ChangeInvisibleTimeProcessor.appendCheckPointThenAckOrigin
-    public void changeInvisibilityDuration(long popTime, long invisibleTime, long changedPopTime,
-                                           long changedInvisibleTime, String groupId, String topicId,
-                                           int queueId, long offset, boolean suspend) {
+    public CompletableFuture<Void> changeInvisibilityDuration(long popTime, long invisibleTime, long changedPopTime,
+        long changedInvisibleTime, String groupId, String topicId, int queueId, long offset, boolean suspend) {
 
         if (brokerConfig.isPopConsumerKVServiceLog()) {
             log.info("PopConsumerService change, time={}, invisible={}, " +
@@ -544,22 +544,18 @@ public class PopConsumerService extends ServiceThread {
         if (skipWrite) {
             log.info("PopConsumerService change invisibility skip, time={}, " +
                 "groupId={}, topicId={}, queueId={}, offset={}", popTime, groupId, topicId, queueId, offset);
-        } else {
-            this.popConsumerStore.writeRecords(Collections.singletonList(ckRecord));
         }
 
-        if (brokerConfig.isEnablePopBufferMerge() && popConsumerCache != null) {
-            if (popConsumerCache.deleteRecords(Collections.singletonList(ackRecord)).isEmpty()) {
-                return;
+        // An equal deadline means the put overwrites the old key.
+        boolean deleteOld = skipWrite || ckRecord.getVisibilityTimeout() != ackRecord.getVisibilityTimeout();
+        return popConsumerStore.updateRecordsAsync(
+            deleteOld ? Collections.singletonList(ackRecord) : Collections.emptyList(),
+            skipWrite ? Collections.emptyList() : Collections.singletonList(ckRecord)
+        ).thenRun(() -> {
+            if (brokerConfig.isEnablePopBufferMerge() && popConsumerCache != null) {
+                popConsumerCache.deleteRecords(Collections.singletonList(ackRecord));
             }
-        }
-
-        // If the new CK has the same key as the old CK (same visibilityTimeout),
-        // the write already overwrites the old record in RocksDB, skip delete
-        // to avoid removing the newly written record.
-        if (skipWrite || ckRecord.getVisibilityTimeout() != ackRecord.getVisibilityTimeout()) {
-            this.popConsumerStore.deleteRecords(Collections.singletonList(ackRecord));
-        }
+        });
     }
 
     // Use broker escape bridge to support remote read
