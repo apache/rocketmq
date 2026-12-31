@@ -24,6 +24,7 @@ import java.util.Objects;
 import java.util.Set;
 
 import com.google.common.hash.Hashing;
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.message.MessageConst;
@@ -53,13 +54,7 @@ public class MessageUtils {
             && StringUtils.isNotBlank(logicalTopic)
             && MixAll.topicAllowsLMQ(logicalTopic)) {
             String multiDispatch = message.getProperty(MessageConst.PROPERTY_INNER_MULTI_DISPATCH);
-            if (StringUtils.isNotBlank(multiDispatch)) {
-                for (String dispatchTopic : StringUtils.split(multiDispatch, MixAll.LMQ_DISPATCH_SEPARATOR)) {
-                    if (Objects.equals(requestTopic, dispatchTopic)) {
-                        return true;
-                    }
-                }
-            }
+            return ArrayUtils.contains(StringUtils.split(multiDispatch, MixAll.LMQ_DISPATCH_SEPARATOR), requestTopic);
         }
         return false;
     }
