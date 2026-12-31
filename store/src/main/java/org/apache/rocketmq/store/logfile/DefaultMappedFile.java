@@ -16,6 +16,7 @@
  */
 package org.apache.rocketmq.store.logfile;
 
+import com.sun.jna.Native;
 import com.sun.jna.NativeLong;
 import com.sun.jna.Pointer;
 import java.io.File;
@@ -23,7 +24,6 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
@@ -64,8 +64,8 @@ import sun.misc.Unsafe;
 public class DefaultMappedFile extends AbstractMappedFile {
     public static final int OS_PAGE_SIZE = 1024 * 4;
     public static final Unsafe UNSAFE = getUnsafe();
-    private static final Method IS_LOADED_METHOD;
     public static final int UNSAFE_PAGE_SIZE = UNSAFE == null ? OS_PAGE_SIZE : UNSAFE.pageSize();
+    static final int MINCORE_CHUNK_PAGES = 1024;
 
     protected static final Logger log = LoggerFactory.getLogger(LoggerName.STORE_LOGGER_NAME);
 
@@ -126,18 +126,33 @@ public class DefaultMappedFile extends AbstractMappedFile {
         WROTE_POSITION_UPDATER = AtomicIntegerFieldUpdater.newUpdater(DefaultMappedFile.class, "wrotePosition");
         COMMITTED_POSITION_UPDATER = AtomicIntegerFieldUpdater.newUpdater(DefaultMappedFile.class, "committedPosition");
         FLUSHED_POSITION_UPDATER = AtomicIntegerFieldUpdater.newUpdater(DefaultMappedFile.class, "flushedPosition");
+    }
 
-        Method isLoaded0method = null;
-        // On the windows platform and openjdk 11 method isLoaded0 always returns false.
-        // see https://github.com/AdoptOpenJDK/openjdk-jdk11/blob/19fb8f93c59dfd791f62d41f332db9e306bc1422/src/java.base/windows/native/libnio/MappedByteBuffer.c#L34
-        if (!SystemUtils.IS_OS_WINDOWS) {
-            try {
-                isLoaded0method = MappedByteBuffer.class.getDeclaredMethod("isLoaded0", long.class, long.class, int.class);
-                isLoaded0method.setAccessible(true);
-            } catch (NoSuchMethodException ignore) {
+    private static final class PageCacheEnv {
+        private static final int PAGE_SIZE;
+        private static final boolean JNA_AVAILABLE;
+
+        static {
+            int fallback = UNSAFE_PAGE_SIZE > 0 ? UNSAFE_PAGE_SIZE : OS_PAGE_SIZE;
+            int pageSize = fallback;
+            boolean jnaAvailable = false;
+            if (!SystemUtils.IS_OS_WINDOWS) {
+                try {
+                    if (LibC.INSTANCE != null) {
+                        int libcPageSize = LibC.INSTANCE.getpagesize();
+                        if (libcPageSize > 0) {
+                            pageSize = libcPageSize;
+                            jnaAvailable = true;
+                        }
+                    }
+                } catch (Throwable t) {
+                    log.warn("JNA LibC is unavailable on this platform, fallback pageSize={} and DefaultMappedFile#isLoaded will return true",
+                        fallback, t);
+                }
             }
+            PAGE_SIZE = pageSize;
+            JNA_AVAILABLE = jnaAvailable;
         }
-        IS_LOADED_METHOD = isLoaded0method;
     }
 
 
@@ -1059,18 +1074,104 @@ public class DefaultMappedFile extends AbstractMappedFile {
         return (int) (size + (long) UNSAFE_PAGE_SIZE - 1L) / UNSAFE_PAGE_SIZE;
     }
 
-    @Override
-    public boolean isLoaded(long position, int size) {
-        if (IS_LOADED_METHOD == null) {
-            return true;
+    int mincore(long alignedAddr, long alignedLength, byte[] vec) {
+        return LibC.INSTANCE.mincore(new Pointer(alignedAddr), new NativeLong(alignedLength), vec);
+    }
+
+    int getLastError() {
+        return PageCacheEnv.JNA_AVAILABLE ? Native.getLastError() : 0;
+    }
+
+    boolean isMincoreAvailable() {
+        return PageCacheEnv.JNA_AVAILABLE;
+    }
+
+    int getPageSize() {
+        return PageCacheEnv.PAGE_SIZE;
+    }
+
+    long directBufferAddress(MappedByteBuffer mbb) {
+        if (PageCacheEnv.JNA_AVAILABLE) {
+            Pointer base = Native.getDirectBufferPointer(mbb);
+            return base == null ? 0L : Pointer.nativeValue(base);
         }
-        try {
-            long addr = PlatformDependent.directBufferAddress(mappedByteBuffer) + position;
-            return (boolean) IS_LOADED_METHOD.invoke(mappedByteBuffer, mappingAddr(addr), size, pageCount(size));
-        } catch (Exception e) {
-            log.info("invoke isLoaded0 of file {} error:", file.getAbsolutePath(), e);
+        return PlatformDependent.directBufferAddress(mbb);
+    }
+
+    boolean isRangeLoaded(long baseAddr, long position, int size, int pageSize) {
+        long startAddr = baseAddr + position;
+        long addrOffset = Long.remainderUnsigned(startAddr, pageSize);
+        long alignedAddr = startAddr - addrOffset;
+        long alignedLength = addrOffset + size;
+        long totalPages = (alignedLength + pageSize - 1L) / pageSize;
+        byte[] vec = new byte[(int) Math.min(totalPages, MINCORE_CHUNK_PAGES)];
+
+        long chunkAddr = alignedAddr;
+        long remainingBytes = alignedLength;
+        long remainingPages = totalPages;
+        while (remainingPages > 0) {
+            int chunkPages = (int) Math.min(remainingPages, MINCORE_CHUNK_PAGES);
+            long maxChunkBytes = (long) chunkPages * pageSize;
+            long chunkBytes = Math.min(remainingBytes, maxChunkBytes);
+            int ret = mincore(chunkAddr, chunkBytes, vec);
+            if (ret != 0) {
+                int errno = getLastError();
+                log.warn("mincore failed for file {} position {} size {} alignedLength {} chunkBytes {} pageSize {} ret {} errno {}",
+                    this.fileName, position, size, alignedLength, chunkBytes, pageSize, ret, errno);
+                return false;
+            }
+            for (int i = 0; i < chunkPages; i++) {
+                if ((vec[i] & 0x01) == 0) {
+                    return false;
+                }
+            }
+            chunkAddr += maxChunkBytes;
+            remainingBytes -= chunkBytes;
+            remainingPages -= chunkPages;
         }
         return true;
+    }
+
+    @Override
+    public boolean isLoaded(long position, int size) {
+        // On Windows, mincore is unavailable and JDK's isLoaded0 always returns false.
+        if (SystemUtils.IS_OS_WINDOWS) {
+            return true;
+        }
+        if (position < 0 || size < 0) {
+            return false;
+        }
+        if (!this.hold()) {
+            return false;
+        }
+        try {
+            MappedByteBuffer mbb = this.mappedByteBuffer;
+            if (mbb == null || position > mbb.capacity() || size > mbb.capacity() - position) {
+                return false;
+            }
+            if (size == 0) {
+                return true;
+            }
+            if (!isMincoreAvailable()) {
+                return true;
+            }
+            int pageSize = getPageSize();
+            if (pageSize <= 0) {
+                return false;
+            }
+            long baseAddr = directBufferAddress(mbb);
+            if (baseAddr == 0L) {
+                log.warn("Failed to resolve direct buffer address for file {}", this.fileName);
+                return false;
+            }
+            return isRangeLoaded(baseAddr, position, size, pageSize);
+        } catch (Throwable t) {
+            log.warn("Check page cache residency via mincore failed for file {} position {} size {}",
+                this.fileName, position, size, t);
+            return false;
+        } finally {
+            this.release();
+        }
     }
 
     private class Itr implements Iterator<SelectMappedBufferResult> {
