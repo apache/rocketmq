@@ -24,7 +24,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
-import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -91,7 +91,7 @@ public class RemotingSerializableTest {
     }
 
     @Test
-    public void testEncode() {
+    public void testEncode() throws IOException {
         class Foo extends RemotingSerializable {
             Map<Long, String> map = new HashMap<>();
 
@@ -104,8 +104,8 @@ public class RemotingSerializableTest {
             }
         }
         Foo foo = new Foo();
-        String invalid = new String(foo.encode(), Charset.defaultCharset());
-        String valid = new String(foo.encode(JSONWriter.Feature.BrowserCompatible, JSONWriter.Feature.MapSortField), Charset.defaultCharset());
+        String invalid = new String(foo.encode(), StandardCharsets.UTF_8);
+        String valid = new String(foo.encode(JSONWriter.Feature.BrowserCompatible, JSONWriter.Feature.MapSortField), StandardCharsets.UTF_8);
 
         Gson gson = new Gson();
         final TypeAdapter<JsonElement> strictAdapter = gson.getAdapter(JsonElement.class);
@@ -115,11 +115,10 @@ public class RemotingSerializableTest {
         } catch (IOException ignore) {
         }
 
-        try {
-            strictAdapter.fromJson(valid);
-        } catch (IOException ignore) {
-            Assert.fail("Should not throw");
-        }
+        byte[] singleFeature = foo.encode(new JSONWriter.Feature[] {JSONWriter.Feature.BrowserCompatible});
+        JsonElement message = strictAdapter.fromJson(new String(singleFeature, StandardCharsets.UTF_8));
+        assertThat(message.getAsJsonObject().getAsJsonObject("map").get("0").getAsString()).isEqualTo("Test");
+        assertThat(strictAdapter.fromJson(valid)).isEqualTo(message);
     }
 }
 
