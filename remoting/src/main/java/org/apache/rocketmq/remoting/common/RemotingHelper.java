@@ -28,6 +28,7 @@ import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import org.apache.commons.lang3.StringUtils;
@@ -58,7 +59,7 @@ public class RemotingHelper {
                 Field[] f = RequestCode.class.getFields();
                 for (Field field : f) {
                     if (field.getType() == int.class) {
-                        put((int) field.get(null), field.getName().toLowerCase());
+                        put((int) field.get(null), field.getName().toLowerCase(Locale.ROOT));
                     }
                 }
             } catch (IllegalAccessException ignore) {
@@ -72,7 +73,7 @@ public class RemotingHelper {
                 Field[] f = ResponseCode.class.getFields();
                 for (Field field : f) {
                     if (field.getType() == int.class) {
-                        put((int) field.get(null), field.getName().toLowerCase());
+                        put((int) field.get(null), field.getName().toLowerCase(Locale.ROOT));
                     }
                 }
             } catch (IllegalAccessException ignore) {
