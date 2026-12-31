@@ -63,6 +63,7 @@ import org.apache.rocketmq.store.GetMessageResult;
 import org.apache.rocketmq.store.GetMessageStatus;
 import org.apache.rocketmq.store.MessageFilter;
 import org.apache.rocketmq.store.PutMessageResult;
+import org.apache.rocketmq.store.PutMessageStatus;
 import org.apache.rocketmq.store.SelectMappedBufferResult;
 import org.apache.rocketmq.store.exception.ConsumeQueueException;
 import org.apache.rocketmq.store.pop.PopCheckPoint;
@@ -776,6 +777,8 @@ public class PopConsumerService extends ServiceThread {
     public synchronized void transferToFsStore() {
         Stopwatch stopwatch = Stopwatch.createStarted();
         while (true) {
+            List<PopConsumerRecord> transferredRecords = new ArrayList<>();
+            boolean fullyTransferred = true;
             try {
                 List<PopConsumerRecord> consumerRecords = this.popConsumerStore.scanExpiredRecords(
                     0, Long.MAX_VALUE, brokerConfig.getPopReviveMaxReturnSizePerRead());
@@ -783,31 +786,66 @@ public class PopConsumerService extends ServiceThread {
                     break;
                 }
                 for (PopConsumerRecord record : consumerRecords) {
-                    PopCheckPoint ck = new PopCheckPoint();
-                    ck.setBitMap(0);
-                    ck.setNum((byte) 1);
-                    ck.setPopTime(record.getPopTime());
-                    ck.setInvisibleTime(record.getInvisibleTime());
-                    ck.setStartOffset(record.getOffset());
-                    ck.setCId(record.getGroupId());
-                    ck.setTopic(record.getTopicId());
-                    ck.setQueueId(record.getQueueId());
-                    ck.setBrokerName(brokerConfig.getBrokerName());
-                    ck.addDiff(0);
-                    ck.setRePutTimes(String.valueOf(record.getAttemptTimes()));
-                    int reviveQueueId = (int) (record.getOffset() % brokerConfig.getReviveQueueNum());
-                    MessageExtBrokerInner ckMsg =
-                        brokerController.getPopMessageProcessor().buildCkMsg(ck, reviveQueueId);
-                    brokerController.getMessageStore().asyncPutMessage(ckMsg).join();
+                    boolean checkpointPersisted;
+                    try {
+                        PopCheckPoint ck = new PopCheckPoint();
+                        ck.setBitMap(0);
+                        ck.setNum((byte) 1);
+                        ck.setPopTime(record.getPopTime());
+                        ck.setInvisibleTime(record.getInvisibleTime());
+                        ck.setStartOffset(record.getOffset());
+                        ck.setCId(record.getGroupId());
+                        ck.setTopic(record.getTopicId());
+                        ck.setQueueId(record.getQueueId());
+                        ck.setBrokerName(brokerConfig.getBrokerName());
+                        ck.addDiff(0);
+                        ck.setRePutTimes(String.valueOf(record.getAttemptTimes()));
+                        int reviveQueueId = (int) (record.getOffset() % brokerConfig.getReviveQueueNum());
+                        MessageExtBrokerInner ckMsg =
+                            brokerController.getPopMessageProcessor().buildCkMsg(ck, reviveQueueId);
+                        PutMessageResult putMessageResult =
+                            brokerController.getMessageStore().asyncPutMessage(ckMsg).join();
+                        checkpointPersisted = isCheckpointPutSuccess(putMessageResult);
+                        if (!checkpointPersisted) {
+                            log.error("PopConsumerStore transfer from kvStore to fsStore failed to put checkpoint, "
+                                + "record={}, putMessageResult={}", JSON.toJSONString(record), putMessageResult);
+                        }
+                    } catch (Throwable t) {
+                        checkpointPersisted = false;
+                        log.error("PopConsumerStore transfer from kvStore to fsStore failed to put checkpoint, record={}",
+                            JSON.toJSONString(record), t);
+                    }
+                    if (!checkpointPersisted) {
+                        fullyTransferred = false;
+                        break;
+                    }
+                    transferredRecords.add(record);
                 }
-                log.info("PopConsumerStore transfer from kvStore to fsStore, count={}", consumerRecords.size());
-                this.popConsumerStore.deleteRecords(consumerRecords);
+                if (!transferredRecords.isEmpty()) {
+                    this.popConsumerStore.deleteRecords(transferredRecords);
+                }
+                if (!fullyTransferred) {
+                    break;
+                }
+                log.info("PopConsumerStore transfer from kvStore to fsStore, count={}", transferredRecords.size());
                 this.waitForRunning(1);
             } catch (Throwable t) {
                 log.error("PopConsumerStore transfer from kvStore to fsStore failure", t);
+                break;
             }
         }
         log.info("PopConsumerStore transfer to fsStore finish, cost={}ms", stopwatch.elapsed(TimeUnit.MILLISECONDS));
+    }
+
+    private static boolean isCheckpointPutSuccess(PutMessageResult putMessageResult) {
+        if (putMessageResult == null) {
+            return false;
+        }
+        PutMessageStatus status = putMessageResult.getPutMessageStatus();
+        return status == PutMessageStatus.PUT_OK
+            || status == PutMessageStatus.FLUSH_DISK_TIMEOUT
+            || status == PutMessageStatus.FLUSH_SLAVE_TIMEOUT
+            || status == PutMessageStatus.SLAVE_NOT_AVAILABLE;
     }
 
     @Override
