@@ -80,6 +80,14 @@ http://jmenv.tbsite.net:8080/rocketmq/nsaddr
 | consumeThreadMax                     | 20                                | Max consumption thread count |
 | **Rebalance Strategies (5.x)**        | AllocateMessageQueueAveragelyByCircle | New rebalance strategy for better distribution |
 
+For orderly consumption with `DefaultMQPushConsumer`, the JVM property
+`rocketmq.client.orderlyConsumeWatchdogTimeoutMillis` sets the warning threshold in milliseconds
+(default `60000`, set to `0` to disable). A dedicated daemon shared by orderly consumers scans
+active workers with a delay of five seconds or the threshold, whichever is shorter.
+It logs one warning per prolonged queue monitor wait
+(`WAITING_LOCK`, including the lock owner and its stack) or listener invocation (`CONSUMING`).
+The watchdog only reports delays. It does not interrupt workers or release locks.
+
 #### 2.4 PullConsumer Configuration
 
 | Parameter Name                     | Default Value                 | Description |
