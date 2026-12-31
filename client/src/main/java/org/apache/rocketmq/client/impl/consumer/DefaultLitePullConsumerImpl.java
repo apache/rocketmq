@@ -764,7 +764,7 @@ public class DefaultLitePullConsumerImpl implements MQConsumerInner {
         }
 
         if (persist) {
-            this.offsetStore.persistAll(messageQueues.keySet());
+            persistCommittedOffsets(messageQueues.keySet());
         }
     }
 
@@ -787,7 +787,18 @@ public class DefaultLitePullConsumerImpl implements MQConsumerInner {
         }
 
         if (persist) {
-            this.offsetStore.persistAll(messageQueues);
+            persistCommittedOffsets(messageQueues);
+        }
+    }
+
+    private void persistCommittedOffsets(Set<MessageQueue> mqs) {
+        if (this.offsetStore instanceof RemoteBrokerOffsetStore) {
+            // persistAll() would drop the pending offsets of queues that are not being committed.
+            for (MessageQueue mq : mqs) {
+                this.offsetStore.persist(mq);
+            }
+        } else {
+            this.offsetStore.persistAll(mqs);
         }
     }
 
