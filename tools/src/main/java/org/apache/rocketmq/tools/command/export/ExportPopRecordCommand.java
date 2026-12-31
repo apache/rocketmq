@@ -51,7 +51,7 @@ public class ExportPopRecordCommand implements SubCommand {
         opt.setRequired(false);
         options.addOption(opt);
 
-        opt = new Option("d", "dryRun", true, "no actual changes will be made");
+        opt = new Option("d", "dryRun", true, "Set to true to list target brokers without exporting records (default false)");
         opt.setRequired(false);
         options.addOption(opt);
         return options;
@@ -59,14 +59,17 @@ public class ExportPopRecordCommand implements SubCommand {
 
     @Override
     public void execute(CommandLine commandLine, Options options, RPCHook rpcHook) throws SubCommandException {
+        String dryRunValue = commandLine.getOptionValue('d', "false").trim();
+        boolean dryRun = "true".equalsIgnoreCase(dryRunValue);
+        if (!dryRun && !"false".equalsIgnoreCase(dryRunValue)) {
+            throw new SubCommandException("--dryRun must be true or false");
+        }
 
-        DefaultMQAdminExt adminExt = new DefaultMQAdminExt(rpcHook);
+        DefaultMQAdminExt adminExt = createAdmin(rpcHook);
         adminExt.setInstanceName(Long.toString(System.currentTimeMillis()));
 
         try {
             adminExt.start();
-            boolean dryRun = commandLine.hasOption('d') &&
-                Boolean.FALSE.toString().equalsIgnoreCase(commandLine.getOptionValue('d'));
             if (commandLine.hasOption('b')) {
                 String brokerAddr = commandLine.getOptionValue('b').trim();
                 String brokerName = adminExt.getBrokerConfig(brokerAddr).getProperty("brokerName");
@@ -92,6 +95,10 @@ public class ExportPopRecordCommand implements SubCommand {
         } finally {
             adminExt.shutdown();
         }
+    }
+
+    DefaultMQAdminExt createAdmin(RPCHook rpcHook) {
+        return new DefaultMQAdminExt(rpcHook);
     }
 
     private void export(DefaultMQAdminExt adminExt, String brokerAddr, String brokerName, boolean dryRun) {
