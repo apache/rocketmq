@@ -677,20 +677,17 @@ public class DefaultAuthorizationContextBuilder implements AuthorizationContextB
             return;
         }
 
-        String retryGroup;
+        String retryGroup = KeyBuilder.parseGroup(topic);
         String normalTopic = null;
         if (KeyBuilder.isPopRetryTopicV2(topic)) {
-            if (StringUtils.countMatches(topic, '+') != 1 || topic.endsWith("+")) {
+            normalTopic = KeyBuilder.parseNormalTopic(topic);
+            if (!topic.equals(KeyBuilder.buildPopRetryTopicV2(normalTopic, retryGroup))) {
                 throw new AuthorizationException("invalid POP retry topic.");
             }
-            retryGroup = KeyBuilder.parseGroup(topic);
-            normalTopic = KeyBuilder.parseNormalTopic(topic);
         } else if (topic.startsWith(KeyBuilder.buildPopRetryTopicV1("", group))) {
             // Both group and topic can contain underscores. Only split V1 at the full request group.
             retryGroup = group;
             normalTopic = KeyBuilder.parseNormalTopic(topic, group);
-        } else {
-            retryGroup = NamespaceUtil.withOutRetryAndDLQ(topic);
         }
         validateRetryPart(retryGroup);
         addUniqueContext(contexts, resources, subject, Resource.ofGroup(retryGroup), Action.SUB, sourceIp);
