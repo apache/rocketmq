@@ -2,7 +2,7 @@
 
 [![Build Status][maven-build-image]][maven-build-url]
 [![CodeCov][codecov-image]][codecov-url]
-[![Maven Central][maven-central-image]][maven-central-url]
+Maven Central
 [![Release][release-image]][release-url]
 [![License][license-image]][license-url]
 [![Average Time to Resolve An Issue][average-time-to-resolve-an-issue-image]][average-time-to-resolve-an-issue-url]
@@ -247,8 +247,8 @@ services.
 [maven-build-url]: https://github.com/apache/rocketmq/actions/workflows/maven.yaml
 [codecov-image]: https://codecov.io/gh/apache/rocketmq/branch/master/graph/badge.svg
 [codecov-url]: https://codecov.io/gh/apache/rocketmq
-[maven-central-image]: https://maven-badges.herokuapp.com/maven-central/org.apache.rocketmq/rocketmq-all/badge.svg
-[maven-central-url]: http://search.maven.org/#search%7Cga%7C1%7Corg.apache.rocketmq
+
+
 [release-image]: https://img.shields.io/badge/release-download-orange.svg
 [release-url]: https://rocketmq.apache.org/download/
 [license-image]: https://img.shields.io/badge/license-Apache%202-4EB1BA.svg
