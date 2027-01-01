@@ -1311,4 +1311,36 @@ public class TimerMessageStoreTest {
             messageStore.destroy();
         }
     }
+
+    @Test
+    public void testSlaveEnqueueStopsAtMasterCheckpoint() throws Exception {
+        TimerMessageStore timer = createTimerMessageStore(null, false);
+        assertTrue(timer.load());
+        timer.start(false);
+        timer.getEnqueueGetService().shutdown();
+        timer.getEnqueuePutService().shutdown();
+        TimerMessageStore.TimerEnqueuePutService putService = timer.new TimerEnqueuePutService();
+
+        for (String topic : new String[] {"First", "Second"}) {
+            MessageExtBrokerInner msg = buildMessage(60000, topic, true);
+            assertNull(transformTimerMessage(timer, msg));
+            assertEquals(PutMessageStatus.PUT_OK, messageStore.putMessage(msg).getPutMessageStatus());
+        }
+        await().atMost(5, TimeUnit.SECONDS).until(() -> messageStore.getMaxOffsetInQueue(TimerMessageStore.TIMER_TOPIC, 0) == 2);
+        storeConfig.setBrokerRole(BrokerRole.SLAVE);
+
+        timer.getTimerCheckpoint().setMasterTimerQueueOffset(1);
+        timer.enqueue(0);
+        putService.fetchAndPutTimerRequest();
+        assertEquals(1, timer.getTimerMetrics().getTimingCount("First"));
+        assertEquals(0, timer.getTimerMetrics().getTimingCount("Second"));
+        assertEquals(1, timer.getCommitQueueOffset());
+
+        timer.getTimerCheckpoint().setMasterTimerQueueOffset(2);
+        timer.enqueue(0);
+        putService.fetchAndPutTimerRequest();
+        assertEquals(1, timer.getTimerMetrics().getTimingCount("First"));
+        assertEquals(1, timer.getTimerMetrics().getTimingCount("Second"));
+        assertEquals(2, timer.getCommitQueueOffset());
+    }
 }

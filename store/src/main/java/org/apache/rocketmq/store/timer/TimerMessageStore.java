@@ -736,11 +736,15 @@ public class TimerMessageStore {
 
     private boolean isRunningEnqueue() {
         checkBrokerRole();
-        if (!shouldRunningDequeue && !isMaster() && currQueueOffset >= timerCheckpoint.getMasterTimerQueueOffset()) {
+        if (reachedMasterTimerQueueOffset(currQueueOffset)) {
             return false;
         }
 
         return isRunning();
+    }
+
+    private boolean reachedMasterTimerQueueOffset(long queueOffset) {
+        return !shouldRunningDequeue && !isMaster() && queueOffset >= timerCheckpoint.getMasterTimerQueueOffset();
     }
 
     private boolean isRunningDequeue() {
@@ -821,6 +825,9 @@ public class TimerMessageStore {
 
             int i = 0;
             while (iterator.hasNext()) {
+                if (reachedMasterTimerQueueOffset(offset + i)) {
+                    break;
+                }
                 i++;
                 perfCounterTicks.startTick("enqueue_get");
                 try {
