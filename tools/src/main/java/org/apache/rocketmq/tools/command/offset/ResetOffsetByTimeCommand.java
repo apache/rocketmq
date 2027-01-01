@@ -22,6 +22,8 @@ import java.util.Objects;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.apache.commons.cli.Options;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.message.MessageQueue;
@@ -65,15 +67,15 @@ public class ResetOffsetByTimeCommand implements SubCommand {
         opt.setRequired(false);
         options.addOption(opt);
 
-        opt = new Option("b", "broker", true, "broker addr");
+        opt = new Option("b", "broker", true, "Broker address for a single queue, requires -q");
         opt.setRequired(false);
         options.addOption(opt);
 
-        opt = new Option("q", "queue", true, "queue id");
+        opt = new Option("q", "queue", true, "Non-negative queue ID, requires -b");
         opt.setRequired(false);
         options.addOption(opt);
 
-        opt = new Option("o", "offset", true, "Expect queue offset, not support old version broker");
+        opt = new Option("o", "offset", true, "Queue offset, requires -b and -q. Not supported by older brokers");
         opt.setRequired(false);
         options.addOption(opt);
 
@@ -86,6 +88,14 @@ public class ResetOffsetByTimeCommand implements SubCommand {
 
     @Override
     public void execute(CommandLine commandLine, Options options, RPCHook rpcHook) throws SubCommandException {
+        String brokerAddr = commandLine.getOptionValue('b');
+        int queueId = NumberUtils.toInt(commandLine.getOptionValue('q'), -1);
+        boolean resetByQueue = commandLine.hasOption('b') || commandLine.hasOption('q') || commandLine.hasOption('o');
+        if (resetByQueue && (StringUtils.isBlank(brokerAddr) || queueId < 0)) {
+            throw new SubCommandException(
+                "A single queue reset requires a broker address (-b) and a non-negative queue ID (-q).");
+        }
+
         DefaultMQAdminExt defaultMQAdminExt = new DefaultMQAdminExt(rpcHook);
         defaultMQAdminExt.setInstanceName(Long.toString(System.currentTimeMillis()));
         try {
@@ -111,15 +121,6 @@ public class ResetOffsetByTimeCommand implements SubCommand {
 
             boolean isC = commandLine.hasOption('c');
 
-            String brokerAddr = null;
-            if (commandLine.hasOption('b')) {
-                brokerAddr = commandLine.getOptionValue("b");
-            }
-            int queueId = -1;
-            if (commandLine.hasOption("q")) {
-                queueId = Integer.parseInt(commandLine.getOptionValue('q'));
-            }
-
             if (commandLine.hasOption('n')) {
                 defaultMQAdminExt.setNamesrvAddr(commandLine.getOptionValue('n').trim());
             }
@@ -131,7 +132,7 @@ public class ResetOffsetByTimeCommand implements SubCommand {
 
             defaultMQAdminExt.start();
 
-            if (brokerAddr != null && queueId >= 0) {
+            if (resetByQueue) {
                 System.out.printf("start reset consumer offset by specified, " +
                         "group[%s], topic[%s], queueId[%s], broker[%s], timestamp(string)[%s], timestamp(long)[%s]%n",
                     group, topic, queueId, brokerAddr, timeStampStr, timestamp);
