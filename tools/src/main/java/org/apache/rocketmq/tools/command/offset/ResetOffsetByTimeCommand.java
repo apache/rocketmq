@@ -18,7 +18,6 @@
 package org.apache.rocketmq.tools.command.offset;
 
 import java.util.Map;
-import java.util.Objects;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.Option;
 import org.apache.commons.cli.Options;
@@ -30,6 +29,8 @@ import org.apache.rocketmq.remoting.protocol.ResponseCode;
 import org.apache.rocketmq.tools.admin.DefaultMQAdminExt;
 import org.apache.rocketmq.tools.command.SubCommand;
 import org.apache.rocketmq.tools.command.SubCommandException;
+
+import static org.apache.commons.lang3.time.DateUtils.parseDateStrictly;
 
 public class ResetOffsetByTimeCommand implements SubCommand {
 
@@ -100,8 +101,7 @@ public class ResetOffsetByTimeCommand implements SubCommand {
                     timestamp = Long.parseLong(timeStampStr);
                 }
             } catch (NumberFormatException e) {
-                timestamp = Objects.requireNonNull(
-                    UtilAll.parseDate(timeStampStr, UtilAll.YYYY_MM_DD_HH_MM_SS_SSS)).getTime();
+                timestamp = parseDateStrictly(timeStampStr, UtilAll.YYYY_MM_DD_HH_MM_SS_SSS).getTime();
             }
 
             boolean force = true;

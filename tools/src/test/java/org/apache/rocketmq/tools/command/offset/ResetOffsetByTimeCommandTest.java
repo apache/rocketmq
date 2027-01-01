@@ -16,6 +16,7 @@
  */
 package org.apache.rocketmq.tools.command.offset;
 
+import java.text.ParseException;
 import org.apache.commons.cli.CommandLine;
 import org.apache.commons.cli.DefaultParser;
 import org.apache.commons.cli.Options;
@@ -25,6 +26,7 @@ import org.apache.rocketmq.tools.command.SubCommandException;
 import org.apache.rocketmq.tools.command.server.NameServerMocker;
 import org.apache.rocketmq.tools.command.server.ServerResponseMocker;
 import org.junit.After;
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -44,6 +46,30 @@ public class ResetOffsetByTimeCommandTest {
     public void after() {
         brokerMocker.shutdown();
         nameServerMocker.shutdown();
+    }
+
+    @Test
+    public void testRejectInvalidTimestamps() throws Exception {
+        ResetOffsetByTimeCommand cmd = new ResetOffsetByTimeCommand();
+        Options options = cmd.buildCommandlineOptions(ServerUtil.buildCommandlineOptions(new Options()));
+        String[] invalid = {"2023-02-29#00:00:00:000", "2024-02-29#24:00:00:000", "2024-02-29#15:17:03:987UTC"};
+        for (String value : invalid) {
+            String[] args = {"-g", "default-group", "-t", "unit-test", "-s", value,
+                "-n", "127.0.0.1:" + nameServerMocker.listenPort()};
+            CommandLine line = new DefaultParser().parse(options, args);
+            SubCommandException error = Assert.assertThrows(value, SubCommandException.class,
+                () -> cmd.execute(line, options, null));
+            Assert.assertTrue(value, error.getCause() instanceof ParseException);
+        }
+    }
+
+    @Test
+    public void testAcceptLeapDay() throws Exception {
+        ResetOffsetByTimeCommand cmd = new ResetOffsetByTimeCommand();
+        Options options = cmd.buildCommandlineOptions(ServerUtil.buildCommandlineOptions(new Options()));
+        String[] args = {"-g", "default-group", "-t", "unit-test", "-s", "2024-02-29#15:17:03:987",
+            "-n", "127.0.0.1:" + nameServerMocker.listenPort()};
+        cmd.execute(new DefaultParser().parse(options, args), options, null);
     }
 
     @Test
