@@ -21,6 +21,7 @@ import java.nio.ByteBuffer;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.common.BrokerConfig;
 import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.UtilAll;
@@ -33,6 +34,7 @@ import org.apache.rocketmq.store.DispatchRequest;
 import org.apache.rocketmq.store.MessageFilter;
 import org.apache.rocketmq.store.MessageStore;
 import org.apache.rocketmq.store.RocksDBMessageStore;
+import org.apache.rocketmq.store.config.BrokerRole;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
 import org.apache.rocketmq.store.stats.BrokerStatsManager;
 import org.junit.Assert;
@@ -388,5 +390,40 @@ public class ConsumeQueueTest extends QueueTestBase {
 
     private boolean notExecuted() {
         return MixAll.isMac();
+    }
+
+    @Test
+    public void testRecoverQueueOffsetAfterTruncatingV2Messages() throws Exception {
+        MessageStoreConfig config = new MessageStoreConfig();
+        config.setStorePathRootDir(createBaseDir());
+        baseDirs.add(config.getStorePathRootDir());
+        config.setMappedFileSizeCommitLog(COMMIT_LOG_FILE_SIZE);
+        config.setMessageIndexEnable(false);
+        config.setBrokerRole(BrokerRole.SLAVE);
+        config.setHaListenPort(0);
+        BrokerConfig brokerConfig = new BrokerConfig();
+        brokerConfig.setEnableControllerMode(true);
+        DefaultMessageStore store = new DefaultMessageStore(config, new BrokerStatsManager(brokerConfig),
+            null, brokerConfig, new ConcurrentHashMap<>());
+        try {
+            assertThat(store.load()).isTrue();
+            store.start();
+            store.setConfirmOffset(0);
+
+            String topic = MixAll.RETRY_GROUP_TOPIC_PREFIX + StringUtils.repeat('a', 124);
+            MessageExtBrokerInner first = buildMessage(topic, -1);
+            first.setWaitStoreMsgOK(false);
+            assertThat(store.putMessage(first).isOk()).isTrue();
+            long truncateOffset = store.getMaxPhyOffset();
+            MessageExtBrokerInner second = buildMessage(topic, -1);
+            second.setWaitStoreMsgOK(false);
+            assertThat(store.putMessage(second).isOk()).isTrue();
+
+            assertThat(store.truncateFiles(truncateOffset)).isTrue();
+            assertThat(store.getQueueStore().getMaxOffset(topic, QUEUE_ID)).isEqualTo(1L);
+        } finally {
+            store.shutdown();
+            store.destroy();
+        }
     }
 }
