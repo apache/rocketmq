@@ -21,6 +21,7 @@ import io.opentelemetry.sdk.OpenTelemetrySdk;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -30,6 +31,8 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import org.apache.rocketmq.common.BoundaryType;
 import org.apache.rocketmq.common.BrokerConfig;
+import org.apache.rocketmq.common.message.MessageDecoder;
+import org.apache.rocketmq.common.message.MessageExt;
 import org.apache.rocketmq.common.message.MessageQueue;
 import org.apache.rocketmq.common.topic.TopicValidator;
 import org.apache.rocketmq.logging.org.slf4j.LoggerFactory;
@@ -41,6 +44,7 @@ import org.apache.rocketmq.store.GetMessageStatus;
 import org.apache.rocketmq.store.QueryMessageResult;
 import org.apache.rocketmq.store.SelectMappedBufferResult;
 import org.apache.rocketmq.store.config.MessageStoreConfig;
+import org.apache.rocketmq.store.logfile.MappedFile;
 import org.apache.rocketmq.store.plugin.MessageStorePluginContext;
 import org.apache.rocketmq.store.queue.ConsumeQueueInterface;
 import org.apache.rocketmq.store.queue.CqUnit;
@@ -317,10 +321,10 @@ public class TieredMessageStoreTest {
     }
 
     @Test
-    public void testQueryMessage() {
+    public void testQueryMessage() throws Exception {
         QueryMessageResult result1 = new QueryMessageResult();
-        result1.addMessage(new SelectMappedBufferResult(0, null, 0, null));
-        result1.addMessage(new SelectMappedBufferResult(0, null, 0, null));
+        result1.addMessage(newSelectMappedBufferResult(25L, null));
+        result1.addMessage(newSelectMappedBufferResult(50L, null));
         when(fetcher.queryMessageAsync(anyString(), anyString(), anyInt(), anyLong(), anyLong())).thenReturn(CompletableFuture.completedFuture(result1));
         QueryMessageResult result2 = new QueryMessageResult();
         result2.addMessage(new SelectMappedBufferResult(0, null, 0, null));
@@ -329,6 +333,102 @@ public class TieredMessageStoreTest {
         Assert.assertEquals(2, currentStore.queryMessage(mq.getTopic(), "key", 32, 0, 99).getMessageMapedList().size());
         Assert.assertEquals(1, currentStore.queryMessage(mq.getTopic(), "key", 32, 100, 200).getMessageMapedList().size());
         Assert.assertEquals(3, currentStore.queryMessage(mq.getTopic(), "key", 32, 0, 200).getMessageMapedList().size());
+    }
+
+    @Test
+    public void testQueryMessageClampsEndTimeToRequestedBound() throws Exception {
+        QueryMessageResult tieredResult = new QueryMessageResult();
+        tieredResult.addMessage(newSelectMappedBufferResult(25L, null));
+        when(fetcher.queryMessageAsync(anyString(), anyString(), anyInt(), anyLong(), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(tieredResult));
+
+        when(defaultStore.queryMessage(anyString(), anyString(), anyInt(), anyLong(), anyLong()))
+            .thenAnswer(invocation -> {
+                QueryMessageResult result = new QueryMessageResult();
+                result.addMessage(new SelectMappedBufferResult(0, null, 0, null));
+                return result;
+            });
+        when(defaultStore.queryMessage(anyString(), anyString(), anyInt(), anyLong(), anyLong(), anyString(), anyString()))
+            .thenAnswer(invocation -> {
+                QueryMessageResult result = new QueryMessageResult();
+                result.addMessage(new SelectMappedBufferResult(0, null, 0, null));
+                return result;
+            });
+        when(defaultStore.getEarliestMessageTime()).thenReturn(100L);
+
+        org.apache.rocketmq.tieredstore.MessageStoreConfig storeConfig = currentStore.getStoreConfig();
+        org.apache.rocketmq.tieredstore.MessageStoreConfig.TieredStorageLevel previousLevel = storeConfig.getTieredStorageLevel();
+        try {
+            storeConfig.setTieredStorageLevel(
+                org.apache.rocketmq.tieredstore.MessageStoreConfig.TieredStorageLevel.NOT_IN_DISK);
+
+            Assert.assertEquals(1, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 50L).getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher).queryMessageAsync(mq.getTopic(), "key", 32, 0L, 50L);
+            org.mockito.Mockito.verify(defaultStore, org.mockito.Mockito.never())
+                .queryMessage(anyString(), anyString(), anyInt(), anyLong(), anyLong());
+
+            Assert.assertEquals(1, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 50L, "K", "").getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher, org.mockito.Mockito.times(2)).queryMessageAsync(mq.getTopic(), "key", 32, 0L, 50L);
+            org.mockito.Mockito.verify(defaultStore, org.mockito.Mockito.never())
+                .queryMessage(anyString(), anyString(), anyInt(), anyLong(), anyLong(), anyString(), anyString());
+
+            Assert.assertEquals(2, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 200L).getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher).queryMessageAsync(mq.getTopic(), "key", 31, 0L, 100L);
+            org.mockito.Mockito.verify(defaultStore).queryMessage(mq.getTopic(), "key", 32, 0L, 200L);
+
+            Assert.assertEquals(2, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 200L, "K", "last").getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher, org.mockito.Mockito.times(2)).queryMessageAsync(mq.getTopic(), "key", 31, 0L, 100L);
+            org.mockito.Mockito.verify(defaultStore).queryMessage(mq.getTopic(), "key", 32, 0L, 200L, "K", "last");
+
+            storeConfig.setTieredStorageLevel(
+                org.apache.rocketmq.tieredstore.MessageStoreConfig.TieredStorageLevel.FORCE);
+            Assert.assertEquals(1, currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 200L, "K", "last").getMessageMapedList().size());
+            org.mockito.Mockito.verify(fetcher).queryMessageAsync(mq.getTopic(), "key", 32, 0L, 200L);
+            org.mockito.Mockito.verify(defaultStore, org.mockito.Mockito.times(1))
+                .queryMessage(mq.getTopic(), "key", 32, 0L, 200L, "K", "last");
+        } finally {
+            storeConfig.setTieredStorageLevel(previousLevel);
+        }
+    }
+
+    @Test
+    public void testQueryMessageFiltersTieredResultsPastEndTimestamp() throws Exception {
+        SelectMappedBufferResult atEnd = newSelectMappedBufferResult(1_500L, null);
+        SelectMappedBufferResult afterEnd = newSelectMappedBufferResult(1_900L, Mockito.mock(MappedFile.class));
+        QueryMessageResult tieredResult = new QueryMessageResult();
+        tieredResult.addMessage(atEnd);
+        tieredResult.addMessage(afterEnd);
+        when(fetcher.queryMessageAsync(anyString(), anyString(), anyInt(), anyLong(), anyLong()))
+            .thenReturn(CompletableFuture.completedFuture(tieredResult));
+        when(defaultStore.getEarliestMessageTime()).thenReturn(2_000L);
+
+        org.apache.rocketmq.tieredstore.MessageStoreConfig storeConfig = currentStore.getStoreConfig();
+        org.apache.rocketmq.tieredstore.MessageStoreConfig.TieredStorageLevel previousLevel = storeConfig.getTieredStorageLevel();
+        try {
+            storeConfig.setTieredStorageLevel(
+                org.apache.rocketmq.tieredstore.MessageStoreConfig.TieredStorageLevel.NOT_IN_DISK);
+
+            QueryMessageResult result = currentStore.queryMessage(mq.getTopic(), "key", 32, 0L, 1_500L);
+
+            Assert.assertEquals(1, result.getMessageMapedList().size());
+            Assert.assertSame(atEnd, result.getMessageMapedList().get(0));
+            Assert.assertTrue(afterEnd.hasReleased());
+        } finally {
+            storeConfig.setTieredStorageLevel(previousLevel);
+        }
+    }
+
+    private SelectMappedBufferResult newSelectMappedBufferResult(long storeTimestamp, MappedFile mappedFile)
+        throws Exception {
+        MessageExt message = new MessageExt();
+        message.setTopic(mq.getTopic());
+        message.setBody(new byte[] {1});
+        message.setBornHost(new InetSocketAddress("127.0.0.1", 0));
+        message.setStoreTimestamp(storeTimestamp);
+        message.setStoreHost(new InetSocketAddress("127.0.0.1", 0));
+        byte[] encodedMessage = MessageDecoder.encode(message, false);
+        ByteBuffer buffer = ByteBuffer.wrap(encodedMessage);
+        return new SelectMappedBufferResult(0, buffer, encodedMessage.length, mappedFile);
     }
 
     @Test
