@@ -19,7 +19,6 @@ package org.apache.rocketmq.namesrv.processor;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -31,7 +30,6 @@ import org.apache.rocketmq.common.MixAll;
 import org.apache.rocketmq.common.TopicConfig;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.namesrv.NamesrvConfig;
-import org.apache.rocketmq.logging.org.slf4j.Logger;
 import org.apache.rocketmq.namesrv.NamesrvController;
 import org.apache.rocketmq.namesrv.routeinfo.RouteInfoManager;
 import org.apache.rocketmq.remoting.exception.RemotingCommandException;
@@ -70,8 +68,6 @@ public class RequestProcessorTest {
 
     private RouteInfoManager routeInfoManager;
 
-    private Logger logger;
-
     @Before
     public void init() throws Exception {
         namesrvConfig = new NamesrvConfig();
@@ -89,9 +85,6 @@ public class RequestProcessorTest {
         clientRequestProcessor = new ClientRequestProcessor(namesrvController);
 
         registerRouteInfoManager();
-
-        logger = mock(Logger.class);
-        setFinalStatic(DefaultRequestProcessor.class.getDeclaredField("log"), logger);
     }
 
     @Test
@@ -634,14 +627,6 @@ public class RequestProcessorTest {
         request.addExtField("brokerId", "2333");
         request.setBody(body);
         return request;
-    }
-
-    private static void setFinalStatic(Field field, Object newValue) throws Exception {
-        field.setAccessible(true);
-        Field modifiersField = Field.class.getDeclaredField("modifiers");
-        modifiersField.setAccessible(true);
-        modifiersField.setInt(field, field.getModifiers() & ~Modifier.FINAL);
-        field.set(null, newValue);
     }
 
     private void registerRouteInfoManager() {
