@@ -29,6 +29,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.cert.CertificateException;
+import java.util.Locale;
 import java.util.Properties;
 import org.apache.rocketmq.common.constant.LoggerName;
 import org.apache.rocketmq.logging.org.slf4j.Logger;
@@ -214,7 +215,7 @@ public class TlsHelper {
             return ClientAuth.NONE;
         }
 
-        String authModeUpper = authMode.toUpperCase();
+        String authModeUpper = authMode.toUpperCase(Locale.ROOT);
         for (ClientAuth clientAuth : ClientAuth.values()) {
             if (clientAuth.name().equals(authModeUpper)) {
                 return clientAuth;
