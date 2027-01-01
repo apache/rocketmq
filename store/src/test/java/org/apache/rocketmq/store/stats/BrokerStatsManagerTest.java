@@ -137,6 +137,26 @@ public class BrokerStatsManagerTest {
     }
 
     @Test
+    public void testOnTopicDeletedWithoutQueueStats() {
+        BrokerStatsManager manager = new BrokerStatsManager(CLUSTER_NAME, false);
+        try {
+            String otherTopic = TOPIC + "_OTHER";
+            manager.incGroupGetLatency(GROUP_NAME, TOPIC, QUEUE_ID, 10);
+            manager.incGroupGetLatency(GROUP_NAME, otherTopic, QUEUE_ID, 20);
+            manager.incSendBackNums(GROUP_NAME, TOPIC);
+            assertThat(manager.getStatsItem(GROUP_GET_LATENCY, TOPIC + "@" + GROUP_NAME)).isNotNull();
+
+            manager.onTopicDeleted(TOPIC);
+
+            assertThat(manager.getStatsItem(GROUP_GET_LATENCY, TOPIC + "@" + GROUP_NAME)).isNull();
+            assertThat(manager.getStatsItem(GROUP_GET_LATENCY, otherTopic + "@" + GROUP_NAME)).isNotNull();
+            assertThat(manager.getStatsItem(SNDBCK_PUT_NUMS, TOPIC + "@" + GROUP_NAME)).isNull();
+        } finally {
+            manager.shutdown();
+        }
+    }
+
+    @Test
     public void testOnTopicDeleted() {
         brokerStatsManager.incTopicPutNums(TOPIC);
         brokerStatsManager.incTopicPutSize(TOPIC, 100);
