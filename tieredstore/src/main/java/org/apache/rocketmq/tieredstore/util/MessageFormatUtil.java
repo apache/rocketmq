@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import org.apache.rocketmq.common.UtilAll;
 import org.apache.rocketmq.common.message.MessageDecoder;
+import org.apache.rocketmq.common.sysflag.MessageSysFlag;
 import org.apache.rocketmq.tieredstore.common.SelectBufferResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,6 +36,7 @@ public class MessageFormatUtil {
     public static final int QUEUE_OFFSET_POSITION = 20;
     public static final int PHYSICAL_OFFSET_POSITION = 28;
     public static final int SYS_FLAG_OFFSET_POSITION = 36;
+    public static final int BORN_HOST_POSITION = 48;
     public static final int STORE_TIMESTAMP_POSITION = 56;
     public static final int STORE_HOST_POSITION = 64;
 
@@ -69,13 +71,31 @@ public class MessageFormatUtil {
         return message.getLong(message.position() + PHYSICAL_OFFSET_POSITION);
     }
 
+    public static int getSysFlag(ByteBuffer message) {
+        return message.getInt(message.position() + SYS_FLAG_OFFSET_POSITION);
+    }
+
+    /**
+     * The born host and the store host take 8 bytes for IPv4 and 20 bytes for IPv6,
+     * so the store timestamp and store host positions depend on the sys flag.
+     */
+    private static int getStoreTimestampPosition(int sysFlag) {
+        int bornHostLength = (sysFlag & MessageSysFlag.BORNHOST_V6_FLAG) == 0 ? 4 + 4 : 16 + 4;
+        return BORN_HOST_POSITION + bornHostLength;
+    }
+
     public static long getStoreTimeStamp(ByteBuffer message) {
-        return message.getLong(message.position() + STORE_TIMESTAMP_POSITION);
+        return message.getLong(message.position() + getStoreTimestampPosition(getSysFlag(message)));
     }
 
     public static ByteBuffer getOffsetIdBuffer(ByteBuffer message) {
-        ByteBuffer buffer = ByteBuffer.allocate(MSG_ID_LENGTH);
-        buffer.putLong(message.getLong(message.position() + STORE_HOST_POSITION));
+        int sysFlag = getSysFlag(message);
+        int storeHostPosition = message.position() + getStoreTimestampPosition(sysFlag) + 8;
+        int storeHostLength = (sysFlag & MessageSysFlag.STOREHOSTADDRESS_V6_FLAG) == 0 ? 4 + 4 : 16 + 4;
+        ByteBuffer buffer = ByteBuffer.allocate(storeHostLength + 8);
+        for (int i = 0; i < storeHostLength; i++) {
+            buffer.put(message.get(storeHostPosition + i));
+        }
         buffer.putLong(getCommitLogOffset(message));
         buffer.flip();
         return buffer;
