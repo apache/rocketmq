@@ -126,7 +126,7 @@ public class AssignedMessageQueue {
                 Map.Entry<MessageQueue, MessageQueueState> next = it.next();
                 if (next.getKey().getTopic().equals(topic)) {
                     if (!assigned.contains(next.getKey())) {
-                        next.getValue().getProcessQueue().setDropped(true);
+                        dropProcessQueue(next.getKey(), next.getValue());
                         it.remove();
                     }
                 }
@@ -141,7 +141,7 @@ public class AssignedMessageQueue {
             while (it.hasNext()) {
                 Map.Entry<MessageQueue, MessageQueueState> next = it.next();
                 if (!assigned.contains(next.getKey())) {
-                    next.getValue().getProcessQueue().setDropped(true);
+                    dropProcessQueue(next.getKey(), next.getValue());
                     it.remove();
                 }
             }
@@ -170,9 +170,21 @@ public class AssignedMessageQueue {
             while (it.hasNext()) {
                 Map.Entry<MessageQueue, MessageQueueState> next = it.next();
                 if (next.getKey().getTopic().equals(topic)) {
+                    dropProcessQueue(next.getKey(), next.getValue());
                     it.remove();
                 }
             }
+        }
+    }
+
+    /**
+     * The process queue table must not keep a queue that is no longer assigned here. Otherwise a later rebalance that
+     * gives the queue back sees no change, and the queue is never assigned again.
+     */
+    private void dropProcessQueue(MessageQueue messageQueue, MessageQueueState messageQueueState) {
+        messageQueueState.getProcessQueue().setDropped(true);
+        if (rebalanceImpl != null) {
+            rebalanceImpl.removeProcessQueue(messageQueue);
         }
     }
 
